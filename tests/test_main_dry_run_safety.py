@@ -13,7 +13,7 @@ class MainDryRunSafetyTests(unittest.TestCase):
     def test_dry_run_skips_image_generation_and_binance_upload(self):
         with patch("builtins.__import__", wraps=__import__) as importer:
             result = main._generate_image_list(
-                SimpleNamespace(dry_run=True, square_api_key="test-key"),
+                SimpleNamespace(dry_run=True, publisher_enabled=True, square_api_key="test-key"),
                 {"symbol": "BTC"},
             )
 
@@ -35,7 +35,7 @@ class MainDryRunSafetyTests(unittest.TestCase):
 
         with patch.dict(sys.modules, {"image_engine": fake_image_engine}):
             result = main._generate_image_list(
-                SimpleNamespace(dry_run=False, square_api_key="test-key"),
+                SimpleNamespace(dry_run=False, publisher_enabled=True, square_api_key="test-key"),
                 {"symbol": "BTC"},
             )
 

@@ -38,8 +38,7 @@ jobs:
     timeout-minutes: 5
 
     permissions:
-      contents: write
-      actions: write
+      contents: read
 
     concurrency:
       group: binance-square-bot
@@ -49,8 +48,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -71,10 +69,9 @@ jobs:
       - name: Run Binance Square Agent
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          SQUARE_API_KEY: ${{ secrets.SQUARE_API_KEY }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
           DRY_RUN: "1"
+          PUBLISHER_ENABLED: "0"
+          GIT_HISTORY_PUSH_ENABLED: "0"
           LIVE_MARKET_DATA: "1"
 
           # Single-run mode

@@ -25,6 +25,7 @@ class Config:
     publish_log_path: str
     max_iterations: int
     dry_run: bool
+    publisher_enabled: bool
     log_level: str
     live_market_data: bool
     gemini_model: str
@@ -53,6 +54,7 @@ class Config:
             publish_log_path=os.getenv("PUBLISH_LOG_PATH", "published_posts.jsonl"),
             max_iterations=int(os.getenv("MAX_ITERATIONS", "24")),
             dry_run=os.getenv("DRY_RUN", "1").strip().lower() not in {"0", "false", "no"},
+            publisher_enabled=os.getenv("PUBLISHER_ENABLED", "0").strip().lower() in {"1", "true", "yes"},
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
             live_market_data=os.getenv("LIVE_MARKET_DATA", "0").strip().lower() in {"1", "true", "yes"},
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
@@ -400,6 +402,9 @@ def _try_git_push(max_retries: int = 3) -> bool:
     
     Returns True if push succeeded, False otherwise (never raises).
     """
+    if os.getenv("GIT_HISTORY_PUSH_ENABLED", "0").strip().lower() not in {"1", "true", "yes"}:
+        LOGGER.info("Git history push blocked: GIT_HISTORY_PUSH_ENABLED is not explicitly enabled")
+        return False
     token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
     if not token:
         LOGGER.info("Git push skipped: no GH_TOKEN/GITHUB_TOKEN available")
@@ -523,6 +528,9 @@ def _retry_pending_push() -> bool:
     
     Works even if no publish happens in this run — it just syncs pending changes.
     """
+    if os.getenv("GIT_HISTORY_PUSH_ENABLED", "0").strip().lower() not in {"1", "true", "yes"}:
+        LOGGER.info("Pending Git history retry blocked: GIT_HISTORY_PUSH_ENABLED is not explicitly enabled")
+        return False
     token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
     if not token:
         return False
@@ -3131,6 +3139,9 @@ class PostPublisher:
         self.db = Database(config.database_path)
 
     def publish(self, coin: Dict[str, Any], content: str, image_list: Optional[List[str]] = None) -> str:
+        if not self.config.publisher_enabled:
+            LOGGER.warning("Publisher kill switch is OFF; blocking all publication and local publication writes")
+            return ""
         if image_list is None:
             image_list = []
         # Check if this is a draft template (Gemini failed) - don't publish low quality
@@ -3282,6 +3293,9 @@ class PostPublisher:
 
 def _generate_image_list(config, best_coin) -> List[str]:
     """Generate and upload a post image only when live publishing is enabled."""
+    if not config.publisher_enabled:
+        LOGGER.info("Publisher kill switch is OFF; skipping image generation and media upload")
+        return []
     if config.dry_run:
         LOGGER.info("[DRY-RUN] Skipping image generation and Binance media upload")
         return []
@@ -3861,6 +3875,9 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
     # ──────────────────────────────────────────────
     
     link = publisher.publish(best_coin, content, image_list=image_list)
+    if not config.publisher_enabled:
+        LOGGER.info("Publisher kill switch is OFF; skipping publication history and analytics writes")
+        return False
     # Persist to JSONL for cross-run repetition protection
     # Step 1: Append record to JSONL (always succeeds or we know why)
     persist_ok = False
