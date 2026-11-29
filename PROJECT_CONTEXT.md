@@ -7302,3 +7302,10 @@ Section 128 already records post-sign reorg invalidation stranded outside the pe
 - Render event history confirms both builds/deploys succeeded; no `cron_job_run_started` or `cron_job_run_ended` event existed at verification time. No manual run was triggered. Recovery remains disabled and should exit before DB/keyring/provider access on its scheduled tick.
 - Render official pricing/docs: Cron jobs are billed by active seconds with a $1/month minimum per Cron service; starter Cron compute is 0.5 CPU / 512 MB. The chosen schedule is 15-minute UTC. Source: https://render.com/docs/cronjobs and https://render.com/docs/compute-plans.
 - This is only hosted build/deploy verification. No production database connection, migration, DB role, secret provisioning, Binance API request, media upload/poll, Square publication, or workflow dispatch occurred. The producer upload path is not included in this recovery-only branch. Production remains NO-GO.
+
+
+### 2026-11-30 — First scheduled disabled recovery tick verified
+- Render recorded scheduled Cron run `crn-dc67756c6qcc73bao9gg-29932980`: started `2026-11-29T19:00:21Z` and ended `successful` at `2026-11-29T19:00:48.105137Z` (2026-11-30 00:00:48 PKT). This was the scheduled `*/15 * * * *` tick; no manual run was triggered.
+- Hosted application log confirms command `python scripts/recover_media_upload_tickets.py --limit 5` started at `19:00:26.145Z`, then emitted `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true` at `19:00:27.872Z`. Render subsequently reported the Cron run successful.
+- This verifies the hosted Python 3.14.10 worker starts, imports/executes the recovery entry point, observes the disabled flag, and exits successfully without entering recovery. It is a disabled-path smoke check only—not DB connectivity, migrations, keyring, provider polling, upload, or Square publication acceptance.
+- `MEDIA_RECOVERY_ENABLED` remains false; no DB/API/encryption secrets were added. Production remains **NO-GO**; all existing human approval gates remain in force.

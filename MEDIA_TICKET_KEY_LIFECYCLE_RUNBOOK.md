@@ -102,3 +102,10 @@ Production remains **NO-GO** despite the disabled Cron Job deployment. Remaining
 - Two identical deployments of the same commit were observed: the service-creation flow started the first deploy, and a manual trigger was also accepted before the first deploy status was visible. Both builds and deploys completed successfully (`dep-dc6775ec6qcc73baob4g`, `dep-dc6776ko3iic73dojbug`). No source or configuration difference exists between them. Auto-deploy remains off.
 - Render event history showed both deploys/builds succeeded and no `cron_job_run_started` or `cron_job_run_ended` event at verification time. No manual Cron run was triggered. The first scheduled tick is expected on the next 15-minute UTC boundary; the enable flag remains false.
 - This is hosted build/deployment acceptance only. It is not a hosted recovery execution, production DB acceptance, live Binance polling, media upload, or Square publication. Production remains **NO-GO**.
+
+
+### 2026-11-30 — First scheduled disabled recovery tick verified
+- Render recorded scheduled Cron run `crn-dc67756c6qcc73bao9gg-29932980`: started `2026-11-29T19:00:21Z` and ended `successful` at `2026-11-29T19:00:48.105137Z` (2026-11-30 00:00:48 PKT). This was the scheduled `*/15 * * * *` tick; no manual run was triggered.
+- Hosted application log confirms command `python scripts/recover_media_upload_tickets.py --limit 5` started at `19:00:26.145Z`, then emitted `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true` at `19:00:27.872Z`. Render subsequently reported the Cron run successful.
+- This verifies the hosted Python 3.14.10 worker starts, imports/executes the recovery entry point, observes the disabled flag, and exits successfully without entering recovery. It is a disabled-path smoke check only—not DB connectivity, migrations, keyring, provider polling, upload, or Square publication acceptance.
+- `MEDIA_RECOVERY_ENABLED` remains false; no DB/API/encryption secrets were added. Production remains **NO-GO**; all existing human approval gates remain in force.
