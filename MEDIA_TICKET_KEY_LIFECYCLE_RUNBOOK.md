@@ -136,3 +136,10 @@ Production remains **NO-GO** despite the disabled Cron Job deployment. Remaining
 - No PostgreSQL connection, migration, secret access/provisioning, Binance API call, media upload, or Square publication occurred. No Render deployment/redeploy, manual Cron run, PR, or merge occurred. The deployed recovery Cron remains `MEDIA_RECOVERY_ENABLED=false`.
 - Original dirty worktree rechecked unchanged after extraction and tests: HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, 54 tracked modified files, 28 untracked files, 0 staged. Preserve it exactly.
 - Producer branch is a review-only candidate pending commit/push verification; project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Production DB target, migrations/role, key custody, alert owner, and live publication approvals remain outstanding.
+
+
+### 2026-11-30 — Producer review branch commit/push verified
+- Implementation and its test/context updates were committed in the isolated producer worktree as `7599cc79a96f6d3ebfd3241fa2b801e729542a0c` (`Add isolated media-ticket producer integration`).
+- Branch `deploy/media-ticket-producer-2026-11-30` was pushed to origin. GitHub independently resolved the remote commit SHA to the same value; comparison against `deploy/media-ticket-recovery-2026-11-29` reports exactly 1 commit ahead and 0 behind.
+- The producer branch is review-only. No PR was created, no merge occurred, and Render was not redeployed. The existing recovery Cron remains disabled (`MEDIA_RECOVERY_ENABLED=false`).
+- Isolated producer worktree is clean after push. Original dirty worktree remains at HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, with 54 tracked modified and 28 untracked files; it remains untouched.
