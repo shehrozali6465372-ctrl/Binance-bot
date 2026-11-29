@@ -48,6 +48,10 @@ def png_bytes():
 class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
     def test_media_upload_requires_valid_authorization_for_exact_draft_and_image(self):
         class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:test"
+            content_hash = "c" * 64
+
             def __init__(self, valid=True, reasons=()):
                 self.valid = valid
                 self.reasons = reasons
@@ -62,6 +66,7 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
                 return self.reasons
 
         calls = []
+        receipts = []
         auth = Authorization()
         with tempfile.TemporaryDirectory() as directory:
             image_path = Path(directory) / "image.png"
@@ -71,6 +76,11 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
                 authorization=auth, dry_run=False, image_path=str(image_path),
                 api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
                 content="verified content", image_hashes=[image_hash],
+                visual_validation_check=lambda draft_hash, checked_hash: True,
+                media_receipt_store=lambda **values: receipts.append(values),
+                media_receipt_loader=lambda authorization_id, image_hash: None,
+                media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                media_intent_start=lambda **values: True,
                 publisher_enabled=True,
                 upload_fn=lambda path, key: calls.append((Path(path).read_bytes(), key))
                 or "https://bin.bnbstatic.com/image",
@@ -79,9 +89,57 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
             self.assertTrue(auth.checked)
             self.assertEqual(auth.kwargs["image_hashes"], [image_hash])
             self.assertEqual(calls, [(png_bytes(), "test-key")])
+            self.assertEqual(receipts[0]["authorization_id"], auth.authorization_id)
+            self.assertEqual(receipts[0]["image_hash"], image_hash)
+
+    def test_media_upload_rechecks_latest_visual_validation_before_external_side_effect(self):
+        class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:url-validation"
+            content_hash = "c" * 64
+
+            def verify_integrity(self):
+                return True
+
+            def validate_for_submission(self, **kwargs):
+                return ()
+
+        approved_bytes = b"approved-image"
+        image_hash = hashlib.sha256(approved_bytes).hexdigest()
+        upload_calls = []
+        validation_checks = []
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "image.png"
+            image_path.write_bytes(approved_bytes)
+
+            def latest_visual_validation(draft_hash, checked_image_hash):
+                validation_checks.append((draft_hash, checked_image_hash))
+                return False  # a newer persisted REJECT superseded authorization-time PASS
+
+            with self.assertRaisesRegex(ValueError, "latest persisted visual validation is not current PASS"):
+                upload_authorized_image(
+                    authorization=Authorization(), dry_run=False,
+                    publisher_enabled=True, image_path=str(image_path),
+                    api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                    content="verified content", image_hashes=[image_hash],
+                    visual_validation_check=latest_visual_validation,
+                    media_receipt_store=lambda **values: None,
+                    media_receipt_loader=lambda authorization_id, image_hash: None,
+                    media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                    media_intent_start=lambda **values: True,
+                    upload_fn=lambda path, key: upload_calls.append(path)
+                    or "https://bin.bnbstatic.com/image",
+                )
+        self.assertEqual(len(validation_checks), 1)
+        self.assertEqual(validation_checks[0][1], image_hash)
+        self.assertEqual(upload_calls, [])
 
     def test_media_upload_uses_verified_snapshot_if_source_changes_during_upload(self):
         class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:test"
+            content_hash = "c" * 64
+
             def verify_integrity(self):
                 return True
 
@@ -104,7 +162,13 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
                 authorization=Authorization(), dry_run=False,
                 publisher_enabled=True, image_path=str(image_path),
                 api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
-                content="verified content", image_hashes=[image_hash], upload_fn=upload,
+                content="verified content", image_hashes=[image_hash],
+                visual_validation_check=lambda draft_hash, checked_hash: True,
+                media_receipt_store=lambda **values: None,
+                media_receipt_loader=lambda authorization_id, image_hash: None,
+                media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                media_intent_start=lambda **values: True,
+                upload_fn=upload,
             )
             self.assertEqual(result, "https://bin.bnbstatic.com/image")
             self.assertEqual(uploaded_bytes, [approved_bytes])
@@ -128,6 +192,11 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
                     publisher_enabled=True, image_path=str(image_path),
                     api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
                     content="verified content", image_hashes=["a" * 64],
+                    visual_validation_check=lambda draft_hash, checked_hash: True,
+                    media_receipt_store=lambda **values: None,
+                    media_receipt_loader=lambda authorization_id, image_hash: None,
+                    media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                    media_intent_start=lambda **values: True,
                     upload_fn=lambda path, key: upload_calls.append(path)
                     or "https://bin.bnbstatic.com/image",
                 )
@@ -154,6 +223,11 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
                     api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
                     content="verified content",
                     image_hashes=[hashlib.sha256(b"approved-image").hexdigest()],
+                    visual_validation_check=lambda draft_hash, checked_hash: True,
+                    media_receipt_store=lambda **values: None,
+                    media_receipt_loader=lambda authorization_id, image_hash: None,
+                    media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                    media_intent_start=lambda **values: True,
                     upload_fn=lambda path, key: upload_calls.append(Path(path).read_bytes())
                     or "https://bin.bnbstatic.com/image",
                 )
@@ -287,8 +361,21 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
             self.assertIsNone(result)
             poll.assert_not_called()
 
+    def test_recovery_ticket_poll_has_a_bounded_three_attempt_budget(self):
+        uploader = ImageUploader()
+        with patch.object(uploader, "_poll_image_status", return_value=None) as poll:
+            result = uploader.poll_media_upload_ticket_for_recovery("test-square-key", "ticket-123")
+        self.assertIsNone(result)
+        poll.assert_called_once_with(
+            "test-square-key", "ticket-123", max_retries=3, poll_interval=3, detailed=True,
+        )
+
     def test_final_media_url_must_be_binance_cdn_host(self):
         class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:url-validation"
+            content_hash = "c" * 64
+
             def verify_integrity(self):
                 return True
             def validate_for_submission(self, **kwargs):
@@ -304,6 +391,11 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
                     image_path=str(image_path), api_key="test-key",
                     symbol="ABC", asset_id="coingecko:abc", content="verified",
                     image_hashes=[image_hash],
+                    visual_validation_check=lambda draft_hash, checked_hash: True,
+                    media_receipt_store=lambda **values: None,
+                    media_receipt_loader=lambda authorization_id, image_hash: None,
+                    media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                    media_intent_start=lambda **values: True,
                     upload_fn=lambda path, key: "https://evil.example/image.png",
                 )
 
@@ -315,6 +407,9 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
                 authorization=None, dry_run=False, image_path="/tmp/image.png",
                 api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
                 content="content", image_hashes=["a" * 64], upload_fn=upload,
+                media_receipt_loader=lambda authorization_id, image_hash: None,
+                media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                media_intent_start=lambda **values: True,
             publisher_enabled=True,
             )
         class RejectedAuthorization:
@@ -329,6 +424,9 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
                 image_path="/tmp/image.png", api_key="test-key",
                 symbol="ABC", asset_id="coingecko:abc", content="content",
                 image_hashes=["b" * 64], upload_fn=upload,
+                media_receipt_loader=lambda authorization_id, image_hash: None,
+                media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                media_intent_start=lambda **values: True,
             )
         self.assertEqual(calls, [])
 
@@ -569,10 +667,338 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
                 image_path="/tmp/image.png", api_key="test-key",
                 symbol="ABC", asset_id="coingecko:abc", content="content",
                 image_hashes=["a" * 64],
+                media_receipt_loader=lambda authorization_id, image_hash: None,
+                media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                media_intent_start=lambda **values: True,
                 upload_fn=lambda path, key: calls.append((path, key)) or "https://bin.bnbstatic.com/image",
             )
         self.assertEqual(calls, [])
 
+
+    def test_media_upload_reuses_exact_persisted_receipt_without_reuploading(self):
+        class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:recovery"
+            content_hash = "c" * 64
+
+            def verify_integrity(self):
+                return True
+
+            def validate_for_submission(self, **kwargs):
+                return ()
+
+        approved_bytes = b"approved-image-for-recovery"
+        image_hash = hashlib.sha256(approved_bytes).hexdigest()
+        existing_receipt = {
+            "authorization_id": Authorization.authorization_id,
+            "quota_reservation_id": Authorization.quota_reservation_id,
+            "draft_hash": Authorization.content_hash,
+            "image_hash": image_hash,
+            "image_url": "https://bin.bnbstatic.com/media/recovered-image.png",
+            "uploaded_at": "2026-11-28T12:00:00+00:00",
+        }
+        from layer1.media_upload_receipts import validate_media_upload_receipt
+        existing_receipt = validate_media_upload_receipt(**existing_receipt)
+        upload_calls = []
+        receipt_writes = []
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "image.png"
+            image_path.write_bytes(approved_bytes)
+            result = upload_authorized_image(
+                authorization=Authorization(), dry_run=False,
+                publisher_enabled=True, image_path=str(image_path),
+                api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                content="verified content", image_hashes=[image_hash],
+                visual_validation_check=lambda draft_hash, checked_hash: True,
+                media_receipt_store=lambda **values: receipt_writes.append(values),
+                media_receipt_loader=lambda authorization_id, checked_hash: existing_receipt,
+                media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                media_intent_start=lambda **values: True,
+                upload_fn=lambda path, key: upload_calls.append(path)
+                or "https://bin.bnbstatic.com/unexpected-new-upload.png",
+            )
+        self.assertEqual(result, existing_receipt["image_url"])
+        self.assertEqual(upload_calls, [])
+        self.assertEqual(receipt_writes, [])
+
+
+    def test_media_upload_fails_closed_when_existing_receipt_identity_differs(self):
+        class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:exact"
+            content_hash = "c" * 64
+            def verify_integrity(self): return True
+            def validate_for_submission(self, **kwargs): return ()
+
+        approved_bytes = b"exact-authorized-image"
+        image_hash = hashlib.sha256(approved_bytes).hexdigest()
+        from layer1.media_upload_receipts import validate_media_upload_receipt
+        wrong_receipt = validate_media_upload_receipt(
+            authorization_id="d" * 64,
+            quota_reservation_id=Authorization.quota_reservation_id,
+            draft_hash=Authorization.content_hash, image_hash=image_hash,
+            image_url="https://bin.bnbstatic.com/media/wrong-auth.png",
+            uploaded_at="2026-11-28T12:00:00+00:00",
+        )
+        upload_calls = []
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "image.png"
+            image_path.write_bytes(approved_bytes)
+            with self.assertRaisesRegex(ValueError, "persisted media upload receipt"):
+                upload_authorized_image(
+                    authorization=Authorization(), dry_run=False,
+                    publisher_enabled=True, image_path=str(image_path),
+                    api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                    content="verified content", image_hashes=[image_hash],
+                    visual_validation_check=lambda draft_hash, checked_hash: True,
+                    media_receipt_store=lambda **values: None,
+                    media_receipt_loader=lambda authorization_id, checked_hash: wrong_receipt,
+                    media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                    media_intent_start=lambda **values: True,
+                    upload_fn=lambda path, key: upload_calls.append(path)
+                    or "https://bin.bnbstatic.com/should-not-upload.png",
+                )
+        self.assertEqual(upload_calls, [])
+
+    def test_media_upload_fails_closed_when_receipt_recovery_store_is_unavailable(self):
+        class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:lookup"
+            content_hash = "c" * 64
+            def verify_integrity(self): return True
+            def validate_for_submission(self, **kwargs): return ()
+
+        approved_bytes = b"receipt-lookup-unavailable"
+        image_hash = hashlib.sha256(approved_bytes).hexdigest()
+        upload_calls = []
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "image.png"
+            image_path.write_bytes(approved_bytes)
+            def unavailable_loader(*args):
+                raise OSError("synthetic local receipt store outage")
+            with self.assertRaisesRegex(ValueError, "receipt recovery is unavailable"):
+                upload_authorized_image(
+                    authorization=Authorization(), dry_run=False,
+                    publisher_enabled=True, image_path=str(image_path),
+                    api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                    content="verified content", image_hashes=[image_hash],
+                    visual_validation_check=lambda draft_hash, checked_hash: True,
+                    media_receipt_store=lambda **values: None,
+                    media_receipt_loader=unavailable_loader,
+                    media_intent_claim=lambda **values: {"status": "CLAIMED", "fencing_token": 1},
+                    media_intent_start=lambda **values: True,
+                    upload_fn=lambda path, key: upload_calls.append(path)
+                    or "https://bin.bnbstatic.com/should-not-upload.png",
+                )
+        self.assertEqual(upload_calls, [])
+
+
+
+class DurableMediaTicketLifecycleTests(unittest.TestCase):
+    def test_staged_upload_persists_encrypted_ticket_before_put_and_ack_before_poll(self):
+        import base64
+        from layer1.media_ticket_crypto import MediaTicketCipher
+
+        class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:staged"
+            content_hash = "c" * 64
+            def verify_integrity(self): return True
+            def validate_for_submission(self, **kwargs): return ()
+
+        image_bytes = png_bytes()
+        image_hash = hashlib.sha256(image_bytes).hexdigest()
+        cipher = MediaTicketCipher.from_base64_key(base64.b64encode(b"z" * 32).decode(), key_id="test-key")
+        events, saved, receipts = [], [], []
+        def save_ticket(**values):
+            saved.append(values)
+            events.append("persist-ticket")
+            return True
+        def mark_started(**values):
+            events.append("mark-put-in-flight")
+            return True
+        def put(path, url):
+            events.append("put")
+            self.assertEqual(Path(path).read_bytes(), image_bytes)
+            return True
+        def ack(**values):
+            events.append("ack-put")
+            return True
+        def poll(key, ticket):
+            events.append("poll")
+            self.assertEqual(ticket, "opaque-provider-ticket")
+            return "https://bin.bnbstatic.com/media/staged.png"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "approved.png"
+            path.write_bytes(image_bytes)
+            result = upload_authorized_image(
+                authorization=Authorization(), dry_run=False, publisher_enabled=True,
+                image_path=str(path), api_key="test-api-key", symbol="ABC",
+                asset_id="coingecko:abc", content="authorized text", image_hashes=[image_hash],
+                visual_validation_check=lambda *_: True,
+                media_receipt_store=lambda **values: receipts.append(values),
+                media_receipt_loader=lambda *_: None,
+                media_intent_claim=lambda **_: {"status":"CLAIMED","fencing_token":7},
+                media_intent_start=mark_started, media_ticket_cipher=cipher,
+                media_ticket_store=save_ticket, media_intent_put_ack=ack,
+                presign_fn=lambda *_: {"presigned_url":"https://s3.us-east-1.amazonaws.com/bucket/object?sig=x", "file_ticket":"opaque-provider-ticket"},
+                put_fn=put, poll_fn=poll, upload_fn=lambda *_: self.fail("legacy uploader must not run"),
+            )
+        self.assertEqual(result, "https://bin.bnbstatic.com/media/staged.png")
+        self.assertEqual(events, ["persist-ticket", "mark-put-in-flight", "put", "ack-put", "poll"])
+        self.assertEqual(len(saved), 1)
+        self.assertNotIn("opaque-provider-ticket", str(saved[0]["encrypted_ticket"]))
+        self.assertEqual(receipts[0]["image_hash"], image_hash)
+
+    def test_staged_upload_never_puts_when_encrypted_ticket_persistence_fails(self):
+        import base64
+        from layer1.media_ticket_crypto import MediaTicketCipher
+        class Authorization:
+            authorization_id = "d" * 64; quota_reservation_id = "quota:no-put"; content_hash = "e" * 64
+            def verify_integrity(self): return True
+            def validate_for_submission(self, **kwargs): return ()
+        image_bytes = png_bytes(); image_hash = hashlib.sha256(image_bytes).hexdigest()
+        cipher = MediaTicketCipher.from_base64_key(base64.b64encode(b"q" * 32).decode(), key_id="test-key")
+        puts = []
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "approved.png"; path.write_bytes(image_bytes)
+            with self.assertRaisesRegex(ValueError, "ticket persistence"):
+                upload_authorized_image(
+                    authorization=Authorization(), dry_run=False, publisher_enabled=True,
+                    image_path=str(path), api_key="test-api-key", symbol="ABC", asset_id="coingecko:abc",
+                    content="authorized text", image_hashes=[image_hash], visual_validation_check=lambda *_: True,
+                    media_receipt_store=lambda **_: None, media_receipt_loader=lambda *_: None,
+                    media_intent_claim=lambda **_: {"status":"CLAIMED","fencing_token":1},
+                    media_intent_start=lambda **_: self.fail("PUT state must not advance"),
+                    media_ticket_cipher=cipher, media_ticket_store=lambda **_: False,
+                    media_intent_put_ack=lambda **_: True, presign_fn=lambda *_: {
+                        "presigned_url":"https://s3.us-east-1.amazonaws.com/bucket/object?sig=x",
+                        "file_ticket":"ticket"}, put_fn=lambda *_: puts.append(True) or True,
+                    poll_fn=lambda *_: None, upload_fn=lambda *_: None,
+                )
+        self.assertEqual(puts, [])
+
+class ProductionMediaUploadWiringTests(unittest.TestCase):
+    def test_production_media_upload_passes_all_durable_staged_callbacks(self):
+        captured = {}
+        from layer1.publication_postgres import PostgresPublicationStore
+        store = object.__new__(PostgresPublicationStore)
+        store.load_latest_visual_validation = lambda *args: {
+            "status": "PASS", "validation_version": "visual-quality-v3",
+        }
+        uploader = SimpleNamespace(
+            binance_media_upload=lambda *args: None,
+            request_media_upload_ticket=lambda *args: None,
+            put_media_upload=lambda *args: True,
+            poll_media_upload_ticket=lambda *args: None,
+        )
+        cipher = object()
+
+        def capture_upload(**kwargs):
+            captured.update(kwargs)
+            return "https://bin.bnbstatic.com/test.png"
+
+        with patch.object(main, "ImageUploader", return_value=uploader), \
+             patch("image_engine.upload_authorized_image", side_effect=capture_upload), \
+             patch("layer1.media_ticket_crypto.media_ticket_cipher_from_env", return_value=cipher):
+            result = main._upload_persisted_authorized_image(
+                publisher=SimpleNamespace(postgres_store=store),
+                authorization=object(), image_path="/tmp/approved.png",
+                api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                content="authorized draft", image_hashes=["a" * 64],
+                dry_run=False, publisher_enabled=True,
+            )
+
+        self.assertEqual(result, "https://bin.bnbstatic.com/test.png")
+        self.assertTrue(captured["visual_validation_check"]("draft-hash", "image-hash"))
+        for key in (
+            "media_receipt_store", "media_receipt_loader", "media_intent_claim",
+            "media_intent_start", "media_ticket_store", "media_intent_put_ack",
+        ):
+            self.assertIs(captured[key].__self__, store)
+        self.assertIs(captured["media_ticket_cipher"], cipher)
+        self.assertIs(captured["presign_fn"], uploader.request_media_upload_ticket)
+        self.assertIs(captured["put_fn"], uploader.put_media_upload)
+        self.assertIs(captured["poll_fn"], uploader.poll_media_upload_ticket)
+        self.assertIs(captured["upload_fn"], uploader.binance_media_upload)
+
+    def test_production_media_upload_refuses_missing_postgres_store_before_key_or_uploader_setup(self):
+        with patch.object(main, "ImageUploader") as uploader, \
+             patch("layer1.media_ticket_crypto.media_ticket_cipher_from_env") as cipher:
+            with self.assertRaisesRegex(RuntimeError, "durable PostgreSQL media receipt and intent store"):
+                main._upload_persisted_authorized_image(
+                    publisher=SimpleNamespace(postgres_store=None),
+                    authorization=object(), image_path="/tmp/approved.png",
+                    api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                    content="authorized draft", image_hashes=["a" * 64],
+                    dry_run=False, publisher_enabled=True,
+                )
+        uploader.assert_not_called()
+        cipher.assert_not_called()
+
+class MediaPostgresFailurePropagationTests(unittest.TestCase):
+    def test_postgres_connection_errors_from_durable_media_callbacks_are_not_sanitized(self):
+        import hashlib
+        import psycopg
+        from image_engine import upload_authorized_image
+
+        class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:connection-loss"
+            content_hash = "b" * 64
+            def verify_integrity(self): return True
+            def validate_for_submission(self, **kwargs): return ()
+
+        class Cipher:
+            key_id = "test-key"
+            def encrypt(self, ticket, *, identity):
+                return {"key_id": self.key_id, "ciphertext": "opaque"}
+
+        payload = b"authorized-media-for-db-failure-test"
+        image_hash = hashlib.sha256(payload).hexdigest()
+        put_calls = []
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "authorized.png"
+            image_path.write_bytes(payload)
+            for failure_point in (
+                "visual_validation_check", "media_receipt_loader", "media_intent_claim",
+                "media_ticket_store", "media_intent_start",
+            ):
+                with self.subTest(failure_point=failure_point):
+                    error = psycopg.OperationalError("synthetic PostgreSQL connection loss")
+                    def fail(*args, **kwargs): raise error
+                    callbacks = {
+                        "visual_validation_check": lambda *args: True,
+                        "media_receipt_loader": lambda *args: None,
+                        "media_intent_claim": lambda **kwargs: {"status": "CLAIMED", "fencing_token": 1},
+                        "media_ticket_store": lambda **kwargs: True,
+                        "media_intent_start": lambda **kwargs: True,
+                    }
+                    callbacks[failure_point] = fail
+                    with self.assertRaises(psycopg.OperationalError) as raised:
+                        upload_authorized_image(
+                            authorization=Authorization(), dry_run=False,
+                            publisher_enabled=True, image_path=str(image_path),
+                            api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                            content="authorized content", image_hashes=[image_hash],
+                            upload_fn=lambda *args: "https://bin.bnbstatic.com/legacy.png",
+                            visual_validation_check=callbacks["visual_validation_check"],
+                            media_receipt_store=lambda **kwargs: None,
+                            media_receipt_loader=callbacks["media_receipt_loader"],
+                            media_intent_claim=callbacks["media_intent_claim"],
+                            media_intent_start=callbacks["media_intent_start"],
+                            media_ticket_cipher=Cipher(),
+                            media_ticket_store=callbacks["media_ticket_store"],
+                            media_intent_put_ack=lambda **kwargs: True,
+                            presign_fn=lambda *args: {
+                                "presigned_url": "https://bucket.s3.amazonaws.com/object.png?sig=opaque",
+                                "file_ticket": "opaque-ticket",
+                            },
+                            put_fn=lambda *args: put_calls.append(args) or True,
+                            poll_fn=lambda *args: "https://bin.bnbstatic.com/processed.png",
+                        )
+                    self.assertIs(raised.exception, error)
+        self.assertEqual(put_calls, [])
 
 if __name__ == "__main__":
     unittest.main()

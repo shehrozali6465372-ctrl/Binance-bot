@@ -543,5 +543,37 @@ class ScheduledPersistenceSafetyTests(unittest.TestCase):
 
 
 
+
+class MediaUploadFailureQuotaSafetyTests(unittest.TestCase):
+    def test_postgres_connection_loss_preserves_reserved_quota(self):
+        import psycopg
+        config = replace(main.CONFIG, persistence_backend="postgresql")
+        error = psycopg.OperationalError("synthetic media persistence connection loss")
+
+        class QuotaEngine:
+            def __init__(self): self.calls = []
+            def mark_quota_status(self, reservation_id, status):
+                self.calls.append((reservation_id, status))
+
+        quota_engine = QuotaEngine()
+        with self.assertRaises(psycopg.OperationalError) as raised:
+            main._handle_media_upload_failure(config, quota_engine, "quota:reserved", error)
+        self.assertIs(raised.exception, error)
+        self.assertEqual(quota_engine.calls, [])
+
+    def test_non_postgres_media_upload_failure_releases_quota(self):
+        config = replace(main.CONFIG, persistence_backend="sqlite")
+
+        class QuotaEngine:
+            def __init__(self): self.calls = []
+            def mark_quota_status(self, reservation_id, status):
+                self.calls.append((reservation_id, status))
+
+        quota_engine = QuotaEngine()
+        main._handle_media_upload_failure(
+            config, quota_engine, "quota:reserved", ValueError("provider rejected upload"),
+        )
+        self.assertEqual(quota_engine.calls, [("quota:reserved", "RELEASED")])
+
 if __name__ == "__main__":
     unittest.main()

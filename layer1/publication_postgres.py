@@ -12,7 +12,7 @@ import math
 import re
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Optional
@@ -1092,6 +1092,115 @@ class PostgresPublicationStore:
         return _save_validation(self, draft_hash=draft_hash, image_hash=None, status=status,
                                 reasons=reasons, validation_version=validation_version)
 
+    def claim_media_upload_intent(self, *, authorization_id: str, quota_reservation_id: str,
+                                  draft_hash: str, image_hash: str, owner_token: str,
+                                  now: Optional[str] = None, lease_seconds: int = 60) -> dict:
+        """Acquire a PostgreSQL-fenced claim; never reclaim after upload may have started."""
+        for label, value in (("authorization", authorization_id), ("draft", draft_hash), ("image", image_hash), ("owner", owner_token)):
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+                raise ValueError(f"media upload intent {label} identity is invalid")
+        if not isinstance(quota_reservation_id, str) or not quota_reservation_id.strip():
+            raise ValueError("media upload intent quota reservation is invalid")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 5 <= lease_seconds <= 300:
+            raise ValueError("media upload intent lease must be between 5 and 300 seconds")
+        current = _utc(now)
+        expires = current + timedelta(seconds=lease_seconds)
+        with self.conn.transaction():
+            self.conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                ("media-upload:" + authorization_id + ":" + image_hash,),
+            )
+            quota = self.conn.execute(
+                "SELECT authorization_id FROM publication_quota_reservations WHERE reservation_id=%s FOR SHARE",
+                (quota_reservation_id,),
+            ).fetchone()
+            auth = self.conn.execute(
+                "SELECT quota_reservation_id,payload_json FROM publication_authorizations WHERE authorization_id=%s FOR SHARE",
+                (authorization_id,),
+            ).fetchone()
+            if quota is None or quota["authorization_id"] != authorization_id or auth is None or auth["quota_reservation_id"] != quota_reservation_id:
+                raise ValueError("media upload intent is not bound to the exact persisted authorization and quota")
+            payload = auth["payload_json"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            from layer1.authorization_snapshot import verify_authorization_snapshot
+            verify_authorization_snapshot(payload, authorization_id)
+            if payload.get("content_hash") != draft_hash or image_hash not in payload.get("image_hashes", []):
+                raise ValueError("media upload intent draft/image is outside the exact authorization")
+            artifact = self.conn.execute(
+                "SELECT 1 FROM image_generation_artifacts WHERE draft_hash=%s AND image_hash=%s",
+                (draft_hash,image_hash),
+            ).fetchone()
+            visual = self.load_latest_visual_validation(draft_hash,image_hash)
+            if artifact is None or visual is None or visual["status"] != "PASS" or visual["validation_version"] != "visual-quality-v3":
+                raise ValueError("media upload intent requires the exact persisted artifact and current visual PASS")
+            row = self.conn.execute(
+                "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at "
+                "FROM publication_media_upload_intents WHERE authorization_id=%s AND image_hash=%s FOR UPDATE",
+                (authorization_id,image_hash),
+            ).fetchone()
+            if row is None:
+                fence = 1
+                self.conn.execute(
+                    "INSERT INTO publication_media_upload_intents "
+                    "(authorization_id,image_hash,quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at,updated_at) "
+                    "VALUES (%s,%s,%s,%s,'CLAIMED',%s,%s,%s,%s)",
+                    (authorization_id,image_hash,quota_reservation_id,draft_hash,owner_token,fence,expires,current),
+                )
+                return {"status":"CLAIMED","fencing_token":fence,"lease_expires_at":expires.isoformat()}
+            if row["quota_reservation_id"] != quota_reservation_id or row["draft_hash"] != draft_hash:
+                raise ValueError("media upload intent identity is immutable")
+            state, current_owner, fence, lease = row["state"],row["owner_token"],row["fencing_token"],row["lease_expires_at"]
+            if state == "COMPLETED":
+                status = "COMPLETED"
+            elif state == "UPLOAD_IN_FLIGHT":
+                # Once the durable start transition commits, the PUT may have
+                # reached storage. Never reclaim or repeat it automatically.
+                status = "AMBIGUOUS"
+            elif state == "FAILED":
+                # Terminal provider rejection is never auto-reclaimed. An
+                # operator retry must receive a new explicit authorization.
+                status = "FAILED"
+            elif state == "TICKET_ISSUED" and lease <= current:
+                # TICKET_ISSUED is a strict pre-PUT state: mark_media_upload_started
+                # must commit before the storage PUT call. An expired lease can
+                # therefore be fenced and safely reset to CLAIMED for a fresh
+                # presign. Clear the obsolete encrypted ticket before handoff.
+                fence += 1
+                reclaimed = self.conn.execute(
+                    "UPDATE publication_media_upload_intents SET state='CLAIMED',owner_token=%s,"
+                    "fencing_token=%s,lease_expires_at=%s,encrypted_ticket=NULL,ticket_key_id=NULL,"
+                    "ticket_issued_at=NULL,updated_at=%s "
+                    "WHERE authorization_id=%s AND image_hash=%s AND state='TICKET_ISSUED' "
+                    "AND owner_token=%s AND fencing_token=%s AND lease_expires_at<=%s "
+                    "RETURNING authorization_id",
+                    (owner_token,fence,expires,current,authorization_id,image_hash,
+                     current_owner,row["fencing_token"],current),
+                ).fetchone()
+                if reclaimed is None:
+                    status = "BUSY"
+                else:
+                    status = "CLAIMED"
+                    lease = expires
+            elif state == "TICKET_ISSUED":
+                status = "BUSY"
+            elif state == "CLAIMED" and current_owner == owner_token and lease > current:
+                status = "CLAIMED"
+            elif state == "CLAIMED" and lease <= current:
+                fence += 1
+                self.conn.execute(
+                    "UPDATE publication_media_upload_intents SET owner_token=%s,fencing_token=%s,lease_expires_at=%s,updated_at=%s "
+                    "WHERE authorization_id=%s AND image_hash=%s AND state='CLAIMED'",
+                    (owner_token,fence,expires,current,authorization_id,image_hash),
+                )
+                status = "CLAIMED"
+                lease = expires
+            elif state == "CLAIMED":
+                status = "BUSY"
+            else:
+                raise ValueError("media upload intent has an unknown state")
+            return {"status":status,"fencing_token":fence,"lease_expires_at":lease.isoformat() if hasattr(lease,"isoformat") else lease}
+
     def save_media_upload_ticket(self, *, authorization_id: str, image_hash: str,
                                  owner_token: str, fencing_token: int,
                                  encrypted_ticket: dict, key_id: str,
@@ -1288,24 +1397,25 @@ class PostgresPublicationStore:
                 "WHERE authorization_id=%s AND image_hash=%s FOR UPDATE",
                 (authorization_id,image_hash),
             ).fetchone()
-            if intent is not None:
-                same_fence = (intent["owner_token"] == intent_owner_token
-                              and intent["fencing_token"] == fencing_token)
-                if intent["state"] == "COMPLETED" and inserted is None and same_fence:
-                    # Exact receipt already committed by this owner/fence. This
-                    # is a safe retry after a lost response or concurrent worker.
-                    pass
-                elif intent["state"] == "UPLOAD_IN_FLIGHT" and same_fence:
-                    completed = self.conn.execute(
-                        "UPDATE publication_media_upload_intents SET state='COMPLETED',updated_at=%s "
-                        "WHERE authorization_id=%s AND image_hash=%s AND state='UPLOAD_IN_FLIGHT' "
-                        "AND owner_token=%s AND fencing_token=%s RETURNING authorization_id",
-                        (receipt["uploaded_at"],authorization_id,image_hash,intent_owner_token,fencing_token),
-                    ).fetchone()
-                    if completed is None:
-                        raise ValueError("media upload intent completion lost its fencing ownership")
-                else:
-                    raise ValueError("media receipt cannot finalize an upload intent owned by another fencing token")
+            if intent is None:
+                raise ValueError("media receipt requires a persisted upload intent and fencing owner")
+            same_fence = (intent["owner_token"] == intent_owner_token
+                          and intent["fencing_token"] == fencing_token)
+            if intent["state"] == "COMPLETED" and inserted is None and same_fence:
+                # Exact receipt already committed by this owner/fence. This
+                # is a safe retry after a lost response or concurrent worker.
+                pass
+            elif intent["state"] == "UPLOAD_IN_FLIGHT" and same_fence:
+                completed = self.conn.execute(
+                    "UPDATE publication_media_upload_intents SET state='COMPLETED',updated_at=%s "
+                    "WHERE authorization_id=%s AND image_hash=%s AND state='UPLOAD_IN_FLIGHT' "
+                    "AND owner_token=%s AND fencing_token=%s RETURNING authorization_id",
+                    (receipt["uploaded_at"],authorization_id,image_hash,intent_owner_token,fencing_token),
+                ).fetchone()
+                if completed is None:
+                    raise ValueError("media upload intent completion lost its fencing ownership")
+            else:
+                raise ValueError("media receipt cannot finalize an upload intent owned by another fencing token")
         return receipt["receipt_id"]
 
     def load_media_upload_receipt(self, authorization_id: str, image_hash: str) -> Optional[dict]:

@@ -4245,6 +4245,30 @@ class PostPublisher:
                 status="FAILED_CONFIRMED",
                 error="publication authorization rejected: " + ",".join(reasons),
             )
+        if images:
+            if not supplied_hashes or len(images) != len(supplied_hashes):
+                return PublishResult(
+                    status="FAILED_CONFIRMED",
+                    error="image URLs and authorized image hashes do not have a one-to-one upload receipt mapping",
+                )
+            if self.postgres_store is None:
+                return PublishResult(
+                    status="FAILED_CONFIRMED",
+                    error="durable PostgreSQL media upload receipt store is required",
+                )
+            try:
+                receipts = [
+                    self.postgres_store.load_media_upload_receipt(authorization.authorization_id, image_hash)
+                    for image_hash in supplied_hashes
+                ]
+                expected_urls = [receipt["image_url"] for receipt in receipts if receipt is not None]
+                if len(expected_urls) != len(supplied_hashes) or images != expected_urls:
+                    raise ValueError("outbound image URL does not match the persisted authorization/image upload receipt")
+            except Exception:
+                return PublishResult(
+                    status="FAILED_CONFIRMED",
+                    error="persisted media upload receipt is missing, invalid or does not match the outbound image URL",
+                )
         if self.postgres_store is not None:
             return self._publish_postgres_authorized(
                 coin, content, images, symbol, authorization, supplied_hashes,
@@ -4768,6 +4792,58 @@ def _select_research_package_for_ranking(rankings, research_packages):
             return None
         resolved.append(matches[0])
     return resolved[0]
+
+
+def _upload_persisted_authorized_image(
+    *, publisher, authorization, image_path, api_key, symbol, asset_id,
+    content, image_hashes, dry_run, publisher_enabled,
+):
+    """Wire the production media upload to the durable PostgreSQL receipt lifecycle."""
+    from image_engine import upload_authorized_image
+    from layer1.media_ticket_crypto import media_ticket_cipher_from_env
+
+    store = getattr(publisher, "postgres_store", None)
+    required_store_methods = (
+        "load_latest_visual_validation", "save_media_upload_receipt",
+        "load_media_upload_receipt", "claim_media_upload_intent",
+        "mark_media_upload_started", "save_media_upload_ticket",
+        "mark_media_upload_put_acknowledged",
+    )
+    if store is None or any(not callable(getattr(store, name, None)) for name in required_store_methods):
+        raise RuntimeError("durable PostgreSQL media receipt and intent store is required")
+
+    def latest_visual_validation_is_current_pass(draft_hash, image_hash):
+        record = store.load_latest_visual_validation(draft_hash, image_hash)
+        return bool(
+            record and record.get("status") == "PASS"
+            and record.get("validation_version") == "visual-quality-v3"
+        )
+
+    uploader = ImageUploader()
+    ticket_cipher = media_ticket_cipher_from_env()
+    return upload_authorized_image(
+        authorization=authorization,
+        dry_run=dry_run,
+        publisher_enabled=publisher_enabled,
+        image_path=image_path,
+        api_key=api_key,
+        symbol=symbol,
+        asset_id=asset_id,
+        content=content,
+        image_hashes=image_hashes,
+        upload_fn=uploader.binance_media_upload,
+        visual_validation_check=latest_visual_validation_is_current_pass,
+        media_receipt_store=store.save_media_upload_receipt,
+        media_receipt_loader=store.load_media_upload_receipt,
+        media_intent_claim=store.claim_media_upload_intent,
+        media_intent_start=store.mark_media_upload_started,
+        media_ticket_cipher=ticket_cipher,
+        media_ticket_store=store.save_media_upload_ticket,
+        media_intent_put_ack=store.mark_media_upload_put_acknowledged,
+        presign_fn=uploader.request_media_upload_ticket,
+        put_fn=uploader.put_media_upload,
+        poll_fn=uploader.poll_media_upload_ticket,
+    )
 
 
 def _run_once_impl(config, scanner, announcement_engine, research, generator, publisher,
@@ -5681,8 +5757,8 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
     # draft/image hashes have a persisted publication authorization.
     if not config.dry_run and config.publisher_enabled and should_upload_image(dry_run=False, image_path=img_path):
         try:
-            from image_engine import upload_authorized_image
-            image_url = upload_authorized_image(
+            image_url = _upload_persisted_authorized_image(
+                publisher=publisher,
                 authorization=publication_authorization,
                 dry_run=config.dry_run,
                 publisher_enabled=config.publisher_enabled,
@@ -5692,7 +5768,6 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
                 asset_id=str(best_coin.get("asset_id") or ""),
                 content=content,
                 image_hashes=authorized_image_hashes,
-                upload_fn=ImageUploader().binance_media_upload,
             )
             if not image_url:
                 raise RuntimeError("authorized media upload returned no image URL")
@@ -5702,7 +5777,7 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
             )
         except Exception as exc:
             if publication_authorization is not None:
-                quota_engine.mark_quota_status(reservation_id, "RELEASED")
+                _handle_media_upload_failure(config, quota_engine, reservation_id, exc)
             LOGGER.warning(
                 "Authorized media upload failed for $%s: %s",
                 best_coin.get("symbol", ""), type(exc).__name__,
@@ -6443,6 +6518,12 @@ def _raise_if_postgres_connection_failure(config, exc: BaseException) -> None:
     """Keep durable PostgreSQL connection failures out of normal blocked-cycle paths."""
     if config.persistence_backend == "postgresql" and _is_postgres_connection_failure(exc):
         raise exc
+
+
+def _handle_media_upload_failure(config, quota_engine, reservation_id: str, exc: BaseException) -> None:
+    """Propagate PostgreSQL outages before releasing the publication quota reservation."""
+    _raise_if_postgres_connection_failure(config, exc)
+    quota_engine.mark_quota_status(reservation_id, "RELEASED")
 
 
 def main_loop() -> None:

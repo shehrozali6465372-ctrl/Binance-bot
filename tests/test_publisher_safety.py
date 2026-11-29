@@ -1473,6 +1473,22 @@ class PublisherSafetyTests(unittest.TestCase):
     def test_sqlite_submission_guard_serializes_competing_quota_reservation_through_transport(self):
         self._publish_with_second_connection_write_at_transport(mutation="competing_reservation")
 
+    def test_publisher_rejects_image_url_without_matching_persisted_upload_receipt(self):
+        image_hash = "d" * 64
+        content = "Authorized image receipt boundary test"
+        coin, authorization, hashes = self._authorization(
+            {"symbol": "ABC"}, content, image_hashes=[image_hash],
+        )
+        with patch("main._open_binance_publish_no_redirect") as opener:
+            result = self.publisher.publish(
+                coin, content, image_list=["https://bin.bnbstatic.com/unbound-image"],
+                authorization=authorization, image_hashes=hashes,
+            )
+        self.assertEqual(result.status, "FAILED_CONFIRMED")
+        self.assertIn("upload receipt", result.error.lower())
+        self.assertIn("PostgreSQL", result.error)
+        opener.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
