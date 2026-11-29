@@ -5777,7 +5777,7 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
             )
         except Exception as exc:
             if publication_authorization is not None:
-                quota_engine.mark_quota_status(reservation_id, "RELEASED")
+                _handle_media_upload_failure(config, quota_engine, reservation_id, exc)
             LOGGER.warning(
                 "Authorized media upload failed for $%s: %s",
                 best_coin.get("symbol", ""), type(exc).__name__,
@@ -6518,6 +6518,12 @@ def _raise_if_postgres_connection_failure(config, exc: BaseException) -> None:
     """Keep durable PostgreSQL connection failures out of normal blocked-cycle paths."""
     if config.persistence_backend == "postgresql" and _is_postgres_connection_failure(exc):
         raise exc
+
+
+def _handle_media_upload_failure(config, quota_engine, reservation_id: str, exc: BaseException) -> None:
+    """Propagate PostgreSQL outages before releasing the publication quota reservation."""
+    _raise_if_postgres_connection_failure(config, exc)
+    quota_engine.mark_quota_status(reservation_id, "RELEASED")
 
 
 def main_loop() -> None:

@@ -522,9 +522,6 @@ class PublicationPostgresMigrationTests(unittest.TestCase):
                              for sql, _ in connection.statements))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 import hashlib
 import os
 import uuid
@@ -2444,3 +2441,6 @@ class MediaReceiptIntentBindingTests(unittest.TestCase):
                 intent_owner_token="d" * 64, fencing_token=1,
             )
         self.assertTrue(connection.rolled_back)
+
+if __name__ == "__main__":
+    unittest.main()

@@ -793,9 +793,6 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
         self.assertEqual(upload_calls, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class DurableMediaTicketLifecycleTests(unittest.TestCase):
     def test_staged_upload_persists_encrypted_ticket_before_put_and_ack_before_poll(self):
@@ -938,3 +935,70 @@ class ProductionMediaUploadWiringTests(unittest.TestCase):
                 )
         uploader.assert_not_called()
         cipher.assert_not_called()
+
+class MediaPostgresFailurePropagationTests(unittest.TestCase):
+    def test_postgres_connection_errors_from_durable_media_callbacks_are_not_sanitized(self):
+        import hashlib
+        import psycopg
+        from image_engine import upload_authorized_image
+
+        class Authorization:
+            authorization_id = "a" * 64
+            quota_reservation_id = "quota:connection-loss"
+            content_hash = "b" * 64
+            def verify_integrity(self): return True
+            def validate_for_submission(self, **kwargs): return ()
+
+        class Cipher:
+            key_id = "test-key"
+            def encrypt(self, ticket, *, identity):
+                return {"key_id": self.key_id, "ciphertext": "opaque"}
+
+        payload = b"authorized-media-for-db-failure-test"
+        image_hash = hashlib.sha256(payload).hexdigest()
+        put_calls = []
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "authorized.png"
+            image_path.write_bytes(payload)
+            for failure_point in (
+                "visual_validation_check", "media_receipt_loader", "media_intent_claim",
+                "media_ticket_store", "media_intent_start",
+            ):
+                with self.subTest(failure_point=failure_point):
+                    error = psycopg.OperationalError("synthetic PostgreSQL connection loss")
+                    def fail(*args, **kwargs): raise error
+                    callbacks = {
+                        "visual_validation_check": lambda *args: True,
+                        "media_receipt_loader": lambda *args: None,
+                        "media_intent_claim": lambda **kwargs: {"status": "CLAIMED", "fencing_token": 1},
+                        "media_ticket_store": lambda **kwargs: True,
+                        "media_intent_start": lambda **kwargs: True,
+                    }
+                    callbacks[failure_point] = fail
+                    with self.assertRaises(psycopg.OperationalError) as raised:
+                        upload_authorized_image(
+                            authorization=Authorization(), dry_run=False,
+                            publisher_enabled=True, image_path=str(image_path),
+                            api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                            content="authorized content", image_hashes=[image_hash],
+                            upload_fn=lambda *args: "https://bin.bnbstatic.com/legacy.png",
+                            visual_validation_check=callbacks["visual_validation_check"],
+                            media_receipt_store=lambda **kwargs: None,
+                            media_receipt_loader=callbacks["media_receipt_loader"],
+                            media_intent_claim=callbacks["media_intent_claim"],
+                            media_intent_start=callbacks["media_intent_start"],
+                            media_ticket_cipher=Cipher(),
+                            media_ticket_store=callbacks["media_ticket_store"],
+                            media_intent_put_ack=lambda **kwargs: True,
+                            presign_fn=lambda *args: {
+                                "presigned_url": "https://bucket.s3.amazonaws.com/object.png?sig=opaque",
+                                "file_ticket": "opaque-ticket",
+                            },
+                            put_fn=lambda *args: put_calls.append(args) or True,
+                            poll_fn=lambda *args: "https://bin.bnbstatic.com/processed.png",
+                        )
+                    self.assertIs(raised.exception, error)
+        self.assertEqual(put_calls, [])
+
+if __name__ == "__main__":
+    unittest.main()
