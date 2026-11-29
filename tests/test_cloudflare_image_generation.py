@@ -880,3 +880,68 @@ class DurableMediaTicketLifecycleTests(unittest.TestCase):
                     poll_fn=lambda *_: None, upload_fn=lambda *_: None,
                 )
         self.assertEqual(puts, [])
+
+class ProductionMediaUploadWiringTests(unittest.TestCase):
+    def test_production_media_upload_passes_all_durable_staged_callbacks(self):
+        captured = {}
+        store = SimpleNamespace(
+            load_latest_visual_validation=lambda *args: {
+                "status": "PASS", "validation_version": "visual-quality-v3",
+            },
+            save_media_upload_receipt=lambda **kwargs: None,
+            load_media_upload_receipt=lambda *args: None,
+            claim_media_upload_intent=lambda **kwargs: {"status": "CLAIMED", "fencing_token": 1},
+            mark_media_upload_started=lambda **kwargs: True,
+            save_media_upload_ticket=lambda **kwargs: True,
+            mark_media_upload_put_acknowledged=lambda **kwargs: True,
+        )
+        uploader = SimpleNamespace(
+            binance_media_upload=lambda *args: None,
+            request_media_upload_ticket=lambda *args: None,
+            put_media_upload=lambda *args: True,
+            poll_media_upload_ticket=lambda *args: None,
+        )
+        cipher = object()
+
+        def capture_upload(**kwargs):
+            captured.update(kwargs)
+            return "https://bin.bnbstatic.com/test.png"
+
+        with patch.object(main, "ImageUploader", return_value=uploader), \
+             patch("image_engine.upload_authorized_image", side_effect=capture_upload), \
+             patch("layer1.media_ticket_crypto.media_ticket_cipher_from_env", return_value=cipher):
+            result = main._upload_persisted_authorized_image(
+                publisher=SimpleNamespace(postgres_store=store),
+                authorization=object(), image_path="/tmp/approved.png",
+                api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                content="authorized draft", image_hashes=["a" * 64],
+                dry_run=False, publisher_enabled=True,
+            )
+
+        self.assertEqual(result, "https://bin.bnbstatic.com/test.png")
+        self.assertTrue(captured["visual_validation_check"]("draft-hash", "image-hash"))
+        self.assertIs(captured["media_receipt_store"], store.save_media_upload_receipt)
+        self.assertIs(captured["media_receipt_loader"], store.load_media_upload_receipt)
+        self.assertIs(captured["media_intent_claim"], store.claim_media_upload_intent)
+        self.assertIs(captured["media_intent_start"], store.mark_media_upload_started)
+        self.assertIs(captured["media_ticket_store"], store.save_media_upload_ticket)
+        self.assertIs(captured["media_intent_put_ack"], store.mark_media_upload_put_acknowledged)
+        self.assertIs(captured["media_ticket_cipher"], cipher)
+        self.assertIs(captured["presign_fn"], uploader.request_media_upload_ticket)
+        self.assertIs(captured["put_fn"], uploader.put_media_upload)
+        self.assertIs(captured["poll_fn"], uploader.poll_media_upload_ticket)
+        self.assertIs(captured["upload_fn"], uploader.binance_media_upload)
+
+    def test_production_media_upload_refuses_missing_postgres_store_before_key_or_uploader_setup(self):
+        with patch.object(main, "ImageUploader") as uploader, \
+             patch("layer1.media_ticket_crypto.media_ticket_cipher_from_env") as cipher:
+            with self.assertRaisesRegex(RuntimeError, "durable PostgreSQL media receipt and intent store"):
+                main._upload_persisted_authorized_image(
+                    publisher=SimpleNamespace(postgres_store=None),
+                    authorization=object(), image_path="/tmp/approved.png",
+                    api_key="test-key", symbol="ABC", asset_id="coingecko:abc",
+                    content="authorized draft", image_hashes=["a" * 64],
+                    dry_run=False, publisher_enabled=True,
+                )
+        uploader.assert_not_called()
+        cipher.assert_not_called()

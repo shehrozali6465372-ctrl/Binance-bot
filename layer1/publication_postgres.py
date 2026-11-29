@@ -1397,24 +1397,25 @@ class PostgresPublicationStore:
                 "WHERE authorization_id=%s AND image_hash=%s FOR UPDATE",
                 (authorization_id,image_hash),
             ).fetchone()
-            if intent is not None:
-                same_fence = (intent["owner_token"] == intent_owner_token
-                              and intent["fencing_token"] == fencing_token)
-                if intent["state"] == "COMPLETED" and inserted is None and same_fence:
-                    # Exact receipt already committed by this owner/fence. This
-                    # is a safe retry after a lost response or concurrent worker.
-                    pass
-                elif intent["state"] == "UPLOAD_IN_FLIGHT" and same_fence:
-                    completed = self.conn.execute(
-                        "UPDATE publication_media_upload_intents SET state='COMPLETED',updated_at=%s "
-                        "WHERE authorization_id=%s AND image_hash=%s AND state='UPLOAD_IN_FLIGHT' "
-                        "AND owner_token=%s AND fencing_token=%s RETURNING authorization_id",
-                        (receipt["uploaded_at"],authorization_id,image_hash,intent_owner_token,fencing_token),
-                    ).fetchone()
-                    if completed is None:
-                        raise ValueError("media upload intent completion lost its fencing ownership")
-                else:
-                    raise ValueError("media receipt cannot finalize an upload intent owned by another fencing token")
+            if intent is None:
+                raise ValueError("media receipt requires a persisted upload intent and fencing owner")
+            same_fence = (intent["owner_token"] == intent_owner_token
+                          and intent["fencing_token"] == fencing_token)
+            if intent["state"] == "COMPLETED" and inserted is None and same_fence:
+                # Exact receipt already committed by this owner/fence. This
+                # is a safe retry after a lost response or concurrent worker.
+                pass
+            elif intent["state"] == "UPLOAD_IN_FLIGHT" and same_fence:
+                completed = self.conn.execute(
+                    "UPDATE publication_media_upload_intents SET state='COMPLETED',updated_at=%s "
+                    "WHERE authorization_id=%s AND image_hash=%s AND state='UPLOAD_IN_FLIGHT' "
+                    "AND owner_token=%s AND fencing_token=%s RETURNING authorization_id",
+                    (receipt["uploaded_at"],authorization_id,image_hash,intent_owner_token,fencing_token),
+                ).fetchone()
+                if completed is None:
+                    raise ValueError("media upload intent completion lost its fencing ownership")
+            else:
+                raise ValueError("media receipt cannot finalize an upload intent owned by another fencing token")
         return receipt["receipt_id"]
 
     def load_media_upload_receipt(self, authorization_id: str, image_hash: str) -> Optional[dict]:

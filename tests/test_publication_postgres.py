@@ -2386,3 +2386,61 @@ class PublicationPostgresEventLifecycleTests(unittest.TestCase):
             store.conn.execute("DELETE FROM layer1_event_revisions WHERE event_id=%s", (event_id,))
             store.conn.execute("DELETE FROM layer1_event_lifecycle WHERE event_id=%s", (event_id,))
             store.close()
+
+class MediaReceiptIntentBindingTests(unittest.TestCase):
+    def test_media_receipt_cannot_be_persisted_without_a_fenced_upload_intent(self):
+        from contextlib import contextmanager
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        authorization_id = "a" * 64
+        quota_id = "quota:receipt-without-intent"
+        draft_hash = "b" * 64
+        image_hash = "c" * 64
+        image_url = "https://bin.bnbstatic.com/media/receipt.png"
+
+        class Cursor:
+            def __init__(self, row=None): self.row = row
+            def fetchone(self): return self.row
+
+        class Connection:
+            def __init__(self): self.statements = []; self.rolled_back = False; self.inserted = None
+            @contextmanager
+            def transaction(self):
+                try:
+                    yield
+                except Exception:
+                    self.rolled_back = True
+                    raise
+            def execute(self, sql, params=None):
+                self.statements.append((sql, params))
+                if "pg_advisory_xact_lock" in sql:
+                    return Cursor()
+                if "SELECT quota_reservation_id,payload_json FROM publication_authorizations" in sql:
+                    return Cursor({"quota_reservation_id": quota_id,
+                                   "payload_json": {"content_hash": draft_hash, "image_hashes": [image_hash]}})
+                if "SELECT 1 FROM image_generation_artifacts" in sql:
+                    return Cursor({"present": 1})
+                if "INSERT INTO publication_media_upload_receipts" in sql:
+                    self.inserted = params
+                    return Cursor({"receipt_id": params[0]})
+                if "SELECT receipt_id,quota_reservation_id,draft_hash,image_url,uploaded_at FROM publication_media_upload_receipts" in sql:
+                    return Cursor({"receipt_id": self.inserted[0],
+                                   "quota_reservation_id": self.inserted[2], "draft_hash": self.inserted[3],
+                                   "image_url": self.inserted[5], "uploaded_at": self.inserted[6]})
+                if "SELECT state,owner_token,fencing_token FROM publication_media_upload_intents" in sql:
+                    return Cursor(None)
+                raise AssertionError("unexpected SQL: " + sql)
+
+        connection = Connection()
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = connection
+        store.load_latest_visual_validation = lambda *_: {
+            "status": "PASS", "validation_version": "visual-quality-v3",
+        }
+        with self.assertRaisesRegex(ValueError, "persisted upload intent"):
+            store.save_media_upload_receipt(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=draft_hash, image_hash=image_hash, image_url=image_url,
+                intent_owner_token="d" * 64, fencing_token=1,
+            )
+        self.assertTrue(connection.rolled_back)
