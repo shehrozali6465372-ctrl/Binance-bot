@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -30,10 +32,12 @@ jobs:
       - name: Compile changed Python modules
         run: python -m compileall -q main.py tests
       - name: Check whitespace errors
-        run: git diff --check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git diff --check "${BASE_SHA}...HEAD"
 
   run-agent:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.BINANCE_AGENT_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -70,6 +74,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DRY_RUN: "1"
+          AGENT_ENABLED: ${{ vars.BINANCE_AGENT_ENABLED }}
           PUBLISHER_ENABLED: "0"
           GIT_HISTORY_PUSH_ENABLED: "0"
           LIVE_MARKET_DATA: "1"

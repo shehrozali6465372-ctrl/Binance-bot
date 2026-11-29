@@ -26,6 +26,7 @@ class Config:
     max_iterations: int
     dry_run: bool
     publisher_enabled: bool
+    agent_enabled: bool
     log_level: str
     live_market_data: bool
     gemini_model: str
@@ -55,6 +56,7 @@ class Config:
             max_iterations=int(os.getenv("MAX_ITERATIONS", "24")),
             dry_run=os.getenv("DRY_RUN", "1").strip().lower() not in {"0", "false", "no"},
             publisher_enabled=os.getenv("PUBLISHER_ENABLED", "0").strip().lower() in {"1", "true", "yes"},
+            agent_enabled=os.getenv("AGENT_ENABLED", "1").strip().lower() in {"1", "true", "yes"},
             log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
             live_market_data=os.getenv("LIVE_MARKET_DATA", "0").strip().lower() in {"1", "true", "yes"},
             gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
@@ -3136,7 +3138,19 @@ class GeminiGenerator:
 class PostPublisher:
     def __init__(self, config: Config = CONFIG):
         self.config = config
-        self.db = Database(config.database_path)
+        # Avoid database side effects for a disabled publisher. The pipeline can
+        # still request its tracking DB explicitly through the lazy property.
+        self._db = Database(config.database_path) if config.publisher_enabled else None
+
+    @property
+    def db(self):
+        if self._db is None:
+            self._db = Database(self.config.database_path)
+        return self._db
+
+    @db.setter
+    def db(self, value):
+        self._db = value
 
     def publish(self, coin: Dict[str, Any], content: str, image_list: Optional[List[str]] = None) -> str:
         if not self.config.publisher_enabled:
@@ -3339,6 +3353,10 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
     6. Gemini Phase 2 → write the post
     7. Publish
     """
+    if not config.agent_enabled:
+        LOGGER.info("Agent execution is disabled; skipping scan, research, inference, and persistence")
+        return False
+
     # ─── DAILY POST CAP CHECK ───
     # Exit early if we already published enough posts today
     today_count = _get_today_post_count(publisher.db)
@@ -3930,6 +3948,9 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
 def main_loop() -> None:
     """Main loop that runs continuously with configured interval."""
     config = CONFIG
+    if not config.agent_enabled:
+        LOGGER.info("Agent execution is disabled; exiting before database or provider initialization")
+        return
     config.validate()
     
     # In GHA: each run handles ~2 hours of 5-min scanning
@@ -3996,6 +4017,9 @@ def main() -> None:
     """Single run mode - for cron/scheduled usage."""
     LOGGER.info("⚙️  Production hardened V3 — persistence, cooldown, fail-closed active")
     config = CONFIG
+    if not config.agent_enabled:
+        LOGGER.info("Agent execution is disabled; exiting before database or provider initialization")
+        return
     config.validate()
     
     scanner = MarketScanner(config)

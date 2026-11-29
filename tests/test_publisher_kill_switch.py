@@ -29,13 +29,14 @@ class PublisherKillSwitchTests(unittest.TestCase):
 
     def test_disabled_publisher_blocks_draft_template_side_effects_too(self):
         config = replace(main.CONFIG, dry_run=False, publisher_enabled=False)
-        with patch("main.Database"):
+        with patch("main.Database") as database_factory:
             publisher = main.PostPublisher(config)
         with patch.object(publisher, "_save_locally") as save_locally:
             result = publisher.publish({"symbol": "BTC"}, "[DRAFT_TEMPLATE]draft")
         self.assertEqual(result, "")
         save_locally.assert_not_called()
-        publisher.db.save_post.assert_not_called()
+        self.assertIsNone(publisher._db)
+        database_factory.assert_not_called()
 
     def test_disabled_publisher_skips_image_generation_and_media_upload(self):
         config = replace(main.CONFIG, dry_run=False, publisher_enabled=False)
@@ -86,6 +87,60 @@ class PublisherKillSwitchTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn('PUBLISHER_ENABLED: "0"', workflow)
         self.assertIn('GIT_HISTORY_PUSH_ENABLED: "0"', workflow)
+
+    def test_agent_execution_is_disabled_by_default_in_workflow_and_configurable(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(main.Config.from_env().agent_enabled)
+        with patch.dict(os.environ, {"AGENT_ENABLED": "0"}, clear=True):
+            self.assertFalse(main.Config.from_env().agent_enabled)
+
+    def test_disabled_publisher_does_not_initialize_database(self):
+        config = replace(main.CONFIG, publisher_enabled=False)
+        with patch("main.Database") as database_factory:
+            publisher = main.PostPublisher(config)
+        database_factory.assert_not_called()
+        self.assertIsNone(publisher._db)
+
+    def test_pipeline_database_is_initialized_lazily_when_needed(self):
+        config = replace(main.CONFIG, publisher_enabled=False)
+        with patch("main.Database") as database_factory:
+            publisher = main.PostPublisher(config)
+            database_factory.assert_not_called()
+            database = publisher.db
+        database_factory.assert_called_once_with(config.database_path)
+        self.assertIs(database, database_factory.return_value)
+
+    def test_disabled_agent_exits_run_once_before_any_pipeline_or_database_access(self):
+        config = replace(main.CONFIG, agent_enabled=False)
+        dependencies = [Mock() for _ in range(5)]
+        result = main.run_once(config, *dependencies, posted_symbols=set())
+        self.assertFalse(result)
+        for dependency in dependencies:
+            dependency.assert_not_called()
+
+    def test_main_and_main_loop_exit_before_provider_or_database_initialization(self):
+        config = replace(main.CONFIG, agent_enabled=False)
+        with patch.object(main, "CONFIG", config), patch(
+            "main.MarketScanner"
+        ) as scanner, patch("main.BinanceAnnouncementEngine") as announcements, patch(
+            "main.HotSearchEngine"
+        ) as hot_search, patch("main.ResearchEngine") as research, patch(
+            "main.GeminiGenerator"
+        ) as generator, patch("main.Database") as database:
+            main.main()
+            main.main_loop()
+        for dependency in (scanner, announcements, hot_search, research, generator, database):
+            dependency.assert_not_called()
+
+    def test_workflow_disables_agent_and_checks_actual_pull_request_diff(self):
+        workflow = (
+            __import__("pathlib").Path(__file__).resolve().parents[1]
+            / ".github" / "workflows" / "run_bot.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn('AGENT_ENABLED: ${{ vars.BINANCE_AGENT_ENABLED }}', workflow)
+        self.assertIn("vars.BINANCE_AGENT_ENABLED == 'true'", workflow)
+        self.assertIn('git diff --check "${BASE_SHA}...HEAD"', workflow)
+        self.assertIn("fetch-depth: 0", workflow)
 
 
 if __name__ == "__main__":
