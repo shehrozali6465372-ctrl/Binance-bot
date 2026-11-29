@@ -1,6 +1,6 @@
 import unittest
 from pathlib import Path
-from unittest.mock import call
+from unittest.mock import call, patch
 
 
 class PublicationPostgresStateMachineTests(unittest.TestCase):
@@ -201,6 +201,325 @@ class PublicationPostgresMigrationTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "explicit PostgreSQL DSN"):
             PostgresPublicationStore("")
+
+
+    def test_media_upload_terminal_failure_migration_is_fenced_and_preserves_put_ack(self):
+        path = (Path(__file__).resolve().parents[1] / "layer1" / "migrations"
+                / "publication_postgresql" / "0010_media_upload_terminal_failure.sql")
+        source = path.read_text(encoding="utf-8").upper()
+        self.assertIn("STATE IN ('CLAIMED','TICKET_ISSUED','UPLOAD_IN_FLIGHT','COMPLETED','FAILED')", source)
+        self.assertIn("ADD COLUMN IF NOT EXISTS FAILURE_CODE TEXT", source)
+        self.assertIn("ADD COLUMN IF NOT EXISTS FAILED_AT TIMESTAMPTZ", source)
+        self.assertIn("STATE = 'FAILED'", source)
+        self.assertIn("ENCRYPTED_TICKET IS NULL", source)
+        self.assertIn("PUT_ACKNOWLEDGED_AT IS NULL OR STATE IN ('UPLOAD_IN_FLIGHT','COMPLETED','FAILED')", source)
+        self.assertNotRegex(source, r"DROP\s+(TABLE|COLUMN|INDEX)")
+        self.assertNotIn("DELETE FROM", source)
+        self.assertNotIn("TRUNCATE", source)
+
+    def test_media_upload_receipt_migration_is_additive_and_binds_authorization_to_image(self):
+        path = (Path(__file__).resolve().parents[1] / "layer1" / "migrations"
+                / "publication_postgresql" / "0006_media_upload_receipts.sql")
+        source = path.read_text(encoding="utf-8").upper()
+        self.assertIn("CREATE TABLE IF NOT EXISTS PUBLICATION_MEDIA_UPLOAD_RECEIPTS", source)
+        self.assertIn("REFERENCES PUBLICATION_AUTHORIZATIONS(AUTHORIZATION_ID)", source)
+        self.assertIn("UNIQUE(AUTHORIZATION_ID,IMAGE_HASH)", source)
+        self.assertIn("IMAGE_URL TEXT NOT NULL", source)
+        self.assertIn("UNIQUE(AUTHORIZATION_ID,IMAGE_URL)", source)
+        self.assertNotRegex(source, r"DROP\s+(TABLE|COLUMN|INDEX)")
+        self.assertNotIn("DELETE FROM", source)
+        self.assertNotIn("TRUNCATE", source)
+
+    def test_media_upload_intent_migration_is_additive_and_fenced(self):
+        path = (Path(__file__).resolve().parents[1] / "layer1" / "migrations"
+                / "publication_postgresql" / "0008_media_upload_intents.sql")
+        source = path.read_text(encoding="utf-8").upper()
+        self.assertIn("CREATE TABLE IF NOT EXISTS PUBLICATION_MEDIA_UPLOAD_INTENTS", source)
+        self.assertIn("PRIMARY KEY(AUTHORIZATION_ID,IMAGE_HASH)", source)
+        self.assertIn("FENCING_TOKEN BIGINT NOT NULL CHECK(FENCING_TOKEN > 0)", source)
+        self.assertIn("STATE IN ('CLAIMED','UPLOAD_IN_FLIGHT','COMPLETED')", source)
+        self.assertIn("REFERENCES PUBLICATION_AUTHORIZATIONS(AUTHORIZATION_ID)", source)
+        self.assertIn("REFERENCES PUBLICATION_QUOTA_RESERVATIONS(RESERVATION_ID)", source)
+        self.assertNotRegex(source, r"DROP\s+(TABLE|COLUMN|INDEX)")
+        self.assertNotIn("DELETE FROM", source)
+        self.assertNotIn("TRUNCATE", source)
+
+    def test_mark_media_upload_failed_is_owner_fenced_and_clears_ticket_envelope(self):
+        from contextlib import contextmanager
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        authorization_id = "a" * 64
+        image_hash = "c" * 64
+        owner_token = "d" * 64
+        class Cursor:
+            def __init__(self, row=None): self.row = row
+            def fetchone(self): return self.row
+        class Connection:
+            def __init__(self): self.statements = []
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql, params))
+                if "UPDATE publication_media_upload_intents SET state='FAILED'" in sql:
+                    return Cursor({"authorization_id": authorization_id})
+                raise AssertionError("unexpected SQL: " + sql)
+        connection = Connection()
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = connection
+
+        changed = store.mark_media_upload_failed(
+            authorization_id=authorization_id, image_hash=image_hash,
+            owner_token=owner_token, fencing_token=9,
+            failure_code="PROVIDER_REPORTED_FAILURE", now="2026-11-29T12:00:00+00:00",
+        )
+        self.assertTrue(changed)
+        sql, params = connection.statements[0]
+        self.assertIn("state='UPLOAD_IN_FLIGHT'", sql)
+        self.assertIn("owner_token=%s", sql)
+        self.assertIn("fencing_token=%s", sql)
+        self.assertIn("encrypted_ticket=NULL", sql)
+        self.assertIn("ticket_key_id=NULL", sql)
+        self.assertIn("ticket_issued_at=NULL", sql)
+        self.assertIn("failure_code=%s", sql)
+        self.assertIn("failed_at=%s", sql)
+        self.assertEqual(params[0], "PROVIDER_REPORTED_FAILURE")
+        self.assertIn(owner_token, params)
+        self.assertIn(9, params)
+
+    def test_mark_media_upload_failed_rejects_invalid_reason_and_fence(self):
+        from layer1.publication_postgres import PostgresPublicationStore
+        store = object.__new__(PostgresPublicationStore)
+        class Connection:
+            def __init__(self): self.calls = 0
+            def execute(self, *args, **kwargs): self.calls += 1
+        connection = Connection()
+        store.conn = connection
+        common = dict(authorization_id="a"*64, image_hash="b"*64,
+                      owner_token="c"*64, fencing_token=1,
+                      failure_code="PROVIDER_REPORTED_FAILURE")
+        for overrides in ({"failure_code":"provider failure"}, {"failure_code":""},
+                          {"fencing_token":True}, {"owner_token":"bad"}):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(ValueError):
+                    store.mark_media_upload_failed(**(common | overrides))
+        self.assertEqual(connection.calls, 0)
+
+    def test_failed_media_upload_intent_is_terminal_and_never_reclaimed(self):
+        from contextlib import contextmanager
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from layer1.publication_postgres import PostgresPublicationStore
+        authorization_id, draft_hash, image_hash = "a"*64, "b"*64, "c"*64
+        quota_id = "quota:terminal-failure"
+        row = {"quota_reservation_id":quota_id,"draft_hash":draft_hash,"state":"FAILED",
+               "owner_token":"d"*64,"fencing_token":12,
+               "lease_expires_at":datetime(2026,11,29,11,0,tzinfo=timezone.utc)}
+        class Cursor:
+            def __init__(self, value=None): self.value=value
+            def fetchone(self): return self.value
+        class Connection:
+            def __init__(self): self.statements=[]
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql,params))
+                if "pg_advisory_xact_lock" in sql: return Cursor()
+                if "SELECT authorization_id FROM publication_quota_reservations" in sql:
+                    return Cursor({"authorization_id":authorization_id})
+                if "SELECT quota_reservation_id,payload_json FROM publication_authorizations" in sql:
+                    return Cursor({"quota_reservation_id":quota_id,"payload_json":{"content_hash":draft_hash,"image_hashes":[image_hash]}})
+                if "SELECT 1 FROM image_generation_artifacts" in sql: return Cursor({"present":1})
+                if "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at" in sql:
+                    return Cursor(row)
+                raise AssertionError("unexpected SQL: "+sql)
+        connection=Connection(); store=object.__new__(PostgresPublicationStore); store.conn=connection
+        store.load_latest_visual_validation=lambda *_:{"status":"PASS","validation_version":"visual-quality-v3"}
+        with patch("layer1.authorization_snapshot.verify_authorization_snapshot"):
+            result=store.claim_media_upload_intent(
+                authorization_id=authorization_id,quota_reservation_id=quota_id,draft_hash=draft_hash,
+                image_hash=image_hash,owner_token="e"*64,now="2026-11-29T12:00:00+00:00",lease_seconds=60,
+            )
+        self.assertEqual(result["status"],"FAILED")
+        self.assertEqual(result["fencing_token"],12)
+        self.assertFalse(any("UPDATE publication_media_upload_intents SET state='CLAIMED'" in sql for sql,_ in connection.statements))
+
+    def test_postgres_media_upload_intent_claim_and_start_use_advisory_lock_and_fencing(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        authorization_id = "a" * 64
+        draft_hash = "b" * 64
+        image_hash = "c" * 64
+        quota_id = "quota:pg-media-intent"
+        class Cursor:
+            def __init__(self, row=None): self.row = row
+            def fetchone(self): return self.row
+        class Connection:
+            def __init__(self): self.statements=[]
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql,params))
+                if "pg_advisory_xact_lock" in sql:
+                    return Cursor(None)
+                if "SELECT authorization_id FROM publication_quota_reservations" in sql:
+                    return Cursor({"authorization_id":authorization_id})
+                if "SELECT quota_reservation_id,payload_json FROM publication_authorizations" in sql:
+                    return Cursor({"quota_reservation_id":quota_id,"payload_json":{"content_hash":draft_hash,"image_hashes":[image_hash]}})
+                if "SELECT 1 FROM image_generation_artifacts" in sql:
+                    return Cursor({"present":1})
+                if "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at" in sql:
+                    return Cursor(None)
+                if "INSERT INTO publication_media_upload_intents" in sql:
+                    return Cursor(None)
+                if "UPDATE publication_media_upload_intents SET state='UPLOAD_IN_FLIGHT'" in sql:
+                    return Cursor({"authorization_id":authorization_id})
+                raise AssertionError("unexpected SQL: " + sql)
+        connection=Connection()
+        store=object.__new__(PostgresPublicationStore); store.conn=connection
+        store.load_latest_visual_validation=lambda *args: {"status":"PASS","validation_version":"visual-quality-v3"}
+        with patch("layer1.authorization_snapshot.verify_authorization_snapshot"):
+            claim=store.claim_media_upload_intent(
+                authorization_id=authorization_id,quota_reservation_id=quota_id,
+                draft_hash=draft_hash,image_hash=image_hash,owner_token="d"*64,
+                now="2026-11-28T12:00:00+00:00",lease_seconds=30,
+            )
+        self.assertEqual(claim["status"],"CLAIMED")
+        self.assertEqual(claim["fencing_token"],1)
+        self.assertTrue(any("pg_advisory_xact_lock" in sql for sql,_ in connection.statements))
+        self.assertTrue(any("INSERT INTO publication_media_upload_intents" in sql for sql,_ in connection.statements))
+        started=store.mark_media_upload_started(
+            authorization_id=authorization_id,image_hash=image_hash,owner_token="d"*64,
+            fencing_token=1,now="2026-11-28T12:00:01+00:00",
+        )
+        self.assertTrue(started)
+        start_sql=next(sql for sql,_ in connection.statements if "UPDATE publication_media_upload_intents SET state='UPLOAD_IN_FLIGHT'" in sql)
+        self.assertIn("fencing_token=%s",start_sql)
+        self.assertIn("lease_expires_at>%s",start_sql)
+
+    def test_expired_ticket_issued_intent_is_reclaimed_with_new_fence_and_ticket_cleared(self):
+        from contextlib import contextmanager
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        authorization_id = "a" * 64
+        draft_hash = "b" * 64
+        image_hash = "c" * 64
+        quota_id = "quota:expired-ticket"
+        row = {
+            "quota_reservation_id": quota_id, "draft_hash": draft_hash,
+            "state": "TICKET_ISSUED", "owner_token": "d" * 64,
+            "fencing_token": 7, "lease_expires_at": datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc),
+        }
+
+        class Cursor:
+            def __init__(self, value=None): self.value = value
+            def fetchone(self): return self.value
+
+        class Connection:
+            def __init__(self): self.statements = []
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql, params))
+                if "pg_advisory_xact_lock" in sql: return Cursor()
+                if "SELECT authorization_id FROM publication_quota_reservations" in sql:
+                    return Cursor({"authorization_id": authorization_id})
+                if "SELECT quota_reservation_id,payload_json FROM publication_authorizations" in sql:
+                    return Cursor({"quota_reservation_id": quota_id, "payload_json": {
+                        "content_hash": draft_hash, "image_hashes": [image_hash],
+                    }})
+                if "SELECT 1 FROM image_generation_artifacts" in sql: return Cursor({"present": 1})
+                if "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at" in sql:
+                    return Cursor(row)
+                if "UPDATE publication_media_upload_intents SET state='CLAIMED'" in sql:
+                    return Cursor({"authorization_id": authorization_id})
+                raise AssertionError("unexpected SQL: " + sql)
+
+        connection = Connection()
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = connection
+        store.load_latest_visual_validation = lambda *args: {
+            "status": "PASS", "validation_version": "visual-quality-v3",
+        }
+        with patch("layer1.authorization_snapshot.verify_authorization_snapshot"):
+            claim = store.claim_media_upload_intent(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=draft_hash, image_hash=image_hash, owner_token="e" * 64,
+                now="2026-11-29T12:02:00+00:00", lease_seconds=60,
+            )
+
+        self.assertEqual(claim["status"], "CLAIMED")
+        self.assertEqual(claim["fencing_token"], 8)
+        reclaim_sql, reclaim_params = next(
+            (sql, params) for sql, params in connection.statements
+            if "UPDATE publication_media_upload_intents SET state='CLAIMED'" in sql
+        )
+        self.assertIn("state='TICKET_ISSUED'", reclaim_sql)
+        self.assertIn("lease_expires_at<=%s", reclaim_sql)
+        self.assertIn("encrypted_ticket=NULL", reclaim_sql)
+        self.assertIn("ticket_key_id=NULL", reclaim_sql)
+        self.assertIn("ticket_issued_at=NULL", reclaim_sql)
+        self.assertIn("e" * 64, reclaim_params)
+        self.assertIn(8, reclaim_params)
+
+    def test_active_ticket_issued_intent_is_not_reclaimed(self):
+        from contextlib import contextmanager
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        authorization_id = "a" * 64
+        draft_hash = "b" * 64
+        image_hash = "c" * 64
+        quota_id = "quota:active-ticket"
+        row = {
+            "quota_reservation_id": quota_id, "draft_hash": draft_hash,
+            "state": "TICKET_ISSUED", "owner_token": "d" * 64,
+            "fencing_token": 7, "lease_expires_at": datetime(2026, 11, 29, 12, 5, tzinfo=timezone.utc),
+        }
+
+        class Cursor:
+            def __init__(self, value=None): self.value = value
+            def fetchone(self): return self.value
+
+        class Connection:
+            def __init__(self): self.statements = []
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql, params))
+                if "pg_advisory_xact_lock" in sql: return Cursor()
+                if "SELECT authorization_id FROM publication_quota_reservations" in sql:
+                    return Cursor({"authorization_id": authorization_id})
+                if "SELECT quota_reservation_id,payload_json FROM publication_authorizations" in sql:
+                    return Cursor({"quota_reservation_id": quota_id, "payload_json": {
+                        "content_hash": draft_hash, "image_hashes": [image_hash],
+                    }})
+                if "SELECT 1 FROM image_generation_artifacts" in sql: return Cursor({"present": 1})
+                if "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at" in sql:
+                    return Cursor(row)
+                raise AssertionError("unexpected SQL: " + sql)
+
+        connection = Connection()
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = connection
+        store.load_latest_visual_validation = lambda *args: {
+            "status": "PASS", "validation_version": "visual-quality-v3",
+        }
+        with patch("layer1.authorization_snapshot.verify_authorization_snapshot"):
+            claim = store.claim_media_upload_intent(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=draft_hash, image_hash=image_hash, owner_token="e" * 64,
+                now="2026-11-29T12:02:00+00:00", lease_seconds=60,
+            )
+
+        self.assertEqual(claim["status"], "BUSY")
+        self.assertEqual(claim["fencing_token"], 7)
+        self.assertFalse(any("UPDATE publication_media_upload_intents SET state='CLAIMED'" in sql
+                             for sql, _ in connection.statements))
 
 
 if __name__ == "__main__":

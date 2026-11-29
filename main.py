@@ -4245,6 +4245,30 @@ class PostPublisher:
                 status="FAILED_CONFIRMED",
                 error="publication authorization rejected: " + ",".join(reasons),
             )
+        if images:
+            if not supplied_hashes or len(images) != len(supplied_hashes):
+                return PublishResult(
+                    status="FAILED_CONFIRMED",
+                    error="image URLs and authorized image hashes do not have a one-to-one upload receipt mapping",
+                )
+            if self.postgres_store is None:
+                return PublishResult(
+                    status="FAILED_CONFIRMED",
+                    error="durable PostgreSQL media upload receipt store is required",
+                )
+            try:
+                receipts = [
+                    self.postgres_store.load_media_upload_receipt(authorization.authorization_id, image_hash)
+                    for image_hash in supplied_hashes
+                ]
+                expected_urls = [receipt["image_url"] for receipt in receipts if receipt is not None]
+                if len(expected_urls) != len(supplied_hashes) or images != expected_urls:
+                    raise ValueError("outbound image URL does not match the persisted authorization/image upload receipt")
+            except Exception:
+                return PublishResult(
+                    status="FAILED_CONFIRMED",
+                    error="persisted media upload receipt is missing, invalid or does not match the outbound image URL",
+                )
         if self.postgres_store is not None:
             return self._publish_postgres_authorized(
                 coin, content, images, symbol, authorization, supplied_hashes,
@@ -5682,6 +5706,9 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
     if not config.dry_run and config.publisher_enabled and should_upload_image(dry_run=False, image_path=img_path):
         try:
             from image_engine import upload_authorized_image
+            from layer1.media_ticket_crypto import media_ticket_cipher_from_env
+            media_uploader = ImageUploader()
+            media_ticket_cipher = media_ticket_cipher_from_env()
             image_url = upload_authorized_image(
                 authorization=publication_authorization,
                 dry_run=config.dry_run,

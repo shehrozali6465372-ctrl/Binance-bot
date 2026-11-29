@@ -90,7 +90,10 @@ class PostgresOpportunityDecisionStore:
 
 class PostgresDraftStore:
     def __init__(self, store):
-        required = ("save_draft", "save_text_validation", "save_visual_validation", "save_image_artifact")
+        required = ("save_draft", "save_text_validation", "save_visual_validation", "save_image_artifact",
+                    "save_media_upload_receipt", "load_media_upload_receipt",
+                    "claim_media_upload_intent", "mark_media_upload_started",
+                    "save_media_upload_ticket", "mark_media_upload_put_acknowledged")
         if any(not callable(getattr(store, name, None)) for name in required):
             raise TypeError("PostgreSQL publication store is required")
         self.store = store
@@ -110,6 +113,24 @@ class PostgresDraftStore:
     def image_artifact(self, draft_hash, image_hash):
         return self.store.load_image_artifact(draft_hash, image_hash)
 
+    def save_media_upload_receipt(self, **kwargs):
+        return self.store.save_media_upload_receipt(**kwargs)
+
+    def load_media_upload_receipt(self, authorization_id, image_hash):
+        return self.store.load_media_upload_receipt(authorization_id, image_hash)
+
+    def claim_media_upload_intent(self, **kwargs):
+        return self.store.claim_media_upload_intent(**kwargs)
+
+    def mark_media_upload_started(self, **kwargs):
+        return self.store.mark_media_upload_started(**kwargs)
+
+    def save_media_upload_ticket(self, **kwargs):
+        return self.store.save_media_upload_ticket(**kwargs)
+
+    def mark_media_upload_put_acknowledged(self, **kwargs):
+        return self.store.mark_media_upload_put_acknowledged(**kwargs)
+
     def latest_text_validation(self, draft_hash):
         record = self.store.load_latest_text_validation(draft_hash)
         return record["status"] if record else None
@@ -117,6 +138,13 @@ class PostgresDraftStore:
     def visual_validation(self, draft_hash, image_hash):
         record = self.store.load_latest_visual_validation(draft_hash, image_hash)
         return record["status"] if record else None
+
+    def visual_validation_is_current_pass(self, draft_hash, image_hash):
+        record = self.store.load_latest_visual_validation(draft_hash, image_hash)
+        return bool(
+            record and record["status"] == "PASS"
+            and record["validation_version"] == "visual-quality-v3"
+        )
 
     def load_latest(self, draft_key):
         return self.store.load_latest_draft(draft_key)
