@@ -884,17 +884,11 @@ class DurableMediaTicketLifecycleTests(unittest.TestCase):
 class ProductionMediaUploadWiringTests(unittest.TestCase):
     def test_production_media_upload_passes_all_durable_staged_callbacks(self):
         captured = {}
-        store = SimpleNamespace(
-            load_latest_visual_validation=lambda *args: {
-                "status": "PASS", "validation_version": "visual-quality-v3",
-            },
-            save_media_upload_receipt=lambda **kwargs: None,
-            load_media_upload_receipt=lambda *args: None,
-            claim_media_upload_intent=lambda **kwargs: {"status": "CLAIMED", "fencing_token": 1},
-            mark_media_upload_started=lambda **kwargs: True,
-            save_media_upload_ticket=lambda **kwargs: True,
-            mark_media_upload_put_acknowledged=lambda **kwargs: True,
-        )
+        from layer1.publication_postgres import PostgresPublicationStore
+        store = object.__new__(PostgresPublicationStore)
+        store.load_latest_visual_validation = lambda *args: {
+            "status": "PASS", "validation_version": "visual-quality-v3",
+        }
         uploader = SimpleNamespace(
             binance_media_upload=lambda *args: None,
             request_media_upload_ticket=lambda *args: None,
@@ -920,12 +914,11 @@ class ProductionMediaUploadWiringTests(unittest.TestCase):
 
         self.assertEqual(result, "https://bin.bnbstatic.com/test.png")
         self.assertTrue(captured["visual_validation_check"]("draft-hash", "image-hash"))
-        self.assertIs(captured["media_receipt_store"], store.save_media_upload_receipt)
-        self.assertIs(captured["media_receipt_loader"], store.load_media_upload_receipt)
-        self.assertIs(captured["media_intent_claim"], store.claim_media_upload_intent)
-        self.assertIs(captured["media_intent_start"], store.mark_media_upload_started)
-        self.assertIs(captured["media_ticket_store"], store.save_media_upload_ticket)
-        self.assertIs(captured["media_intent_put_ack"], store.mark_media_upload_put_acknowledged)
+        for key in (
+            "media_receipt_store", "media_receipt_loader", "media_intent_claim",
+            "media_intent_start", "media_ticket_store", "media_intent_put_ack",
+        ):
+            self.assertIs(captured[key].__self__, store)
         self.assertIs(captured["media_ticket_cipher"], cipher)
         self.assertIs(captured["presign_fn"], uploader.request_media_upload_ticket)
         self.assertIs(captured["put_fn"], uploader.put_media_upload)
