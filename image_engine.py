@@ -33,6 +33,7 @@ import urllib.request
 import urllib.error
 from urllib.parse import quote
 from PIL import Image, ImageDraw, ImageFont
+from layer1.media_ticket_polling import MediaTicketPollResult
 
 LOGGER = logging.getLogger("agent.image_engine")
 MAX_DECODED_IMAGE_PIXELS = 16_777_216
@@ -1117,12 +1118,15 @@ class ImageUploader:
             LOGGER.warning("Image presignedUrl FAILED: %s", type(e).__name__)
             return None
     
-    def _poll_image_status(self, api_key: str, file_ticket: str, max_retries: int = 10, poll_interval: int = 3) -> Optional[str]:
-        """Poll /image/imageStatus until image is processed.
-        
-        Returns imageUrl string on success, None on failure.
+    def _poll_image_status(self, api_key: str, file_ticket: str, max_retries: int = 10,
+                           poll_interval: int = 3, *, detailed: bool = False) -> Optional[str] | MediaTicketPollResult:
+        """Poll /image/imageStatus; recovery callers may request typed outcomes.
+
+        The legacy upload path retains its Optional[str] contract. Recovery uses
+        detailed=True to distinguish provider failure, processing and poll errors.
         """
         import time as time_module
+        poll_error = False
         
         headers = {
             "X-Square-OpenAPI-Key": api_key,
@@ -1149,22 +1153,31 @@ class ImageUploader:
                     if status == 1:
                         image_url = status_data.get("imageUrl", "")
                         LOGGER.info("Image status SUCCESS (attempt %d/%d)", attempt, max_retries)
+                        if detailed:
+                            if isinstance(image_url, str) and image_url.strip():
+                                return MediaTicketPollResult.completed(image_url.strip())
+                            return MediaTicketPollResult.error("SUCCESS_RESPONSE_MISSING_IMAGE_URL")
                         return image_url
                     elif status == 2:
                         LOGGER.warning("Image status FAILED (attempt %d/%d): provider marked media failed",
                                       attempt, max_retries)
+                        if detailed:
+                            return MediaTicketPollResult.failed("PROVIDER_REPORTED_FAILURE")
                         return None
                     else:
                         LOGGER.info("Image status processing... (attempt %d/%d, status=%s)",
                                    attempt, max_retries, status)
                 else:
+                    poll_error = True
                     LOGGER.warning("Image status API error code=%s (attempt %d/%d)",
                                    data.get("code"), attempt, max_retries)
                 
             except urllib.error.HTTPError as e:
+                poll_error = True
                 LOGGER.warning("Image status HTTP ERROR %d (attempt %d/%d)",
                                e.code, attempt, max_retries)
             except Exception as e:
+                poll_error = True
                 LOGGER.warning("Image status poll error: %s (attempt %d/%d)",
                                type(e).__name__, attempt, max_retries)
             
@@ -1173,7 +1186,21 @@ class ImageUploader:
                 time_module.sleep(poll_interval)
         
         LOGGER.warning("Image status polling exhausted after %d retries", max_retries)
+        if detailed:
+            if poll_error:
+                return MediaTicketPollResult.error("POLL_REQUEST_FAILED")
+            return MediaTicketPollResult.pending("POLL_BUDGET_EXHAUSTED")
         return None
+
+    def poll_media_upload_ticket_for_recovery(self, square_api_key: str, file_ticket: str) -> MediaTicketPollResult:
+        """Poll a persisted ticket with a bounded budget and typed outcome."""
+
+        if not isinstance(file_ticket, str) or not file_ticket.strip() or len(file_ticket) > 8192:
+            return MediaTicketPollResult.error("INVALID_TICKET")
+        return self._poll_image_status(
+            square_api_key, file_ticket, max_retries=3, poll_interval=3, detailed=True,
+        )
+
     
     def _upload_to_presigned_url(self, image_path: Path, upload_url: str) -> bool:
         """Upload image binary only to an allowlisted HTTPS storage host."""
