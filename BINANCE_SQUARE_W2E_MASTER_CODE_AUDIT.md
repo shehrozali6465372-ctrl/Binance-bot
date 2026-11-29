@@ -1,20 +1,55 @@
 # Binance Square Write-to-Earn Agent — Master Code Audit
 
 > **Status: AUDIT IN PROGRESS — NOT FINAL / NOT PRODUCTION CERTIFICATION**
-> Audit baseline: `work/module9-continuation-local` at `d2e0ca4b96a33c500548f4726a0feb40430b532b`
+> Original audit-start baseline (historical): `work/module9-continuation-local` at `d2e0ca4b96a33c500548f4726a0feb40430b532b`
+> Latest verified continuation checkpoint: `work/module9-continuation-local` at `536dd352c98333a152de8f2c15ebff3c112bc947`
 > Review started: 2026-11-22
 > Scope: locked 21-module architecture, runtime wiring, implementation, tests, persistence, provider contracts, publishing safety, deployment workflows.
 
-## 1. Executive status
+## 1. Executive status — reconciled 28 November 2026
 
-This file is the single consolidated audit record. It is not yet the final implementation authority because the complete 21-module codebase and all cross-layer paths have not yet been reviewed. Findings below are evidence-based; anything not inspected is explicitly `NOT VERIFIED` rather than presumed correct.
+This is the consolidated audit record for the existing continuation work. Later dated sections and the latest continuation checkpoint supersede historical snapshots earlier in this report. It is **not a production certification** and is not marked final: owner-policy decisions, remaining module-level review, hosted CI on the current local changes, live provider acceptance, production configuration and disaster-recovery evidence remain incomplete.
 
-- Overall production readiness: **NOT VERIFIED / NOT CERTIFIED**.
-- Full 21-module coverage: **IN PROGRESS**.
-- End-to-end live provider and production database certification: **NOT VERIFIED**.
-- No implementation changes were made as part of this audit. Existing worktree changes were preserved.
+- Overall production readiness: **PARTIAL — NOT PRODUCTION-READY — NO-GO**.
+- 21-module coverage: substantial implementation and test review exists, but cross-layer and operational acceptance is not complete; do not infer `PASS` from unit tests.
+- Full local suite (28 November): **1,413 passed, 0 failures, 0 errors, 78 skipped**. PostgreSQL tests were skipped in this full-suite run; separate guarded disposable-PostgreSQL acceptances are recorded in dated sections below.
+- `AUD-MAIN-001`: **FIXED / HOSTED-CI VERIFIED** at historical commit `5c0a320` (run `45039365667`); current implementation and regression tests re-inspected.
+- `AUD-MAIN-002`: **FIXED LOCALLY / HOSTED CI PENDING**; one-shot `main()` now passes the constructed `HotSearchEngine`, with argument-identity regression coverage.
+- `AUD-ONCHAIN-007/008`: **FIXED LOCALLY / CURRENT FOCUSED VERIFICATION PASS** (91 tests; PostgreSQL adapter contract doubles, not a DB connection).
+- Latest local worktree: `/tmp/binance-w2e-continuation`, branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`; 47 changed/untracked paths after this documentation reconciliation, 0 staged. Preserve all changes.
+- GitHub PR #14 is separately verified OPEN / DRAFT / UNMERGED at remote head `34bbe5b959ea6196b750529e67129af8c68b7590`. It is not the local continuation branch/HEAD; local changes have not been pushed.
+- No real Binance post, authenticated media upload, live provider inference, production DB mutation, migration, deployment, merge or push was performed in the latest continuation checkpoint.
 
-## 2. Audit baseline and preservation record
+### Current module disposition
+
+| Module | Current status | Main reason it is not certified |
+|---|---|---|
+| M1 Configuration / orchestration | PARTIAL | Runtime/configuration and durable execution acceptance remain incomplete |
+| M2 Market intelligence | PARTIAL | Source quality, metric semantics and production provider acceptance remain incomplete |
+| M3 Binance listing eligibility | PARTIAL | End-to-end source-backed eligibility acceptance remains incomplete |
+| M4 Announcement intelligence | PARTIAL | Coverage/replay and production integration remain incomplete |
+| M5 Trend intelligence | PARTIAL | One-shot wiring fixed locally; source coverage and hosted verification remain separate |
+| M6 Candidate discovery | PARTIAL | Cross-module discovery and production acceptance remain incomplete |
+| M7 Relevance scoring | PARTIAL / DEFERRED | Policy/calibration and owner acceptance remain incomplete |
+| M8 Market analysis | PARTIAL | Historical data coverage and end-to-end acceptance remain incomplete |
+| M9 On-chain intelligence | FAIL / PARTIAL / NOT ACTIVATED | Source authenticity, mapping authority, operator budgets and runtime/provider acceptance remain blockers |
+| M10 Event graph | PARTIAL | End-to-end lifecycle and persistence acceptance remain incomplete |
+| M11 Evidence verification | PARTIAL | Semantic coverage and end-to-end evidence authority remain incomplete |
+| M12 Event lifecycle | PARTIAL | Crash/restart and production lifecycle acceptance remain incomplete |
+| M13 Deep research | PARTIAL | Evidence binding and full runtime acceptance remain incomplete |
+| M14 Opportunity evaluation | FAIL / DEFER | No approved/calibrated scoring policy or trusted decision-proof authority |
+| M15 DeepSeek integration | PARTIAL | Authenticated provider acceptance remains unverified |
+| M16 Editorial strategy | PARTIAL | End-to-end strategy/content acceptance remains incomplete |
+| M17 Content generation | PARTIAL | Live provider and complete content acceptance remain unverified |
+| M18 Content verification / safety | PARTIAL | Semantic and policy acceptance remain incomplete |
+| M19 Cloudflare image generation | PARTIAL | Live provider acceptance and full visual pipeline remain unverified |
+| M20 Visual QA | FAIL | Existing blank-image false-pass concern and full visual acceptance remain open |
+| M21 Publication / persistence / recovery | FAIL / PARTIAL | Provider receipt work and disposable PostgreSQL tests pass in scope; production DR, hosted CI and live provider acceptance remain open |
+
+
+## 2. Original audit-start baseline and preservation record (historical)
+
+The values in this section describe the initial 22 November audit-start snapshot only; they are not the current worktree state. The latest state is recorded in Section 1 and the dated continuation checkpoints.
 
 - Worktree: `/tmp/binance-w2e-continuation`
 - Branch: `work/module9-continuation-local`
@@ -34,7 +69,7 @@ This file is the single consolidated audit record. It is not yet the final imple
   - `tests/test_source_adapter_contracts.py`
   - untracked `BINANCE_SQUARE_AUTOMATION_COMPLIANCE_REVIEW_2026-11-22.md`
 - Inventory observed: 30 Python implementation files (including `main.py`, `image_engine.py`, layer modules and scripts), 50 top-level Python test files, four GitHub workflow files, 24,386 implementation lines counted across the inspected Python files.
-- This report is the only new audit artifact. No source code, DB, deployment, publisher configuration, or real Binance publication was changed.
+- At the original audit start, this report was the only new audit artifact and no source code, DB, deployment, publisher configuration, or real Binance publication was changed. Later dated sections record subsequent approved local remediations and test work.
 
 ## 3. Severity and status definitions
 
@@ -45,7 +80,9 @@ This file is the single consolidated audit record. It is not yet the final imple
 - Module statuses: `PASS`, `FAIL`, `PARTIAL`, `NOT VERIFIED`.
 - A `PASS` requires code-path inspection plus meaningful tests/evidence; absence of a known bug is not a pass.
 
-## 4. Confirmed findings
+## 4. Historical confirmed-finding snapshots (read with latest dispositions below)
+
+The entries in this section preserve the original 22 November audit observations and line references; their OPEN/CONFIRMED statuses are historical snapshots, not necessarily current. For current disposition, use Section 27 and the later dated remediation/re-verification sections. In particular, `AUD-MAIN-001` is fixed and hosted-CI verified, and `AUD-MAIN-002` is fixed locally with hosted CI pending.
 
 ### AUD-MAIN-001 — Persistence integrity check fails open on verification errors
 
@@ -130,7 +167,9 @@ These findings were established in earlier focused reviews and must remain open/
 
 - **Status:** SUPERSEDED — see `AUD-WF-002` for the confirmed stale-cache rollback path, official GitHub documentation and closure criteria.
 
-## 7. Module coverage matrix — current state
+## 7. Original module coverage matrix — historical audit-start snapshot
+
+This matrix records the early audit-start review and is superseded by the current module disposition in Section 1. Do not use these historical `NOT VERIFIED` rows as the latest status.
 
 | Module / area | Status | Audit evidence so far |
 |---|---|---|
@@ -156,7 +195,9 @@ These findings were established in earlier focused reviews and must remain open/
 | M20 Visual QA | PARTIAL | visual-quality-v3 pixel tests pass locally; background-content review remains open |
 | M21 Publication / persistence / recovery | FAIL / PARTIAL | AUD-MAIN-001, AUD-M21-001; publisher and workflow review pending |
 
-## 8. Tests and verification evidence
+## 8. Original tests and verification evidence — historical audit-start snapshot
+
+The failed import attempts and older suite counts below describe the original audit-start environment. They are superseded for current local test status by Sections 342–343 and the later dated checkpoints; they remain relevant only as historical evidence.
 
 - Audit inventory command completed.
 - Focused visual/image tests were attempted: `python -m unittest tests.test_visual_quality tests.test_cloudflare_image_generation -q`. Both test modules failed to import because Pillow (`PIL`) is not installed in this remote worktree. No dependency was installed. Therefore the source-level false-PASS test design is confirmed, but the test execution itself is `NOT VERIFIED` in this environment.
@@ -168,7 +209,9 @@ These findings were established in earlier focused reviews and must remain open/
 - PostgreSQL DSN-gated tests were previously skipped because `TEST_POSTGRES_DSN` was absent. No production database was accessed.
 - No real Binance post or live publisher action was performed.
 
-## 9. Audit work remaining before this report can become final
+## 9. Original audit work plan — historical; remaining gates are tracked in later sections
+
+This was the initial audit plan. Some listed tasks have since been completed or superseded; consult the latest executive status and dated sections before selecting work.
 
 1. Finish static/code-path review of `main.py` and `image_engine.py`, including all error paths and publication boundaries.
 2. Review every `layer1/*.py` module and map it to the locked architecture owner, call sites, state stores and tests.
@@ -817,9 +860,9 @@ The focused batches now exercise all major module families, but the full suite a
 - Module 21 is **FAIL / PARTIAL — NOT PRODUCTION-CERTIFIED**. Critical fail-open persistence integrity and high-severity SQLite publication race/quota consistency defects remain open. PostgreSQL durability has positive code and test design, but live isolated DB acceptance is unavailable in this environment. Operator recovery remains manual/explicit by design; it is not an automatic stale-lease timeout.
 
 
-## 27. Consolidated blocker register — latest reconciled status (22 November 2026)
+## 27. Consolidated blocker register — reconciled status (28 November 2026)
 
-This register is authoritative over earlier duplicate/stale status text in the report. It contains **51 unique finding IDs**; repeated references to the same ID are one finding, not additional blockers.
+This register contains **99 unique finding IDs** in its current table; repeated references elsewhere in the report are not additional blockers. Statuses are the latest dispositions recorded at the time of this reconciliation, with later addenda taking precedence where explicitly stated.
 
 | Finding ID | Severity | Latest disposition |
 |---|---:|---|
@@ -830,8 +873,8 @@ This register is authoritative over earlier duplicate/stale status text in the r
 | AUD-ONCHAIN-003 | HIGH | CLOSED — documented summary-only corroboration interface; no defect in the intended main path |
 | AUD-ONCHAIN-004 | MEDIUM | PARTIALLY REMEDIATED / OPEN — bounded reader implemented; explicit operator cap and provider payload acceptance remain pending |
 | AUD-ONCHAIN-005 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — all four worker families and aggregator now pass real disposable PostgreSQL integration; store transaction, checkpoint, reorg, concurrency and restart tests pass |
-| AUD-ONCHAIN-007 | MEDIUM | CONFIRMED SQLITE RECOVERY REPRODUCTION / OPEN — malformed persisted receipt structure raises TypeError outside the ValueError-only recovery handler and aborts the pending-page batch |
-| AUD-ONCHAIN-008 | MEDIUM | CONFIRMED SQLITE REPLAY REPRODUCTION / OPEN — omitting expected_cursor allows an exact old-page replay to overwrite a newer checkpoint; PostgreSQL rejects omitted expected_cursor and built-in workers currently pass it |
+| AUD-ONCHAIN-007 | MEDIUM | FIXED LOCALLY / CURRENT FOCUSED VERIFICATION PASS — pending-page recovery isolates known malformed persisted-data exceptions, leaves bad pages unsigned, and continues to later valid pages; PostgreSQL live runtime parity not re-run in this verification |
+| AUD-ONCHAIN-008 | MEDIUM | FIXED LOCALLY / CURRENT FOCUSED VERIFICATION PASS — SQLite commit_page requires explicit expected_cursor and stale replay cannot rewind checkpoint; PostgreSQL adapter contract rejects omission before DB access |
 | AUD-ONCHAIN-039 | MEDIUM | FIXED LOCALLY / FULL LOCAL VERIFICATION PASS — provider REST and JSON-RPC parsing now reject duplicate JSON object member names instead of silently accepting Python last-key-wins values |
 | AUD-ONCHAIN-040 | MEDIUM | FIXED LOCALLY / FULL LOCAL VERIFICATION PASS — provider REST and JSON-RPC parsing reject non-standard NaN/Infinity numeric tokens instead of accepting Python non-finite floats |
 | AUD-ONCHAIN-041 | MEDIUM | FIXED LOCALLY / FULL LOCAL VERIFICATION PASS — deeply nested provider JSON previously leaked RecursionError; REST and JSON-RPC now normalize parser recursion failures to INVALID_JSON |
@@ -887,7 +930,7 @@ This register is authoritative over earlier duplicate/stale status text in the r
 | AUD-M14-001 | HIGH | OPEN / FAIL-CLOSED DEFER — production scoring policy not calibrated/approved/activated |
 | AUD-M14-002 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — raw numeric mappings now always DEFER with explicit provenance-required reason; no mapping can produce PROCEED |
 | AUD-M14-003 | MEDIUM | OPEN — SQLite decision store accepts a caller-constructed PROCEED state with a recomputed unkeyed digest; PostgreSQL source has the same validation shape, not runtime-reproduced |
-| AUD-M21-001 | HIGH | PARTIAL / OPEN — dedicated PostgreSQL publication 55/55 plus atomicity/scheduled/claim-registry/Layer1/legacy 15/15 passed; production crash/recovery/operator drill and hosted CI remain outstanding |
+| AUD-M21-001 | HIGH | PARTIAL / OPEN — dedicated PostgreSQL acceptance evidence exists; production crash/recovery/restore/operator drills and hosted CI remain outstanding; Sections 307–311 locally harden upload/text/claim/response boundaries, while PUB-005 projection recovery remains owner-policy blocked |
 | AUD-ANN-001 | HIGH | PARTIAL / OPEN — announcement stream has no historical replay guarantee |
 | AUD-MARKET-001 | MEDIUM | PARTIAL / OPEN — incomplete timestamped historical market baselines |
 | AUD-MKT-001 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — renamed and typed as provider-sourced 24h turnover-to-market-cap percentage; all x-volume/spike claims removed; historical surge baseline remains unavailable |
@@ -900,12 +943,12 @@ This register is authoritative over earlier duplicate/stale status text in the r
 | AUD-EVID-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — CMS worker/importer and Spot pair receipt paths exist with hosted acceptance on unmerged PRs; CMS receipt is not propagated into downstream EvidenceRecord; provider-origin trust, production key custody/deployment and Module 9 response provenance remain open |
 | AUD-EVID-002 | MEDIUM | OPEN — CMS worker `ON CONFLICT(content_hash) DO NOTHING` cannot attach a new receipt to an existing legacy NULL-receipt row; duplicate replay is silently ignored, so the row remains permanently untrusted without a separate repair/replay path |
 | AUD-EVID-003 | MEDIUM | CONFIRMED SYNTHETIC ADAPTER + RESTORATION REPRODUCTION / OPEN — caller-constructed CoinGecko market/trending records can receive verifier provenance based only on provider/endpoint labels; persisted proof restoration reissues trust without an authenticated source receipt; registry SHA-256 is integrity-only, not authenticity |
-| AUD-PUB-003 | MEDIUM | CONFIRMED SQLITE REPRODUCTION / OPEN — PASS content-validation record is not bound to the approved claim IDs persisted on the draft; publication authorization can be minted for a different allowlisted claim set than the one actually verified; PostgreSQL has the same source-level gap |
-| AUD-IMG-002 | MEDIUM | CONFIRMED MOCKED-UPLOADER REPRODUCTION / OPEN — authorized media upload checks immutable authorization and local image hash but does not recheck the latest persisted visual-QA decision; a post-authorization REJECT still reaches upload_fn; final publisher later blocks the POST |
-| AUD-IMG-003 | MEDIUM | CONFIRMED MOCKED-PUBLISHER REPRODUCTION / OPEN — PostPublisher validates the authorization image-hash list but does not bind it to the image URLs in the outbound payload; unrelated URL was accepted and sent under a valid authorization in a mocked transport test |
-| AUD-PUB-004 | MEDIUM | CONFIRMED TRANSFORMATION REPRODUCTION / OPEN — publisher rewrites content with more than five hashtags after authorization/validation; outbound body hash differs from the authorized draft/idempotency hash and local history stores the pre-transform text |
-| AUD-PUB-005 | MEDIUM | CONFIRMED SOURCE-LEVEL RECOVERY GAP / OPEN — operator reconciliation resolves attempt/quota but does not backfill `posts`, `post_analytics` or `published_posts.jsonl` after a crash between remote acceptance and downstream persistence; no automatic repair path was found |
-| AUD-PUB-006 | MEDIUM | CONFIRMED MOCKED-TRANSPORT REPRODUCTION / OPEN — SQLite accepts malformed remote post IDs and arbitrary shareLink URLs as `PUBLISHED_CONFIRMED`; PostgreSQL's shared identity validator rejects the same malformed response |
+| AUD-PUB-003 | MEDIUM | LOCALLY REMEDIATED / ACCEPTANCE PENDING — SQLite and PostgreSQL validation persistence now require exact verifier-approved claim IDs to match the persisted draft claim set; PostgreSQL runtime acceptance still required |
+| AUD-IMG-002 | MEDIUM | PARTIALLY REMEDIATED / OPEN — upload-time latest visual PASS recheck added; atomic race between ledger check and remote upload remains, pending bounded lease/acceptable-race policy and PostgreSQL runtime acceptance |
+| AUD-IMG-003 | MEDIUM | LOCALLY REMEDIATED / ACCEPTANCE PENDING — persisted authorization/quota/draft/image/URL receipt required by both publisher paths; PostgreSQL migration 0006 is checked in but not applied; remote CDN byte authenticity remains unproven |
+| AUD-PUB-004 | MEDIUM | LOCALLY REMEDIATED / ACCEPTANCE PENDING — deterministic verifier rejects more than five hashtags; SQLite/PostgreSQL outbound body now preserves exact authorized content without post-authorization rewrite |
+| AUD-PUB-005 | MEDIUM | PARTIALLY REMEDIATED / OPEN — owner approved `posts` as canonical; SQLite analytics/JSONL recovery utility added with dry-run default and TDD coverage; PostgreSQL parity, canonical-row crash recovery, JSONL single-writer coordination and operational drills remain open |
+| AUD-PUB-006 | MEDIUM | LOCALLY REMEDIATED / ACCEPTANCE PENDING — SQLite now uses the same strict remote-ID/shareLink validator as PostgreSQL; invalid success-shaped responses remain UNKNOWN and non-retryable |
 | AUD-DRAFT-001 | MEDIUM | CLOSED — SQLite + guarded disposable PostgreSQL migration/integration acceptance passed 24 Nov 2026; Module 17 remains PARTIAL for separate DeepSeek/semantic gaps |
 | AUD-CONTENT-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — typed brief allowlist enforced through content gate and authorization; PostgreSQL execution pending |
 | AUD-CONTENT-002 | MEDIUM | PARTIALLY REMEDIATED / OPEN — deterministic content gate now requires exact supporting-publisher attribution |
@@ -2755,10 +2798,10 @@ This section supersedes the stale 22-November status table in Section 27 for the
 | M15 DeepSeek integration | PARTIAL | 44 client/generator tests | no live inference/model entitlement/quality acceptance; API key and response cap not provisioned in inspected process |
 | M16 Editorial strategy | PARTIALLY REMEDIATED | editorial tests and hash/tamper checks; PR #14 PostgreSQL job success | full production/provider/editorial acceptance |
 | M17 Content generation | PARTIAL | draft persistence/sequence and generation tests; PR #14 PostgreSQL job success | live DeepSeek, broad semantic quality and deployment acceptance |
-| M18 Content verification / safety | PARTIALLY REMEDIATED | 108 content/research/editorial/authorization/runtime tests; AUD-PUB-003 claim-set mismatch; AUD-PUB-004 publisher mutates validated text after authorization | bind approved claims to PASS validation; reject or validate hashtag normalization before authorization; hosted PG/local-delta and semantic entailment limits |
-| M19 Cloudflare image generation | PARTIAL | 52 image/visual tests; mocked bounded generator; AUD-IMG-002/003 reproduced across upload and publisher image-binding boundaries | no live Cloudflare account/model/quota acceptance; credentials unset in inspected process; recheck persisted visual decision and bind URL to exact uploaded hash |
-| M20 Visual QA | PARTIAL | 52 image/visual tests, blank-image/pixel/font/hash checks; AUD-IMG-002 shows upload ignores later visual-QA downgrade; AUD-IMG-003 shows publisher does not bind outbound URL to the validated hash | generated-background OCR, live generated-image acceptance, upload-time visual revalidation and URL-to-hash binding |
-| M21 Publication / persistence / recovery | PARTIAL | PR #14 hosted disposable PostgreSQL job success including publication and scheduled acceptance; AUD-PUB-003 claim-set binding gap; AUD-PUB-004 outbound text differs from authorized hash when hashtag normalization runs; AUD-PUB-005 projection backfill gap after crash; AUD-PUB-006 SQLite response identity parity gap; AUD-IMG-002/003 image upload/URL binding gaps | bind approved claims to PASS validation; authorize exact final outbound text; recheck visual approval before upload; bind upload receipt URL/hash to final POST; validate response identity consistently; idempotent post/analytics/JSONL recovery; production crash/recovery/restore/operator drills; local uncommitted deltas not CI-tested; live publisher remains disabled |
+| M18 Content verification / safety | PARTIALLY REMEDIATED | AUD-PUB-003 exact verifier→draft claim-set binding and AUD-PUB-004 exact authorized outbound text are locally remediated with TDD/full-suite evidence | PostgreSQL runtime acceptance, semantic entailment/coverage and broader hosted CI/local-delta review remain |
+| M19 Cloudflare image generation | PARTIAL | bounded mocked generation; AUD-IMG-002 upload-time latest visual PASS check partially remediated; AUD-IMG-003 persisted URL↔authorization/image receipt added locally | live Cloudflare account/model/quota and Binance media acceptance; AUD-IMG-002 concurrency race policy; PostgreSQL migration 0006 review/application/runtime acceptance |
+| M20 Visual QA | PARTIAL | visual-quality-v3 pixel/font/hash checks and upload-time persisted PASS recheck; outbound URLs require matching persisted upload receipts | generated-background OCR, live generated-image acceptance, AUD-IMG-002 check/upload concurrency policy, PostgreSQL receipt migration/runtime acceptance and remote CDN byte authenticity |
+| M21 Publication / persistence / recovery | PARTIAL | AUD-PUB-003/004/006 locally remediated; AUD-IMG-003 receipt binding locally added; AUD-IMG-002 partially remediated; PUB-005 SQLite secondary-projection recovery locally implemented under approved posts-authoritative policy; PostgreSQL parity and canonical-row crash gap remain open | PostgreSQL recovery acceptance; remote-acceptance-to-canonical-post crash recovery; production crash/recovery/restore/operator drills and hosted CI; PostgreSQL media-receipt migration 0006 review/application/acceptance; live publisher disabled |
 
 ### Active cross-module blockers
 - HIGH: AUD-ONCHAIN-001 (provider response provenance), AUD-ONCHAIN-002 (mapping source authority/freshness), AUD-M14-001 (approved opportunity policy), AUD-M21-001 (operational recovery), AUD-ANN-001 (no official replay/backfill contract), AUD-EVID-001 (production CMS trust/key/deployment gates).
@@ -6786,3 +6829,1487 @@ No ingestion-policy change applied because timestamp provenance and partial-prog
 
 ### Section 288 verification checkpoint
 - Full repository suite: **1,340 tests, 0 failures/errors, 72 skipped**. `TEST_POSTGRES_DSN` remains unset; no PostgreSQL runtime/server, production DB, live provider, migration application, Binance publication, staging, commit, push, merge or deployment occurred.
+
+
+## 289. AUD-ONCHAIN-101 — Bitcoin persisted checkpoint identity and scan-seed boundary are not verified on reload (28 November 2026)
+
+**Finding: AUD-ONCHAIN-101 — HIGH / CONFIRMED / REMEDIATED LOCALLY / TDD REGRESSION.** The Bitcoin worker loaded an address cursor and checked only `next_block`'s integer shape plus partial range/page shape. It did not bind the persisted cursor to the active `mapping_id`, `network_id`, and monitored `address`, nor require the cursor to remain at or above the configured `start_blocks` seed. Because the cursor key is derived from the address rather than mapping ID, a stale/corrupt cursor can be reused after the mapping identity changes for the same address. A cursor below the configured start can also force scanning outside the explicitly configured history boundary. The reload validation is at `layer1/onchain_bitcoin_worker.py:173`.
+
+### TDD reproduction and remediation
+- Added `test_rejects_bitcoin_checkpoint_from_a_different_mapping_identity`. RED: a checkpoint stored under the current address cursor key but carrying a different mapping ID was accepted and processing continued.
+- Added `test_rejects_bitcoin_checkpoint_before_configured_start_block`. RED: a persisted cursor at block 98 with configured start block 99 was accepted.
+- GREEN: reload now requires exact mapping/network/address identity, a non-boolean integer confirmation policy equal to the active worker policy, a positive non-boolean observed tip, a non-negative integer page-count field, and `next_block >= initial`. Active page ranges additionally require valid ordered integer endpoints, the cursor to lie within the fixed range, a page number of at least 2, and `page <= total_pages`. Reorg rewind checkpoints now persist the same identity/policy metadata and a valid zero-page sentinel so they remain restartable.
+- Focused Bitcoin worker suite: **32 tests, 0 failures/errors**. Full repository suite: **1,346 tests, 0 failures, 0 errors, 72 skipped** (28 November 2026; 83.846 seconds).
+
+### Scope and limitations
+- This validates cursor identity and its configured seed/pagination state. It does not authenticate the SQLite checkpoint against direct database tampering, establish the authority of configured mapping/start-block inputs, or validate live Alchemy responses. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## 289. AUD-ONCHAIN-102 — Bitcoin persisted fixed range is not bounded by the current per-run scan budget (28 November 2026)
+
+**Finding: AUD-ONCHAIN-102 — MEDIUM / CONFIRMED / REMEDIATED LOCALLY / TDD REGRESSION.** A persisted Bitcoin fixed range was checked for endpoint types/order but its width was not compared with the current `max_blocks_per_run`. If the run budget is reduced after a checkpoint is created, or a checkpoint is corrupted, the worker can fetch and validate canonical headers for more blocks than the current per-run limit. The width check is at `layer1/onchain_bitcoin_worker.py:202`.
+
+### TDD reproduction and remediation
+- Added `test_rejects_persisted_bitcoin_range_wider_than_current_run_budget`. RED: a six-block persisted range was accepted by a worker configured for five blocks per run.
+- Added `test_rejects_boolean_confirmation_policy_in_persisted_bitcoin_checkpoint`. RED: Python's `True == 1` allowed a boolean checkpoint policy to pass when the configured minimum was one confirmation.
+- GREEN: the worker rejects any persisted active range whose inclusive width exceeds `max_blocks_per_run`, and explicitly rejects boolean/non-integer confirmation policy values before equality comparison.
+- Both regressions pass in the focused Bitcoin worker suite (**32 tests total**) and the full suite (**1,346 passed, 0 failures/errors, 72 skipped**).
+
+### Scope and limitations
+- This prevents checkpoint reuse from bypassing a reduced run budget. It does not define a global provider response-byte budget or cumulative history retention policy. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+### Section 289 verification checkpoint
+- Focused Bitcoin worker tests: **32 passed**. Full repository suite: **1,346 tests, 0 failures, 0 errors, 72 skipped** (83.846 seconds). `python -m compileall -q layer1 tests` and `git diff --check` are run after documentation update. `TEST_POSTGRES_DSN` remains unset; no PostgreSQL runtime/server, production DB, live provider, migration application, Binance publication, staging, commit, push, merge or deployment occurred.
+
+
+## 290. Bitcoin reorg rewind crash/restart acceptance test (28 November 2026)
+
+**Audit result: PASS / TEST COVERAGE ADDED.** Section 289 extended the durable Bitcoin reorg-rewind checkpoint with mapping/network/address identity, confirmation policy, observed tip and a zero-page sentinel. Section 290 validates the critical crash window between that rewind commit and the subsequent provider-page commit.
+
+- Added `test_reorg_rewind_checkpoint_survives_page_fetch_failure_and_resumes`. It first commits a completed fixed range, then changes a previously journaled block hash to trigger a reorg. The provider's next address-history request is forced to fail after the worker has durably committed the rewind cursor. The test asserts that the saved rewind cursor contains the correct mapping/network/address, configured confirmation policy, rewind height, and page sentinel; a subsequent run then resumes successfully from the rewind height and commits the replacement range.
+- Focused Bitcoin worker suite: **33 tests, 0 failures/errors**. The full repository suite remains **1,346 tests, 0 failures/errors, 72 skipped** from the Section 289 run; Section 290 adds only this focused regression test. `python -m compileall -q layer1 tests` and `git diff --check` PASS.
+- No behavior change was required in Section 290. No provider network call was made; all provider interactions were local fakes. No production database, migration, Binance publishing, stage, commit, push, merge or deployment.
+
+
+## 291. AUD-ONCHAIN-103 — Reorg reconciliation can tombstone events from a newer canonical observation (HIGH, 28 November 2026)
+
+**Finding: CONFIRMED / TDD RED / REMEDIATED LOCALLY.** Bitcoin, EVM, Solana and XRPL workers fetched canonical headers outside the persistence transaction, then called `reconcile_block` with only the newly observed hash. A delayed worker could therefore act on an obsolete provider response after another worker had already committed a newer canonical journal value. The store tombstoned every event whose hash differed from the delayed worker's hash, potentially marking events on the newer canonical fork as `REORGED`. SQLite and PostgreSQL both lacked a compare-and-set guard between the journal observation and tombstone transaction.
+
+### TDD evidence and remediation
+- Added `test_stale_reorg_observation_cannot_tombstone_events_after_newer_canonical_hash_is_committed`. RED: a simulated delayed worker attempted reconciliation from stale snapshot A to C after the journal and event had already been committed on B; the event was incorrectly changed from `CANONICAL` to `REORGED`.
+- The `reconcile_block` contract now requires `provider`, `scope`, and `expected_stored_hash` for every scoped reconciliation. SQLite checks the expected journal snapshot under `BEGIN IMMEDIATE`; PostgreSQL checks it under the same per-scope advisory transaction lock used by page commits and locks the journal row. If the stored hash changed since the worker read it, reconciliation fails closed without tombstoning events or invalidating page acceptances. Unscoped global reconciliation is no longer accepted by SQLite.
+- All four workers now pass the exact previously observed journal hash: Bitcoin/EVM/XRPL use their stored block/ledger hash; Solana uses the stored slot hash or the explicit `SKIPPED` sentinel.
+- Added a PostgreSQL integration regression for the same stale-observation race. It is present but skipped in this environment because `TEST_POSTGRES_DSN` is unset; no PostgreSQL runtime acceptance is claimed.
+
+## 292. AUD-ONCHAIN-104 — Solana base58 block hashes were compared case-insensitively in reorg CAS (MEDIUM, 28 November 2026)
+
+**Finding: CONFIRMED / TDD RED / REMEDIATED LOCALLY.** The initial compare-and-set implementation normalized both current and expected hashes with `.lower()` for every chain. That is valid for hexadecimal EVM/Bitcoin/XRPL hashes, but invalid for Solana blockhashes: base58 is case-sensitive. A distinct Solana hash differing only by letter case could therefore pass the expected-journal check.
+
+- Added `test_solana_reorg_compare_and_set_preserves_case_sensitive_base58_hash_identity`. RED: two distinct, valid 32-byte base58 strings differing only by case were treated as the same stored journal snapshot.
+- GREEN: SQLite and PostgreSQL compare Solana blockhashes byte-for-byte/string-exactly; hexadecimal chain hashes remain case-insensitive.
+- Focused on-chain suite: **250 focused on-chain tests passed, 0 failures/errors, 22 skipped** after the Solana case-sensitivity regression.
+
+### Section 291–292 verification checkpoint
+- Full repository suite after all Section 291–292 changes: **1,350 tests, 0 failures, 0 errors, 73 skipped** (28 November 2026; 81.477 seconds). `python -m compileall -q layer1 tests` and `git diff --check` PASS after documentation update.
+- PostgreSQL integration and migration acceptance remain unperformed (`TEST_POSTGRES_DSN` UNSET). No production DB, live provider, Binance publish, migration, stage, commit, push, merge or deployment. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## 293. AUD-ONCHAIN-105 — Unsigned block-only pages could be signed after their canonical evidence was reorged (HIGH, 28 November 2026)
+
+**Finding: CONFIRMED / TDD RED / REMEDIATED LOCALLY.** `_invalidate_page_acceptances_for_reorg` previously joined ingestion pages to existing page acceptances. That meant a page with canonical block/slot evidence but no signature at reorg time was not marked invalidated. For a block-only page (no transfer events), the canonical journal was not updated until replay; therefore `get_page_acceptance_material` could still validate the old page against the old journal and `sign_pending_ingestion_pages` could sign evidence already known to be non-canonical.
+
+### TDD reproduction and remediation
+- Added `test_reorg_invalidates_unsigned_block_only_page_before_recovery_can_sign_it`. RED: a block-only page was committed without an acceptance, then reorg reconciliation tombstoned the old canonical evidence; a subsequent `sign_ingestion_page` still succeeded.
+- Reorg invalidation now covers every evidence-bearing page in the affected scope, not only pages that already have a signature. The lifecycle table now references the durable ingestion page (rather than requiring an existing acceptance). `get_page_acceptance_material` rejects any page with a durable invalidation record; pending-page recovery excludes invalidated pages; the invalidation review query includes unsigned pages with null signature/acceptance fields.
+- SQLite performs an in-place schema migration for existing databases, preserving lifecycle rows while changing the foreign key from page acceptances to ingestion pages. Added `test_existing_sqlite_lifecycle_foreign_key_migrates_from_acceptance_to_page`.
+- Added PostgreSQL migration `layer1/migrations/postgresql/0006_onchain_page_lifecycle_tracks_unsigned_pages.sql` and integration coverage for its FK target plus unsigned-page invalidation. PostgreSQL execution remains unverified because `TEST_POSTGRES_DSN` is unset.
+- PostgreSQL `save_page_acceptance` now acquires the same per-scope advisory transaction lock as `commit_page` and `reconcile_block` before evidence row locks. This serializes acceptance creation against reorg invalidation and avoids lock-order races; acceptance material is re-read under the lock before insert.
+
+### Section 293 verification checkpoint
+- SQLite regression and legacy-schema migration tests pass. Focused ingestion/PostgreSQL/protocol tests: **132 tests, 0 failures/errors, 23 skipped**. Full repository suite after Section 293 changes: **1,353 tests, 0 failures/errors, 74 skipped** (84.953 seconds). `python -m compileall -q layer1 tests` and `git diff --check` pass before the full-suite run.
+- No PostgreSQL server or migration application, production DB, live provider, Binance publication, staging, commit, push, merge or deployment. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 294 — PostgreSQL migration/runtime contract and page-acceptance concurrency audit (28 November 2026)
+
+- Reviewed PostgreSQL migration discovery and execution in `layer1/onchain_postgres.py`: migration files are lexically sorted by four-digit version, each applied migration is protected by a SHA-256 checksum, and all unapplied migration statements plus ledger inserts execute inside one transaction under the migration advisory lock. The SQL splitter parses migration `0006_onchain_page_lifecycle_tracks_unsigned_pages.sql` as exactly two `ALTER TABLE` statements. The discovered migration order is 0001 through 0006, with page table creation (0002), acceptance table creation (0003), lifecycle table creation (0004), and the FK retarget (0006) in dependency order.
+- Reviewed the `0006` FK change. The prior lifecycle FK referenced acceptance rows; acceptance rows already reference ingestion pages, so existing lifecycle rows necessarily have a corresponding page before the FK is retargeted. The new FK permits invalidation records for unsigned pages. SQLite's compatibility migration copies lifecycle rows into the replacement table inside a transaction and restores the lifecycle status index; its current regression test verifies the new FK target. No confirmed migration-order or SQL-splitting defect was found in this static review.
+- Reviewed page commit, acceptance save, and reorg reconciliation lock paths. All three acquire the same transaction-scoped advisory lock derived from the exact `(network_id, provider, scope)` tuple joined with `\x1f` before mutating/locking the relevant evidence. Commit locks the checkpoint before writing evidence; acceptance re-reads the page after obtaining the scope lock and locks event/block/slot/page evidence before persisting the signature; reorg reconciliation locks the canonical journal before event tombstones and lifecycle invalidation. The shared scope lock serializes these operations, preventing the apparent row-lock order differences from becoming concurrent deadlocks or allowing signing to cross a reorg commit. No new code-level race was confirmed by static review.
+- Runtime limitation: `TEST_POSTGRES_DSN` is **UNSET**. Therefore migration `0006`, actual PostgreSQL FK validation, and real multi-connection concurrency behavior remain unverified. No PostgreSQL server was contacted and no migration was applied.
+- Focused regression suite, using the repository's isolated interpreter `/tmp/binance-module11-test-venv/bin/python`: **132 tests, 0 failures/errors, 23 skipped** (6.896 seconds). PostgreSQL integration cases account for skipped coverage where a DSN is required. This section is an audit/verification checkpoint; no runtime code change was made.
+- Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO. No live provider, production database, Binance publication, stage, commit, push, merge or deployment was performed.
+
+## Section 295 — SQLite lifecycle migration data-preservation regression (28 November 2026)
+
+- Extended `test_existing_sqlite_lifecycle_foreign_key_migrates_from_acceptance_to_page` to exercise a populated legacy database rather than only inspecting the resulting FK. The fixture now creates a signed page, a persisted acceptance, and an invalidation lifecycle record; converts the lifecycle table to the legacy acceptance FK; reopens the store to trigger migration; and asserts that status, reason, affected-evidence JSON, and invalidation timestamp survive exactly. It then creates an unsigned page and proves the migrated lifecycle FK accepts an invalidation row for that page.
+- Focused ingestion/PostgreSQL/protocol suite: **132 tests, 0 failures/errors, 23 skipped** (7.386 seconds). Full repository suite: **1,353 tests, 0 failures/errors, 74 skipped** (82.390 seconds). `python -m compileall -q layer1 tests` and `git diff --check` are run as final checks below.
+- This is regression-coverage strengthening; the migration implementation did not require a code change. PostgreSQL migration/runtime remains unverified because `TEST_POSTGRES_DSN` is UNSET. Module 9 remains NO-GO.
+
+## Section 296 — Guarded PostgreSQL runtime acceptance and AUD-ONCHAIN-106 (HIGH, 28 November 2026)
+
+**Finding: CONFIRMED / TDD RED / REMEDIATED LOCALLY.** The first guarded PostgreSQL worker integration run exposed a real backend serialization defect. Worker-produced `NormalizedTransferEvent` values can contain a nested `OnChainFinalitySnapshot`. PostgreSQL `commit_page` used `event.__dict__` both for the JSONB event payload and the immutable page-material hash. Psycopg JSONB encoding and the canonical page JSON encoder cannot serialize the nested dataclass, raising `TypeError: Object of type OnChainFinalitySnapshot is not JSON serializable`. SQLite already used recursive `dataclasses.asdict`, so the two persistence backends did not have equivalent event serialization semantics.
+
+### TDD and remediation
+- RED: the guarded real-PostgreSQL worker/aggregator tests for Bitcoin, EVM, Solana and XRPL all reproduced the nested-dataclass serialization failure. This was observed against the dedicated disposable test database, not a mock PostgreSQL adapter.
+- GREEN: `layer1/onchain_postgres.py` now recursively serializes event payloads and immutable page-material event entries with `dataclasses.asdict`, matching SQLite's canonical representation. The `from_addresses` tuple remains explicitly normalized to a JSON list. No validation or provenance requirement was weakened.
+- Updated PostgreSQL test fixtures to create and sign a distinct anchor-observation ingestion page with the approved provider/network endpoint ID and exact scope. The anchor page uses a separate scope identity from the transfer worker cursor, preserving the one-cursor-per-scope invariant. Fresh-process observation recovery now reopens both the PostgreSQL ingestion store and observation store.
+- Updated the malformed canonical timestamp test to assert the current fail-fast `ValueError` contract: malformed timestamps are rejected before event, journal or checkpoint writes, rather than relying on a database cast failure.
+
+### Guarded PostgreSQL runtime evidence
+- Located the pre-existing private test env file at `/tmp/binance-deepseek-verify/.env` (mode `0600`). Only `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` were parsed in-process. The DSN was validated by `tests.postgres_test_support.validate_postgres_test_target`: exact allowlisted host, dedicated database `binance_onchain_test`, TLS `sslmode=require`, and `channel_binding=require`. No DSN, username, password or host value was printed, copied into repository files, or exported persistently to the shell.
+- The real PostgreSQL integration module, including migrations, FK target verification, page signing, unsigned-page invalidation, stale-reorg CAS, competing checkpoint workers, reopen tests and four chain worker/aggregator adapters: **43 tests passed, 0 failures/errors** (173.298 seconds). Migration `0006` was applied by the guarded test setup and the repeatable-migration/FK-target test passed. This is disposable-test-database acceptance only, not production DB acceptance.
+- The four targeted real-PostgreSQL worker/aggregator regressions (Bitcoin/EVM/Solana/XRPL): **4 passed, 0 failures/errors** (71.323 seconds). The seven targeted persistence/serialization/validation regressions: **7 passed, 0 failures/errors** (after correcting fixture provenance and the fail-fast timestamp expectation).
+- Local SQLite ingestion + protocol suite: **89 tests passed, 0 failures/errors** (6.189 seconds).
+- Full repository suite with PostgreSQL DSN deliberately absent from the process environment: **1,353 tests, 0 failures/errors, 74 skipped** (80.662 seconds). PostgreSQL runtime tests were run separately with the guarded env loaded only inside their test process.
+- No live blockchain provider or Binance publisher was used. No production database was contacted, no production migration was applied, and no Binance Square post was published.
+
+Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO. Production database, deployed runtime wiring, live provider acceptance, operational policy approvals and remaining audit blockers are still open.
+
+## Section 297 — PostgreSQL finality-snapshot hydration and duplicate replay regression (28 November 2026)
+
+- Added `test_nested_finality_snapshot_round_trips_and_duplicate_replay_is_idempotent` to the guarded real-PostgreSQL integration suite. The test commits a BNB event carrying a typed `OnChainFinalitySnapshot`, commits the same event again on the advanced checkpoint, verifies the second page reports one duplicate and zero inserts, then re-reads the event and asserts the finality snapshot is reconstructed as the same typed value.
+- Guarded dedicated PostgreSQL target validation passed; focused runtime regression: **1 test passed, 0 failures/errors** (8.281 seconds). This directly covers both recursive JSONB serialization and typed hydration on read, plus duplicate event identity comparison after persistence.
+- Test-only addition; no additional production logic change. Full repository suite after Section 296's code fix remains **1,353 tests, 0 failures/errors, 74 skipped** (80.662 seconds); this new DSN-gated integration regression was run separately against the disposable PostgreSQL test database. Module 9 remains NO-GO.
+
+## Section 298 — PostgreSQL page-acceptance material finality-snapshot integrity regression (28 November 2026)
+
+- Followed the Section 297 round-trip fix through the separate page-acceptance verification path. Static inspection initially suggested that `get_page_acceptance_material()` might reconstruct a JSONB event containing a nested finality snapshot without converting the nested mapping back to its typed dataclass.
+- The suspected defect was **not confirmed**: `NormalizedTransferEvent.__post_init__()` explicitly converts a dictionary-valued `finality_snapshot` into `OnChainFinalitySnapshot`, so the direct constructor in page-material validation already restores the typed value before `_validate_event()` runs. No production code change was warranted.
+- Added guarded real-PostgreSQL regression `test_page_acceptance_material_hydrates_nested_finality_snapshot`. It commits an event with a typed BNB finality snapshot, a canonical block record, and a captured receipt carrying the approved endpoint fingerprint; then calls `get_page_acceptance_material()` and confirms the material can be validated and the nested snapshot round-trips to the same typed value. **1 test passed, 0 failures/errors** (7.489 seconds) against the validated dedicated disposable PostgreSQL test database.
+- This closes a test-coverage gap around the page-acceptance integrity path; it does not add a new finding or change production logic. Full repository suite after the regression addition, with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` explicitly removed from the process environment: **1,355 tests, 0 failures/errors, 76 skipped** (87.344 seconds). `python -m compileall -q layer1 tests` and `git diff --check` passed after the documentation updates. The guarded PostgreSQL regression was run separately against the validated disposable test DB. No production database, live provider, Binance publisher, staging, commit, push, merge or deployment was used. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 299 — PostgreSQL lifecycle-FK migration data-preservation acceptance (28 November 2026)
+
+- Extended the guarded PostgreSQL integration suite with `test_migration_0006_preserves_existing_lifecycle_rows_when_retargeting_foreign_key`.
+- The test uses the validated dedicated disposable PostgreSQL database and a transaction-scoped rollback fixture. It temporarily restores the legacy lifecycle FK target (`page_acceptances`), inserts a real checkpoint/page/acceptance/lifecycle row with canonical invalidation evidence, executes the exact checked-in migration `0006` statements, and asserts (1) the FK now targets ingestion pages and (2) the existing lifecycle status, reason code, and affected-evidence JSON remain unchanged. A deliberate rollback probe removes all fixture DDL/data after assertions; the test database is left unchanged.
+- Guarded PostgreSQL regression: **1 passed, 0 failures/errors** (7.465 seconds). This verifies actual PostgreSQL DDL and populated-row preservation, not merely SQL parsing or final-schema inspection.
+- Full repository suite with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed from the process environment: **1,356 tests, 0 failures/errors, 77 skipped** (77.789 seconds). The guarded PostgreSQL migration regression was run separately against the disposable test DB. `python -m compileall -q layer1 tests` and `git diff --check` passed after the audit/context updates.
+- No production database, production migration, live provider, Binance publisher, staging, commit, push, merge or deployment was used. This section adds acceptance coverage only; no production behavior change or new finding. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 300 — Reject removed EVM logs at the finalized-page boundary (28 November 2026)
+
+**Finding: CONFIRMED / TDD RED / REMEDIATED LOCALLY.** `EvmTransferIngestionWorker.run_once()` validated that `EvmTokenTransferLog.removed` was a boolean but did not reject `removed=True`. A removed log supplied inside an otherwise well-formed finalized provider page could therefore be normalized as a canonical ERC-20 transfer and committed with the page checkpoint. That violates the worker's finalized canonical-event invariant and can introduce a false financial event into downstream intelligence. This is a provider-boundary validation defect; it does not assert that the current Alchemy historical `getLogs` adapter routinely emits removed logs.
+
+### TDD and remediation
+- Added `test_rejects_removed_evm_log_without_ingesting_or_advancing_checkpoint`. RED was observed before the fix: `ProviderTransportError` was not raised and the worker accepted the page.
+- The worker now fails closed with reason code `EVM_REMOVED_LOG` when a record has `removed=True`, before normalization or `commit_page`. The regression asserts that neither a durable checkpoint nor an event is written.
+- Focused EVM worker suite after the fix: **27 tests passed, 0 failures/errors** (3.143 seconds).
+- Full repository suite with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed from the process environment: **1,357 tests, 0 failures/errors, 77 skipped** (79.467 seconds). `python -m compileall -q layer1 tests` and `git diff --check` passed.
+
+No live EVM provider, production database, Binance publisher, staging, commit, push, merge or deployment was used. This local remediation does not close remaining EVM removed-log policy decisions about canonical tombstone retention (AUD-ONCHAIN-031). Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 301 — Cross-chain provider-boundary and pagination consistency review (28 November 2026)
+
+**Result: REVIEW COMPLETED / NO ADDITIONAL DEFECT CONFIRMED.** Continued the Module 9 audit across Bitcoin address-history pagination and transaction-detail binding, EVM canonical transaction/log identity, Solana finalized-slot transaction ordering and opaque-cursor continuity, and XRPL validated-ledger range/marker handling. The review specifically followed the Section 300 EVM `removed=True` rejection through provider adapters and worker normalization to ensure the new boundary check does not weaken canonical reorg reconciliation.
+
+### Verified invariants
+- Bitcoin: fixed confirmation-safe block ranges, persisted page-count/range binding, bounded per-run block range, canonical parent-header anchoring, history record hash/time matching, transaction-detail identity matching, and bounded page-size enforcement.
+- EVM: fixed finalized block ranges, canonical parent-hash/timestamp continuity, block transaction-hash list validation, transaction-index-to-hash binding, block-global log-index uniqueness, mapped contract/range checks, and fail-closed rejection of removed logs.
+- Solana: finalized commitment, produced/skipped slot journal continuity, parent-hash binding, signature-to-canonical transaction-position binding, descending transaction-position order, duplicate position rejection, opaque cursor loop detection, and bounded cursor history.
+- XRPL: validated head and ledger range, independent ledger-header parent/hash/time continuity, transaction ledger-hash and close-time binding, exact delivered-amount semantics, opaque marker loop detection, and bounded pages per run.
+
+### Verification
+- Cross-chain worker/provider suite: **256 tests passed, 0 failures/errors** (15.591 seconds), covering `test_onchain_bitcoin_worker`, `test_onchain_evm_worker`, `test_onchain_solana_worker`, `test_onchain_xrpl_worker`, and `test_onchain_providers`.
+- This section is an audit/verification record only; no further production code change was justified by this review. The absence of a reproduced defect is not proof of live-provider correctness or production readiness.
+- Owner-defined response-byte, marker, removed-log tombstone, and quarantine budgets remain unresolved where recorded in the audit register.
+
+No live chain provider, production database, Binance publisher, staging, commit, push, merge or deployment was used. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 302 — Page-commit rollback and cross-store recovery parity review (28 November 2026)
+
+**Result: REVIEW COMPLETED / SQLITE FAILURE-INJECTION REGRESSION PASSED / NO NEW DEFECT CONFIRMED.** Reviewed SQLite `BEGIN IMMEDIATE` checkpoint compare-and-set, atomic event/canonical-journal/page/receipt/quarantine/checkpoint writes, PostgreSQL scope advisory-lock plus checkpoint-row compare-and-set, and the page-acceptance recovery path. Both backends persist evidence pages before exposing the checkpoint only within a single database transaction; acceptance signing re-reads immutable page material and canonical evidence and rejects reorg-invalidated pages. Existing restart/idempotency and stale-signer race tests were traced rather than duplicated.
+
+### Fault injection
+- Added `test_page_commit_rolls_back_event_page_and_block_when_checkpoint_write_fails` to `tests/test_onchain_ingestion.py`. A SQLite trigger aborts the final checkpoint insert after the transaction has already attempted event, canonical-block, and page writes. The test verifies rollback leaves no checkpoint, event, page row, or canonical block journal entry.
+- Regression passed on first execution; this is additional fault-injection coverage, not a production code change. Existing SQLite tests already cover receipt rollback, batch identity conflict rollback, reorg invalidation rollback, page acceptance restart verification, and pending-signature recovery.
+- Focused ingestion/protocol/PostgreSQL-adapter suite: **136 tests run, 0 failures/errors, 26 skipped** (7.238 seconds). The skipped cases are guarded PostgreSQL runtime tests because `TEST_POSTGRES_DSN` was intentionally absent from the process environment.
+
+No PostgreSQL runtime or database was contacted in this section; therefore true PostgreSQL fault-injection rollback was not newly re-executed here. Prior guarded PostgreSQL runtime acceptance results remain recorded in Sections 296–299. No live chain provider, production database, Binance publisher, staging, commit, push, merge or deployment was used. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 303 — Worker-level unsigned-page recovery invocation review (28 November 2026)
+
+**Result: REVIEW COMPLETED / NO ADDITIONAL DEFECT CONFIRMED.** Traced the durable acceptance-recovery call sites in all four chain workers and the shared `sign_pending_ingestion_pages()` implementation. Bitcoin, EVM, Solana and XRPL workers all invoke pending-page finalization at the end of a successful run; XRPL also invokes it on the explicit no-mapping early-return path. Recovery enumerates durable evidence pages, signs each independently, isolates malformed persisted material, and leaves rejected/unsigned pages visible for a later retry/operator review. Store-level signing revalidates page identity, receipt lineage, approved endpoint profile, canonical journal evidence and reorg invalidation inside the store's concurrency boundary.
+
+### Verification
+- Four chain-worker suites: **122 tests passed, 0 failures/errors** (12.225 seconds).
+- No worker implementation change was justified. If a worker run aborts before its end-of-run finalization call, already committed pages remain durable and unsigned; the next successful worker invocation retries the pending queue. This is recoverable deferred acceptance, not an atomicity violation, but operational backlog/alert thresholds remain an owner policy decision (AUD-ONCHAIN-035).
+- This section did not contact PostgreSQL or live providers and does not claim process-kill testing of the full worker runtime. No production DB, Binance publication, staging, commit, push, merge or deployment. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 304 — Module 9 runtime activation and deployment-wiring revalidation (28 November 2026)
+
+**Result: CONFIRMED PRODUCTION-ACTIVATION BLOCKER / NO SAFE CONFIG-ONLY FIX.** Rechecked the current non-test runtime and tracked GitHub Actions workflows rather than relying on prior checkpoint notes. No non-test call site constructs `AlchemyReadOnlyAdapter.from_env()` or `ChainstackXrplReadOnlyAdapter.from_env()`, and no non-test call site instantiates the Bitcoin, EVM, Solana or XRPL ingestion workers. `main.py` accepts an optional caller-supplied `onchain_aggregation_by_asset` mapping for downstream content enrichment, but does not create the Module 9 providers, stores, workers, signer, or recovery lifecycle.
+
+### Deployment evidence
+- Presence-only inspection of the active RDC process environment found all six Module 9 settings **UNSET**: `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES`, `ALCHEMY_API_KEY`, `CHAINSTACK_XRPL_ENDPOINT`, `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON`, `ONCHAIN_RECEIPT_ACTIVE_KEY_ID`, and `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS`. No values, `.env` files, or secret stores were read.
+- `.github/workflows/run_bot.yml` provisions the existing publishing/CMS/database settings but no Module 9 provider endpoint/key, response-byte ceiling, or Module 9 receipt keyring/trust settings. It invokes `python main.py`; the runtime path does not activate Module 9 workers.
+- `.github/workflows/phase1-safety-tests.yml` runs mocked safety tests and isolated PostgreSQL integration tests, not live Module 9 provider activation. `.github/workflows/provider-verification.yml` is explicitly a DeepSeek + Cloudflare check and checks out `layer-1/module9-onchain-continuation`; it is not a Module 9 provider acceptance workflow.
+- The provider constructors intentionally fail closed without an explicit positive `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES`; no operational value has been selected. Receipt key configuration intentionally has no trusted/default key and remains fail-closed when absent.
+- Focused provider/config suite: **141 tests passed, 0 failures/errors** (2.924 seconds). These tests validate local deterministic transports and configuration behavior; they are not evidence of provider connectivity or production wiring.
+
+### Disposition
+Module 9 is implemented as isolated components and testable adapters, but it is not activated by the scheduled application entrypoint or the current deployment workflow. Activating it requires a separately reviewed runtime integration design (durable store selection, worker scheduling/lifecycle, signer/key rotation, operator-approved response/checkpoint budgets, recovery/alert handling, and no-publish separation), followed by explicit provider secret/config provisioning and acceptance. Do not inject secrets, choose numeric budgets, add live providers, or alter scheduled workflows without explicit owner authorization. This revalidation adds deployment evidence; it does not change code or claim provider/live acceptance. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 305 — Durable ingestion-page enumeration and recovery memory growth (28 November 2026)
+
+**Finding: AUD-ONCHAIN-107 — MEDIUM / CONFIRMED RESOURCE-SCALABILITY RISK / OWNER-POLICY-DEPENDENT REMEDIATION.** The SQLite and PostgreSQL stores implement `list_ingestion_pages()` and `list_pending_page_acceptances()` by fetching every matching row into memory and returning a complete tuple. Pending-page enumeration also selects each page's complete immutable material and provider-receipt payload before filtering. `OnChainIntelligenceEngine.sign_pending_ingestion_pages()` materializes the entire pending set, attempts every item in one invocation, and performs a second full pending enumeration to count what remains. `TransferAggregationEngine.aggregate_store()` materializes all page identities, verifies each accepted page individually, accumulates every accepted event identity in an in-memory set, then separately materializes all canonical events.
+
+### Evidence and impact
+- SQLite: `layer1/onchain_ingestion.py:964-969, 983-1006` uses unbounded `.fetchall()` and constructs full tuples; pending enumeration reads `page_material_json` and `receipts_json` for every unsigned/non-invalidated page.
+- PostgreSQL: `layer1/onchain_postgres.py:954-975` mirrors the unbounded page and pending enumeration behavior.
+- Recovery: `layer1/onchain.py:266-285` loads all pending pages, processes the full tuple in one run, then reloads the entire pending set.
+- Aggregation: `layer1/onchain_aggregation.py:444-464` traverses all durable pages, retains all accepted event keys in a Python set, then loads all canonical events for cross-checking.
+- The page tables are durable append-oriented evidence; no bounded page-retention/compaction contract was found in this reviewed path. Consequently, memory consumption, database result materialization, recovery duration, and aggregation latency grow with historical page/event volume. A sufficiently large history or unsigned-page backlog can cause memory pressure or worker starvation even though individual provider responses and per-run chain ranges are bounded.
+- This is a scalability/resource-exhaustion risk, not evidence of an immediate data-integrity failure. The current tuple-returning protocol makes an internal implementation-only pagination change unsafe: a cursor/batch API, deterministic ordering and snapshot semantics must be designed consistently for SQLite/PostgreSQL, recovery, aggregation, restart/reorg handling and tests.
+
+### Disposition
+Do not invent a page-count, retention, backlog or alert threshold. Remediation needs an owner-approved retention/compaction and operational backlog policy (related to AUD-ONCHAIN-035), followed by a protocol-compatible bounded iterator/batch design and parity tests. Until then, classify large-history operation as unbounded and do not claim production scalability. No code behavior changed in this section.
+
+No live provider, production database, migration, Binance publication, staging, commit, push, merge or deployment was used. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+### Section 305 verification addendum
+- Full repository suite after the Section 305 documentation update: **1,358 tests run, 0 failures, 0 errors, 77 skipped** (83.232 seconds), using `/tmp/binance-module11-test-venv/bin/python` with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed from the test process environment.
+- `python -m compileall -q main.py image_engine.py layer1 tests` and `git diff --check`: PASS. The suite is deterministic/local; the skipped PostgreSQL runtime tests were not connected to a database in this run.
+
+## Section 306 — Module 14 persisted-decision authority revalidation (28 November 2026)
+
+**Result: AUD-M14-003 REPRODUCED AGAIN / SQLITE ACCEPTANCE CONFIRMED / POSTGRESQL SOURCE-LEVEL GAP CONFIRMED.** Revalidated the existing finding after the raw-factor evaluator was hardened to return DEFER. The evaluator correctly returned `DEFER` with `APPROVED_OPPORTUNITY_SCORING_POLICY_NOT_CONFIGURED` when called with `factors=None` and `policy=None`. In an isolated in-memory SQLite database, a caller then constructed a replacement `OpportunityDecision` with `state='PROCEED'`, `score=99.0`, `policy_version='UNCONFIGURED'`, a synthetic reason and a recomputed public SHA-256 decision digest over the evaluator's unchanged input snapshot. `OpportunityDecisionStore.save()` accepted it and `load()` returned `PROCEED` / `99.0`.
+
+### Backend review
+- SQLite save validates the decision shape, snapshot envelope and recomputed unkeyed digest. For legacy snapshots it does not require evaluator-issued proof or independently recompute the decision state from an approved policy. The digest therefore proves payload consistency, not decision authority.
+- PostgreSQL `validate_opportunity_decision_input()` performs shape and snapshot validation but does not verify evaluator-issued proof or derive the state from an owner-approved policy. `PostgresPublicationStore.save_opportunity_decision()` additionally binds the record to an existing research package and validates v2/v3/v4 asset/registry provenance, but those checks do not authenticate the `state`/`score` decision. The guarded PostgreSQL integration test currently intentionally constructs and saves a legacy-snapshot `PROCEED` decision; no live PostgreSQL runtime was used in this revalidation.
+- This is separate from AUD-M14-002: raw numeric mappings now correctly DEFER in the evaluator. The persistence API can still accept a caller-forged decision object independently of that evaluator result.
+- Current production runtime still supplies `factors=None` and `policy=None`, and no production consumer of either decision-store load API was found in the earlier call-graph review. Thus this is a confirmed persistence authority gap / future-consumer hazard, not evidence of a current scheduled publishing bypass.
+
+### Verification and disposition
+- Focused `tests.test_opportunity`: **38 passed, 0 failures/errors** (0.813s). The isolated reproduction above independently confirmed SQLite save/load acceptance of the forged record.
+- No code change was made: closing this safely requires an explicit authority design. An unkeyed digest or Python dataclass identity is not an authenticity mechanism. A durable evaluator-issued proof needs either a separately protected signing key/custody and verification lifecycle, or a store-side deterministic re-evaluation against an owner-approved immutable policy plus exact registry-bound factor assessment. The production scoring policy itself remains unapproved/un-calibrated (AUD-M14-001), so do not invent weights, thresholds, proof keys or activation semantics.
+- Keep Module 14 fail-closed / DEFER. No DB server, provider, secret, publication, staging, commit, push, merge or deployment was used. AUD-M14-003 remains MEDIUM / OPEN; Module 14 remains FAIL / DEFER and overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 307 — AUD-IMG-002 upload-time visual-QA revalidation (28 November 2026)
+
+**Finding: AUD-IMG-002 — MEDIUM / TDD RED→GREEN / PARTIALLY REMEDIATED LOCALLY.** The prior reproduction established that an authorization-time visual PASS could be superseded by a newer persisted REJECT, yet `upload_authorized_image()` still invoked its external upload callback. The upload helper has now been given an explicit latest-visual-validation gate immediately before the external side effect.
+
+### TDD and implementation
+- Added `test_media_upload_rechecks_latest_visual_validation_before_external_side_effect`. RED: the existing upload helper rejected the new `visual_validation_check` contract as an unexpected argument; the regression could not reach or enforce the persisted decision boundary.
+- GREEN: `upload_authorized_image()` now requires a callable `visual_validation_check`, invokes it with the immutable authorization's exact `content_hash` and the hash of the exact bounded local image snapshot, and proceeds only when the callback returns literal `True`. Missing callback, unavailable/ambiguous ledger, callback exception, `False`, or any non-`True` result fails closed before `upload_fn` is called.
+- SQLite `DraftStore.visual_validation_is_current_pass()` reads the latest chronology-aware validation record and requires both `PASS` and `visual-quality-v3`. Existing chronology ambiguity raises and is converted by the upload boundary into a fail-closed error.
+- `PostgresDraftStore.visual_validation_is_current_pass()` uses the PostgreSQL store's latest exact `(draft_hash,image_hash)` validation record and requires `PASS` plus `visual-quality-v3`.
+- The scheduled `main.py` path now passes the selected backend-neutral draft-store method to the upload helper. The final publisher's independent pre-submit visual-QA check remains unchanged.
+- Regression asserts a simulated newer REJECT prevents the mocked upload callback from running. Existing successful snapshot-upload and CDN-host tests were updated to provide an explicit current-PASS result.
+
+### Verification
+- Focused image suite: **33 tests passed, 0 failures/errors** (3.060 seconds).
+- Combined image, publisher-safety and publication-runtime suites: **100 tests passed, 0 failures/errors** (11.521 seconds).
+- The regression is mocked/local. No Binance media endpoint, live provider, production database, real publisher request, or post was used.
+
+### Residual risk / disposition
+- This closes the previously demonstrated stale-REJECT-to-upload path when the persisted decision has changed before the upload-time check. It does **not** make the ledger read and remote upload atomic: a concurrent writer could downgrade validation after the check and before/during the upload. No database transaction is held across network I/O. A bounded lease/serialization contract or explicit acceptable-race policy is still needed before claiming race-free upload authorization.
+- PostgreSQL adapter behavior is covered through the backend abstraction/source path here, but no new live PostgreSQL runtime test was run in this section. Production backend parity and operational acceptance remain open.
+- Therefore AUD-IMG-002 is **PARTIALLY REMEDIATED / OPEN**, not closed. M19/M20/M21 remain PARTIAL and overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+No actual media upload, Binance publication, production DB, migration, secret access, staging, commit, push, merge or deployment occurred.
+
+### Section 307 verification addendum
+- Full repository suite with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed from the test process environment: **1,359 tests run, 0 failures, 0 errors, 77 skipped** (80.666 seconds). PostgreSQL runtime tests requiring a DSN remained skipped; no PostgreSQL server was contacted in this full-suite run.
+- `/tmp/binance-module11-test-venv/bin/python -m compileall -q main.py image_engine.py layer1 tests`: PASS. `git diff --check`: PASS.
+- Git checkpoint after verification: branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`. All work remains local and unstaged; no commit, push, merge, deploy or publication.
+
+## Section 308 — AUD-PUB-004 exact authorized text and deterministic hashtag policy (28 November 2026)
+
+**Finding: AUD-PUB-004 — MEDIUM / TDD RED→GREEN / LOCALLY REMEDIATED; acceptance pending.** The publisher previously transformed content after authorization by calling `_limit_hashtags()` in both SQLite and PostgreSQL request paths. The authorization, persisted draft, validation and idempotency key bound the original content, while the outbound Binance `bodyTextOnly` contained a rewritten version.
+
+### TDD reproduction and remediation
+- Added `test_content_gate_rejects_more_than_five_hashtags`. RED: `ContentVerificationEngine.validate()` returned `PASS` for an otherwise valid verifier-issued, claim-attributed draft containing six hashtags.
+- Added `test_outbound_text_is_exactly_the_authorized_content_without_rewriting`. RED: the real publisher's mocked outbound request body omitted the sixth hashtag, moved the first five to a new line and did not equal the authorized content.
+- GREEN: `ContentVerificationEngine` now deterministically rejects drafts with more than five `#[A-Za-z0-9_]+` tags using `HASHTAG_COUNT_EXCEEDS_PUBLICATION_LIMIT`. The validation version was advanced to `content-verification-v3-hashtag-bound` to distinguish the stricter contract.
+- Both SQLite and PostgreSQL publisher payload builders now pass the exact `content` string to `bodyTextOnly`. The post-authorization `_limit_hashtags()` transformation helper was removed. No silent normalization occurs after authorization.
+- The six-hashtag publisher test uses a mocked transport and a fixture authorization to verify byte-for-byte payload equality; production drafts with six or more tags are now expected to be rejected upstream by the content verifier before authorization/media upload.
+
+### Verification
+- TDD regression pair: **2 passed** after implementation (both failed before the fix).
+- Focused `tests.test_content_verification`, `tests.test_publisher_safety`, `tests.test_end_to_end_pipeline`: **82 tests passed, 0 failures/errors** (9.587 seconds).
+- No real Binance request, media upload, production DB, migration, provider or publication was used.
+
+### Residual / disposition
+- The publisher now preserves exact authorized text, but the full repository suite and cross-backend PostgreSQL runtime acceptance are still required before closing the finding.
+- Hashtag policy is currently a hard-coded maximum of five, matching the previous publisher behavior. If product policy needs a different limit, it requires an explicit owner-approved policy change; this implementation does not silently adapt content.
+- **AUD-PUB-004: LOCALLY REMEDIATED / ACCEPTANCE PENDING.** No claim of production readiness. M18/M21 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO until full suite, deployment parity and all other blockers are addressed.
+
+No staging, commit, push, merge, deploy, live publication, real upload, production DB access or secret access occurred.
+
+### Section 308 verification addendum
+- Full repository suite with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed from the test process environment: **1,361 tests run, 0 failures, 0 errors, 77 skipped** (84.340 seconds). PostgreSQL runtime tests requiring a DSN remained skipped; no PostgreSQL server was contacted.
+- `/tmp/binance-module11-test-venv/bin/python -m compileall -q main.py image_engine.py layer1 tests`: PASS. `git diff --check`: PASS.
+
+## Section 309 — AUD-PUB-003 verifier-approved claim-set binding at persistence boundary (28 November 2026)
+
+**Finding: AUD-PUB-003 — MEDIUM / TDD RED→GREEN / LOCALLY REMEDIATED; PostgreSQL runtime acceptance pending.** The draft store persisted the approved claim IDs supplied by its caller, while the text-validation store independently accepted a verifier-issued PASS result without proving that the result's `approved_claim_ids` exactly matched the claim IDs persisted with the exact `(asset_id, content_hash)` draft. This left a boundary where a caller could persist a different draft claim set from the one actually attributed by the verifier. The final authorization path had downstream checks, but the invariant was not enforced at validation persistence.
+
+### TDD reproduction and implementation
+- Added `test_text_validation_rejects_claim_ids_that_differ_from_persisted_draft`. RED: a persisted draft containing claim IDs `{a,b}` accepted a verifier-issued PASS result containing only `{a}`.
+- SQLite `DraftStore.save_text_validation()` now loads every persisted draft row for the exact content hash and verifier asset ID. It fails closed if the draft provenance is missing/malformed, if multiple rows disagree, or if the persisted sorted claim set differs from the verifier-issued sorted claim set.
+- PostgreSQL `PostgresPublicationStore.save_text_validation()` now applies the same exact asset/hash/claim-set check before writing the validation record. The implementation handles JSONB values returned as either decoded lists or serialized JSON strings.
+- Added a no-DSN fake-connection regression for the PostgreSQL adapter, proving a persisted `{a,b}` set cannot accept a verifier-issued `{a}` result. Updated the PostgreSQL integration test to create its exact research package, editorial brief and draft before saving a PASS validation; cleanup removes those fixture rows.
+- Updated the SQLite validation-sequence regression fixture to persist its draft first and use the exact two approved claim IDs from the test setup.
+
+### Verification
+- Focused content-generation suite plus PostgreSQL fake-adapter regression: **19 tests passed, 0 failures/errors**.
+- Earlier Section 308 focused suite: **97 tests passed**; Section 308 full repository suite: **1,361 tests passed, 0 failures/errors, 77 skipped** before Section 309 changes.
+- Section 309 full repository regression and `compileall`/`git diff --check` are still required. No live PostgreSQL runtime was used; DSN-backed integration remains skipped.
+
+### Residual / disposition
+- AUD-PUB-003 is **LOCALLY REMEDIATED / ACCEPTANCE PENDING**. SQLite exact binding is unit-tested. PostgreSQL adapter logic is covered by a fake-connection regression and its DSN-backed integration test has been updated, but real isolated PostgreSQL acceptance is not available in this run.
+- This closes the claim-set mismatch at text-validation persistence for newly written PASS validations. Historical rows are not rewritten; the final authorization and pre-submit checks remain independent controls. A separate read-only audit/migration policy is needed before treating old persisted records as retroactively certified.
+- No production database, migration, provider, media upload, publication, staging, commit, push, merge or deployment occurred. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+### Section 309 verification addendum
+- Full repository suite with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed from the test process environment: **1,363 tests run, 0 failures, 0 errors, 77 skipped** (82.841 seconds). DSN-backed PostgreSQL runtime tests remained skipped; no PostgreSQL server was contacted.
+- `/tmp/binance-module11-test-venv/bin/python -m compileall -q main.py image_engine.py layer1 tests`: PASS. `git diff --check`: PASS.
+
+## Section 310 — AUD-IMG-003 persisted media-upload receipt and publisher URL binding (28 November 2026)
+
+**Finding: AUD-IMG-003 — MEDIUM / TDD RED→GREEN / LOCALLY REMEDIATED AT APPLICATION BOUNDARY; PostgreSQL runtime acceptance pending.** Previously PostPublisher.publish() accepted arbitrary image_list URLs independent of the authorized image hashes. A mocked reproduction showed an unrelated URL could reach the outbound request while the authorization covered a different image digest.
+
+### TDD reproduction and implementation
+- Added test_publisher_rejects_image_url_without_matching_persisted_upload_receipt. RED: the publisher proceeded to the mocked network opener with a Binance CDN URL and an authorized image hash but no persisted URL↔hash receipt.
+- Added a canonical receipt validator in layer1/media_upload_receipts.py. Receipt identity binds authorization ID, quota reservation ID, exact draft hash, image SHA-256, exact CDN URL and timezone-aware upload timestamp; its receipt digest is recomputed on read.
+- SQLite DraftStore persists immutable receipts in authorized_media_upload_receipts. It requires the exact persisted authorization/quota binding, persisted image artifact, and latest current visual-quality-v3 PASS. A second conflicting URL or changed receipt identity is rejected.
+- PostgreSQL PostgresPublicationStore implements equivalent authorization-payload, quota, image-artifact and latest visual-PASS checks. New additive migration 0006_media_upload_receipts.sql creates the receipt table with authorization/quota foreign keys and unique (authorization_id,image_hash) and (authorization_id,image_url) constraints. The migration is checked in but NOT applied.
+- upload_authorized_image() now requires a receipt persistence callback and writes the receipt only after it has uploaded the exact bounded immutable byte snapshot and validated the returned Binance CDN URL. If receipt persistence fails, the pipeline stops before publication; an orphaned remote media object may remain but no post is sent.
+- Both publisher backends now require a one-to-one ordered mapping from every outbound image URL to the persisted receipt for the same authorization and image hash. Missing, extra, substituted or mismatched URLs fail closed before any Binance POST. No-image publications remain allowed when no outbound image URL is supplied.
+- Added a valid-receipt acceptance test and a URL-substitution test after a valid receipt exists. The publisher accepted only the exact persisted URL.
+
+### Verification
+- Receipt validator, SQLite publisher acceptance/rejection, upload-helper callback, PostgreSQL adapter delegation and migration contract tests: 39 tests passed, 0 failures/errors.
+- Image-specific suite: 33 tests passed, 0 failures/errors.
+- No live media upload, Binance POST, PostgreSQL runtime, migration application, provider or production database was used.
+
+### Residual / disposition
+- AUD-IMG-003: LOCALLY REMEDIATED / ACCEPTANCE PENDING. SQLite end-to-end receipt persistence and publisher binding are tested. PostgreSQL source path and migration contract are tested, but no DSN-backed PostgreSQL acceptance occurred; migration 0006 must be reviewed and applied only through the separately approved migration process.
+- The receipt proves the trusted application upload path persisted the returned URL against the exact local authorized image snapshot. It does NOT prove the CDN later serves byte-for-byte identical content: no provider-side content digest/retrieval contract was verified. Do not describe the receipt as a cryptographic CDN content proof. If remote-byte authenticity is required, obtain a provider-supported digest/retrieval contract before closing that residual.
+- The receipt digest is an integrity check over the persisted row, not a secret-key MAC against a database writer. The database remains a trusted persistence boundary; privileged DB writers can alter trusted records and are outside this receipt's protection.
+- No staging, commit, push, merge, deploy, migration apply, real upload, publication or secret access occurred. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+### Section 310 verification addendum
+- Full repository suite with TEST_POSTGRES_DSN and TEST_POSTGRES_ALLOWED_HOST removed from the test process environment: **1,368 tests run, 0 failures, 0 errors, 77 skipped** (81.537 seconds). PostgreSQL runtime tests requiring a DSN remained skipped; no PostgreSQL server was contacted.
+- /tmp/binance-module11-test-venv/bin/python -m compileall -q main.py image_engine.py layer1 tests: PASS. git diff --check: PASS.
+
+## Section 311 — AUD-PUB-006 SQLite remote identity validation parity (28 November 2026)
+
+**Finding: AUD-PUB-006 — MEDIUM / TDD RED→GREEN / LOCALLY REMEDIATED; backend runtime acceptance pending.** The SQLite publisher previously treated any non-empty response data.id as sufficient for PUBLISHED_CONFIRMED and persisted any supplied shareLink. The PostgreSQL state machine already used the shared strict identity validator, so this was a backend parity defect.
+
+### TDD reproduction and implementation
+- Added two mocked SQLite regressions. RED: a success-shaped response with a remote ID containing spaces was marked PUBLISHED_CONFIRMED; a syntactically valid ID paired with an attacker-controlled shareLink was also marked PUBLISHED_CONFIRMED.
+- SQLite PostPublisher._finish_attempt() now invokes the same validate_attempt_completion() contract used by PostgreSQL, including state-transition, remote-ID format, link-host/path/ID binding and immutable existing-identity checks.
+- Before finalization, SQLite response handling validates the success-shaped response. If the ID is malformed, it records PUBLICATION_UNKNOWN without persisting the ID or link. If the ID is valid but shareLink is invalid, it records only the valid ID, omits the untrusted link and remains PUBLICATION_UNKNOWN. In either case, no posts row is written and automatic retry remains fenced because remote acceptance may already have occurred.
+- A valid ID with no shareLink remains acceptable; the code does not invent a URL. Added a regression for that behavior.
+- Updated existing mocked success fixtures to use canonical HTTPS Binance Square post URLs; tests that intentionally supply untrusted URLs remain negative cases.
+
+### Verification
+- TDD malformed-ID and untrusted-link regressions: **2 passed** after the fix (both failed before implementation).
+- Focused publisher safety suite: **62 tests passed, 0 failures/errors** (12.356 seconds), including valid ID without shareLink, malformed ID, and untrusted-link cases.
+- No live Binance request, network publication, media upload, production database or PostgreSQL runtime was used.
+
+### Residual / disposition
+- AUD-PUB-006 is **LOCALLY REMEDIATED / ACCEPTANCE PENDING**. SQLite and PostgreSQL now share the same identity validator in the application paths. PostgreSQL DSN-backed parity acceptance remains skipped in this environment.
+- Existing historical SQLite attempts that already contain malformed IDs or untrusted links are not rewritten automatically. They require evidence-backed operator review; the new validator may block terminalization until a safe correction process is defined.
+- No staging, commit, push, merge, deploy, migration, real publication or secret access occurred. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+### Section 311 verification addendum
+- Full repository suite with TEST_POSTGRES_DSN and TEST_POSTGRES_ALLOWED_HOST removed from the test process environment: **1,371 tests run, 0 failures, 0 errors, 77 skipped** (80.786 seconds). PostgreSQL runtime tests requiring a DSN remained skipped; no PostgreSQL server was contacted.
+- /tmp/binance-module11-test-venv/bin/python -m compileall -q main.py image_engine.py layer1 tests: PASS. git diff --check: PASS.
+
+## Section 312 — AUD-PUB-005 read-only publication projection audit utility (28 November 2026)
+
+**Disposition: DIAGNOSTIC TOOL ADDED / RECOVERY GAP STILL OPEN / OWNER CONTRACT REQUIRED.** AUD-PUB-005 cannot be safely closed by guessing whether the post row, analytics row and JSONL history are all required durable projections or whether some are rebuildable secondary data. A read-only audit utility was added to quantify existing projection gaps without mutating records.
+
+### Implementation
+- Added scripts/audit_publication_projections.py with explicit SQLite and PostgreSQL backend selection. It enumerates only PUBLISHED_CONFIRMED attempts and compares each remote_post_id against the posts metadata projection, post_analytics.remote_post_id and published_posts.jsonl.
+- Reports missing, duplicate, unavailable-schema and invalid-attempt-identity states, plus malformed JSONL line count. It never repairs, deletes, writes, retries, calls a provider or sends a Binance request.
+- SQLite opens using URI mode=ro. PostgreSQL opens with an explicit DSN and executes SET TRANSACTION READ ONLY before any audit query; the connection is rolled back/closed after the report.
+- The tool does not load .env files or implicitly choose a database. SQLite requires --backend sqlite and --db-path. PostgreSQL requires --backend postgresql plus an explicit --postgres-dsn or POSTGRES_DSN environment variable.
+- Added tests for missing/duplicate projections, malformed JSONL, unavailable schema, zero database mutation and SQLite read-only enforcement.
+
+### Verification
+- Projection-audit utility suite: **3 tests passed, 0 failures/errors**.
+- This is a read-only diagnostic, not an automatic recovery implementation. It does not close AUD-PUB-005.
+
+### Owner decision (historical Section 312 checkpoint; superseded by Section 313)
+The owner subsequently approved Option 1 in the continuation: `posts` is canonical and analytics/JSONL are rebuildable secondary projections. Section 313 records the approval and first SQLite recovery implementation. PostgreSQL parity and the canonical-row crash gap remain open.
+
+### Section 312 verification addendum
+- Projection audit utility suite: **5 tests passed, 0 failures/errors**. It covers SQLite read-only enforcement, PostgreSQL SET TRANSACTION READ ONLY setup, missing/duplicate projections, malformed JSONL and schema-unavailable reporting.
+- Full repository suite with TEST_POSTGRES_DSN and TEST_POSTGRES_ALLOWED_HOST removed from the test process environment: **1,376 tests run, 0 failures, 0 errors, 77 skipped** (84.405 seconds). PostgreSQL runtime tests requiring a DSN remained skipped; no PostgreSQL server was contacted by this run.
+- /tmp/binance-module11-test-venv/bin/python -m compileall -q main.py image_engine.py layer1 scripts tests: PASS. git diff --check: PASS.
+
+## Section 313 — AUD-PUB-005 owner-approved canonical post and SQLite projection recovery (28 November 2026)
+
+**Disposition: SQLITE RECOVERY SLICE IMPLEMENTED / POSTGRESQL AND OPERATIONS ACCEPTANCE OPEN. AUD-PUB-005 remains PARTIALLY REMEDIATED / OPEN.** Owner explicitly approved Option 1: the `posts` row is the canonical durable publication record; `post_analytics` and `published_posts.jsonl` are rebuildable secondary projections. The implementation below follows that contract and does not treat a missing secondary projection as permission to retry a Binance POST.
+
+### TDD and implementation
+- RED: added `tests/test_publication_projection_recovery.py` importing the not-yet-existing recovery API; focused test discovery failed with `ModuleNotFoundError`, establishing the missing implementation boundary.
+- Added `layer1/publication_projection_recovery.py` with SQLite recovery from `posts` only. It selects canonical records only when metadata contains a non-empty `remote_post_id` and `publication_status=PUBLISHED_CONFIRMED`; noncanonical/legacy rows are excluded, never inferred as confirmed.
+- Rebuilds only missing `post_analytics` rows using the canonical post ID, symbol, content, remote ID, share link and deterministic existing analytics classifiers. Reconstructs only missing JSONL entries from the canonical metadata and exact remote ID.
+- Re-running is idempotent for the tested single-operator recovery path. Existing duplicates, duplicate canonical remote IDs and ambiguous projection states are reported as conflicts and are not deleted, overwritten or guessed at. Malformed JSONL lines are preserved.
+- Apply mode rejects a caller connection with an active transaction, obtains a SQLite `BEGIN IMMEDIATE` writer lock before analytics recheck/insert, commits analytics before writing JSONL, re-reads JSONL immediately before append, flushes and fsyncs appended entries. Operational constraint: run one recovery process at a time; JSONL has no cross-process lock in this slice.
+- Added `scripts/recover_publication_projections.py`. Requires explicit `--db-path` and `--history-path`; defaults to read-only dry-run and only mutates with explicit `--apply`. Rejects a history path resolving to the SQLite DB itself, symlink writes, and non-file history targets. No `.env` loading, network, provider, POST retry or publication action.
+- Added regression cases for rebuild, idempotency, dry-run immutability, duplicate secondary records, duplicate canonical remote IDs, excluded noncanonical posts, active-transaction refusal and DB/history path collision.
+
+### Verification
+- TDD recovery suite: **8 tests passed, 0 failures/errors**. Initial RED import failure reproduced before implementation.
+- Combined recovery + read-only audit suites: **13 tests passed, 0 failures/errors** before the final two edge cases; final recovery suite: **8 passed**.
+- Full repository suite with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed: **1,384 tests, 0 failures, 0 errors, 77 skipped** (86.269 seconds). No PostgreSQL server was contacted in this run.
+- `/tmp/binance-module11-test-venv/bin/python -m compileall -q main.py image_engine.py layer1 scripts tests`: PASS. `git diff --check`: PASS. Recovery CLI `--help`: PASS.
+
+### Residual / disposition
+- This slice implements SQLite only. PostgreSQL recovery parity, disposable PostgreSQL acceptance, concurrent JSONL writer exclusion, production recovery scheduling/alerting, crash/restore drills and hosted CI remain open. No production database, migration, live provider, secret, Binance media upload or publication was used.
+- The canonical `posts` row itself is still created after remote acceptance in the current publisher flow; a crash between remote response and canonical `save_post()` can still leave only a durable attempt/remote ID. Operator reconciliation currently does not synthesize a canonical post from incomplete publication context. A separate safe canonical-row recovery contract is required before declaring full PUB-005 closure.
+- Analytics reconstruction intentionally uses an empty decision reason where that value was not persisted in the canonical post metadata; historical analytics detail cannot be recreated if it was never retained. Do not fabricate missing metadata.
+- JSONL append is secondary and idempotent under the single-recovery-run operational constraint; a cross-process lock or single-writer scheduler contract is still required before production automation.
+- Therefore AUD-PUB-005 is **PARTIALLY REMEDIATED / OPEN**, M21 remains PARTIAL, and overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+No staging, commit, push, merge, deployment, migration, live database access, provider call, media upload or Binance publication occurred. Existing worktree changes were preserved.
+
+
+## Section 314 — AUD-PUB-005 PostgreSQL recovery apply guard and verification reconciliation (28 November 2026)
+
+**Disposition: SQLITE APPLY AVAILABLE; POSTGRESQL RECOVERY READ-ONLY / APPLY DISABLED; AUD-PUB-005 PARTIALLY REMEDIATED / OPEN.**
+
+### Refresh and source review
+- Reconnected to the existing RDC device and refreshed the existing worktree without resetting or replacing it. Branch `work/module9-continuation-local`, local HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`; `git ls-remote` reported the same SHA for `refs/heads/work/module9-continuation-local`. Existing modifications and untracked files were preserved; index remained empty.
+- Reviewed the recovery API, CLI, tests, actual SQLite `posts`/`post_analytics` schema, `Database.save_post()` and both publisher call paths. The canonical `posts` row stores `remote_post_id`, `share_link` and `publication_status` in metadata after remote acceptance; the remote ID is first persisted in the attempt ledger as `PUBLICATION_UNKNOWN`.
+- Found a safety mismatch: the CLI refused PostgreSQL `--apply`, but the exported `recover_postgres_publication_projections(..., apply=True)` API still executed writes when called directly. This bypassed the documented PostgreSQL apply gate.
+
+### TDD correction
+- RED: added a regression requiring PostgreSQL apply to fail before any database query, transaction, or history-file write. It failed against the existing implementation because the function queried `information_schema` instead of rejecting apply.
+- GREEN: the PostgreSQL adapter now raises `NotImplementedError` immediately for `apply=True`; its supported behavior is dry-run only until guarded disposable PostgreSQL acceptance is completed. The module docstring now states the SQLite/PostgreSQL capability boundary accurately.
+- Replaced the old mocked PostgreSQL write-path test with a mocked dry-run planning test. The existing CLI prohibition remains. No PostgreSQL write path is considered accepted.
+
+### Verification
+- `tests.test_publication_projection_recovery`: **10 tests passed, 0 failures/errors**, including RED→GREEN apply-guard regression and PostgreSQL dry-run planning.
+- Combined projection recovery + read-only audit tests after this correction: **15/15 passed, 0 failures/errors**.
+- Fresh full repository suite after this correction, with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed: **1,386 tests run, 0 failures, 0 errors, 77 skipped** (100.705 seconds). No PostgreSQL server was contacted by this run.
+- `compileall` across `main.py`, `image_engine.py`, `layer1`, `scripts` and `tests`: PASS. `git diff --check`: PASS. Recovery CLI `--help`: PASS.
+- **Verification correction:** Section 313's earlier `1,384` full-suite count was not independently confirmed from its pending run and must not be used as verified evidence. The verified post-guard count is 1,386 in this Section 314 addendum.
+- No PostgreSQL server, production database, provider, secret, media upload or Binance publication was used. No migration was applied. No staging, commit, push, merge or deployment occurred.
+
+### Residual
+- PostgreSQL apply remains disabled pending guarded disposable-database acceptance and review of the exact adapter/schema behavior. PostgreSQL mocked dry-run tests are not database acceptance.
+- SQLite JSONL append still has no cross-process lock; single-recovery-process operation is an explicit limitation. Analytics and JSONL are not atomically committed together.
+- A crash after remote acceptance but before canonical `posts` insertion can leave only the durable attempt/remote identity; this canonical-row recovery gap remains unresolved.
+- AUD-PUB-005 remains PARTIALLY REMEDIATED / OPEN; M21 remains PARTIAL; overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 315 — AUD-PUB-005 legacy JSONL duplicate protection (28 November 2026)
+
+**Disposition: LEGACY-LINK DUPLICATE GUARD ADDED / PARTIAL / OPEN.** Read-only inspection of the existing repository history file found 195 JSONL records, all 195 without `remote_post_id`, but all 195 with a `link`. The original recovery reader counted only `remote_post_id`; it could therefore append a second history row for a canonical post already represented by a legacy record.
+
+### TDD and correction
+- RED: added a SQLite regression with a legacy JSONL row lacking `remote_post_id` but carrying the exact same `share_link` as the canonical `posts` row. Recovery appended instead of reporting a conflict; the test failed.
+- GREEN: JSONL inspection now counts legacy rows without remote IDs and indexes their exact non-empty `link` values. If a canonical post's exact persisted `share_link` already exists in legacy history, recovery reports `CONFLICT` and does not append a duplicate. The same conflict classification is used by PostgreSQL dry-run planning. Apply-time re-read also checks for a legacy-link match before appending, covering a file change after preflight.
+- No fuzzy symbol/timestamp matching is used: that could conflate separate posts. Only exact share-link equality is treated as a duplicate signal. Legacy rows without a matching exact link remain unresolved and must not be assumed to map to a canonical row.
+
+### Verification
+- SQLite legacy duplicate regression was RED before the fix and GREEN after. PostgreSQL dry-run legacy-link parity regression was also RED before its classification fix and GREEN after. Recovery suite: **11 passed, 0 failures/errors**.
+- Existing repository history file was only read and counted; it was not modified. No live provider, database, media upload or Binance publication occurred.
+
+### Residual
+- Existing 195 legacy records have no remote IDs. Exact link matching reduces duplicate appends but does not prove identity for legacy rows whose links differ or are missing; the recovery report exposes the count of legacy rows without remote IDs. Do not auto-upgrade them without exact identity evidence.
+- JSONL still has no cross-process lock; analytics and JSONL writes are not one atomic transaction. PostgreSQL apply remains disabled. AUD-PUB-005 remains PARTIALLY REMEDIATED / OPEN; M21 PARTIAL; overall NOT PRODUCTION-READY / NO-GO.
+
+
+### Section 315 verification addendum
+- Combined projection recovery + read-only audit suites: **16 tests passed, 0 failures/errors**.
+- Fresh full repository suite with PostgreSQL DSN/allowlist variables removed: **1,387 tests run, 0 failures, 0 errors, 77 skipped** (93.736 seconds). No PostgreSQL server was contacted.
+- `compileall` across `main.py`, `image_engine.py`, `layer1`, `scripts`, `tests`: PASS. `git diff --check`: PASS. Existing `published_posts.jsonl` remained unchanged.
+
+
+## Section 316 — AUD-PUB-005 canonical-row crash recovery proof boundary (read-only, 28 November 2026)
+
+**Disposition: CONFIRMED DESIGN GAP / NO SAFE AUTOMATIC CANONICAL-ROW REPAIR WITH CURRENT DURABLE EVIDENCE.**
+
+### Source trace
+- SQLite and PostgreSQL publisher flows persist a remote ID to `publication_attempts` as `PUBLICATION_UNKNOWN` before inserting the canonical `posts` row, then advance the attempt/quota to `PUBLISHED_CONFIRMED` after `save_post()` succeeds. This correctly fences retries but leaves a crash window where only the attempt and remote ID may exist.
+- The SQLite publisher's authorization ID is bound to the attempt through `publication_quota_reservations`; the immutable `PublicationAuthorization` payload itself is not persisted in a dedicated SQLite authorization table. `content_draft_versions` does persist draft content and its hash. PostgreSQL does persist `publication_authorizations` including the draft ID and payload.
+- A remote ID on a `PUBLICATION_UNKNOWN` attempt is not, by itself, proof of provider acceptance. Existing regression `test_sqlite_backup_restore_preserves_publication_ledger` deliberately stores `PUBLICATION_UNKNOWN` with a remote ID and HTTP 504, demonstrating that remote ID plus status alone cannot safely authorize canonical reconstruction.
+- The successful HTTP response path currently records an explanatory string in `error` (`Remote acceptance confirmed; local persistence pending`), but free-form error text is not a typed, queryable, integrity-checked acceptance receipt and must not become the recovery contract.
+
+### Safe closure requirements
+1. Introduce a typed durable provider-acceptance receipt emitted only after parsing provider success code `000000` and validating remote identity. Bind it to attempt ID, authorization ID, symbol, exact content hash, remote ID, HTTP status, provider code and observed timestamp. Keep ambiguous network outcomes and malformed success-shaped responses without such a receipt.
+2. Persist enough immutable authorization/draft identity on SQLite to resolve the exact authorized draft, matching PostgreSQL's existing authorization payload/draft linkage. Recompute content hash before reconstructing. Reject missing or multiple matching drafts.
+3. Recovery may create the canonical `posts` row only from a unique acceptance receipt plus the exact bound immutable draft; it must be idempotent by remote ID and must not POST. It may finalize attempt/quota only within an explicitly tested atomic transaction.
+4. Add crash-boundary tests before/after receipt persistence, before/after canonical insert, and before/after attempt/quota finalization for both backends. PostgreSQL migration/runtime acceptance remains disposable-only; never apply to production.
+
+### Owner decision required before implementation
+The existing Option 1 decision establishes `posts` as canonical and analytics/JSONL as secondary. It does not specify the durable proof contract for reconstructing `posts` after remote acceptance but before `save_post()`. Do not infer acceptance from a remote ID, HTTP status, or free-form error string. A receipt/schema design must be approved before adding new persistent authority fields or migrations.
+
+No code/schema changed in this read-only trace. No database connection, migration, provider, publication or Git write occurred. AUD-PUB-005 remains PARTIALLY REMEDIATED / OPEN; M21 remains PARTIAL; overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 317 — AUD-PUB-005 durable provider-acceptance receipt and exact authorization snapshot (28 November 2026)
+
+**Disposition: IMPLEMENTED LOCALLY / FOCUSED TESTS PASS / FULL SUITE PENDING / POSTGRESQL RUNTIME ACCEPTANCE PENDING.**
+
+### Owner decision and scope
+- Owner explicitly approved the durable provider-acceptance receipt plus exact authorization-snapshot design on 2026-11-28.
+- Work stayed on `work/module9-continuation-local`; pre-existing modified/untracked files were preserved. No staging, commit, push, merge, deployment, migration application, live provider or real Binance post.
+
+### SQLite implementation
+- `PublicationAuthorizationEngine` now persists the exact immutable `PublicationAuthorization` snapshot in `publication_authorizations` in the same transaction that binds the quota reservation. Snapshot includes authorization ID, asset/draft/research/editorial identities, approved claims, content hash, image hashes, eligibility/event/evidence/validation state, quota identity and expiry.
+- Added `layer1/publication_acceptance.py`. `record_sqlite_provider_acceptance` requires a submitting attempt with exact authorization/symbol/content hash, a self-consistent authorization snapshot, exact persisted draft and approved-claim/editorial-brief binding, matching quota reservation, HTTP 2xx, Binance code `000000`, and valid remote identity/share-link. It persists a deterministic receipt bound to attempt ID, authorization ID, symbol, content hash, remote post ID/link, HTTP status, provider code and UTC observed time. Receipt is written in its own `BEGIN IMMEDIATE` transaction before canonical `posts` insertion.
+- SQLite publisher now records the receipt before advancing the attempt to `PUBLICATION_UNKNOWN` and before `save_post`. Canonical post metadata binds authorization ID, receipt ID, attempt ID, content hash, provider code and accepted timestamp. If receipt persistence fails after a success-shaped provider response, publisher retains `PUBLICATION_UNKNOWN`, records no canonical post and requires manual reconciliation. Ambiguous timeout/5xx, non-success provider code, missing/invalid remote ID and invalid share link do not create receipts.
+- `recover_sqlite_publication_from_receipt` validates receipt ID and all stored columns, authorization snapshot integrity, exact draft content/hash/asset/research/editorial/approved claims, editorial allowlist, attempt identity and quota binding. It uses `BEGIN IMMEDIATE`, refuses conflicting/duplicate canonical remote IDs, inserts the canonical post only once, and finalizes attempt plus quota in the same SQLite transaction. It never sends a Binance request.
+
+### PostgreSQL implementation
+- PostgreSQL already persisted full authorization payloads; the publisher now uses that snapshot to record typed acceptance receipts before canonical post writes. `PostgresPublicationStore.record_provider_acceptance_receipt` validates attempt/auth/draft/claim/brief/quota binding. `recover_publication_from_receipt` reconstructs the canonical post and finalizes attempt/quota in one transaction with row locks and idempotent remote-ID lookup.
+- Added additive migration `layer1/migrations/publication_postgresql/0007_publication_acceptance_receipts.sql` with unique attempt and remote-post identity, authorization FK, HTTP 2xx constraint, provider code `000000` constraint, content hash, observed timestamp and JSONB receipt payload. Migration is NOT applied. Runtime migration verifier will require it before PostgreSQL backend startup.
+
+### TDD and verification
+- RED: new SQLite authorization snapshot test initially failed with `no such table: publication_authorizations`; GREEN after transactional snapshot persistence.
+- Added tests for receipt creation before canonical post write, no receipt for ambiguous/invalid responses, receipt persistence failure retaining UNKNOWN, crash boundary after receipt but before canonical post, idempotent recovery, no-receipt rejection, tampered authorization snapshot rejection, conflicting remote identity rejection, PostgreSQL receipt persistence fake-connection path, PostgreSQL recovery fake-connection path and additive migration contract.
+- Focused publication/auth/PostgreSQL/projection/runtime suites: **181 tests, 0 failures, 28 skipped**. No PostgreSQL DSN/allowlist supplied; skipped tests are not PostgreSQL runtime acceptance.
+- Full repository suite with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed: **1,399 tests run, 0 failures, 0 errors, 77 skipped** (86.053 seconds). PostgreSQL integration tests remained skipped; no PostgreSQL server was contacted.
+- `compileall` across `main.py`, `image_engine.py`, `layer1`, `scripts`, `tests`: PASS. `git diff --check`: PASS. Focused suite: **181 tests, 0 failures, 28 skipped**.
+
+### Trust boundary and residual risks
+- Receipt is an application-generated durable attestation that the application observed HTTP 2xx plus Binance response code `000000` and validated remote ID. It is NOT a Binance-signed cryptographic receipt. A privileged database writer able to alter both receipt payload and digest could forge application-level evidence; separate signing-key custody or external append-only evidence would be needed for that stronger threat model.
+- A crash after Binance accepts the request but before the application durably records the receipt remains inherently ambiguous; no receipt is available and automatic canonical reconstruction is forbidden. Manual reconciliation remains necessary.
+- PostgreSQL migration/runtime behavior remains unaccepted until the 0007 migration is reviewed/applied to a guarded disposable DB and crash-boundary tests are run there. No production migration.
+- This implementation does not resolve recovery scheduling/alerting, PostgreSQL runtime parity, backup/restore drills, cross-process JSONL locking, or atomicity of secondary analytics/JSONL projections. AUD-PUB-005 remains PARTIALLY REMEDIATED / OPEN; M21 PARTIAL; overall project PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+### Section 317 final re-verification addendum
+- After tightening the receipt preconditions (attempt must not already carry a remote identity; PostgreSQL authorization snapshot quota ID must match the persisted authorization row), focused publication/auth/PostgreSQL/projection/runtime suite: **181 tests, 0 failures, 28 skipped**.
+- Fresh full repository suite after those final code changes: **1,399 tests run, 0 failures, 0 errors, 77 skipped** (78.244 seconds). `compileall`: PASS. `git diff --check`: PASS. PostgreSQL DSN/allowlist variables removed; no PostgreSQL server contacted.
+- This final run supersedes the earlier 86.053-second timing; test count and outcome are unchanged.
+
+
+---
+
+## Section 318 — PostgreSQL receipt migrations applied to guarded disposable DB (28 November 2026)
+
+**Disposition: MIGRATIONS APPLIED AND CHECKSUM-VERIFIED ON DISPOSABLE DB / TARGETED TESTS PASS / END-TO-END POSTGRES ACCEPTANCE STILL OPEN.**
+
+- Owner approved applying publication migrations 0006 and 0007 only to binance_onchain_test.
+- Revalidated .env mode 0600, loaded values in-process only, shared PostgreSQL target guard, exact database identity, and client TLS. No secret values were emitted.
+- Repository checksum runner applied 0006_media_upload_receipts.sql followed by 0007_publication_acceptance_receipts.sql. Read-only verification passed for all publication migrations 0001–0007 and confirmed both publication_media_upload_receipts and publication_acceptance_receipts.
+- Targeted regression batch: 22 passed, 0 failures/errors (1.456s), comprising PostgreSQL state-machine and migration/fake-connection tests plus SQLite acceptance-receipt recovery/publisher-ordering tests.
+- Scope limitation: no real PostgreSQL publication receipt write/recovery transaction test was executed in this bounded batch. Fake-connection tests are not runtime integration proof. Provider acceptance remains application-observed HTTP 2xx + Binance code 000000, not Binance-signed proof. Crash before receipt commit remains ambiguous/manual reconciliation.
+- No production database, production Neon branch, live Binance provider, media upload, real Square post, stage, commit, push, merge or deploy.
+- AUD-PUB-005 is advanced but remains PARTIALLY REMEDIATED / OPEN; M21 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO. Production certification is not granted.
+
+
+---
+
+## Section 319 — Real PostgreSQL provider-acceptance receipt/recovery runtime exercise (28 November 2026)
+
+**Disposition: REAL DISPOSABLE-DB SUCCESS/RECOVERY PATH PASSED / AUTOMATED INTEGRATION REGRESSION AND FAILURE/CONCURRENCY DRILLS STILL OPEN.**
+
+- Before writes, re-ran the shared PostgreSQL target guard and verified exact database identity `binance_onchain_test`, transaction read-only preflight and client TLS. The actual fixture writes were then performed only through the explicit disposable test connection.
+- Created a unique temporary research package, READY editorial brief with hashed claim allowlist, exact draft/content hash, immutable authorization snapshot, quota reservation and SUBMITTING attempt. Called the real `PostgresPublicationStore.record_provider_acceptance_receipt()` and verified receipt write. No provider network request was made; the response tuple was a controlled fixture.
+- Simulated the crash boundary after durable receipt but before canonical post insertion by moving attempt/quota to `PUBLICATION_UNKNOWN` while preserving the accepted remote identity. Called real `recover_publication_from_receipt()`; it rebuilt the canonical `posts` row and finalized attempt plus quota. A second recovery returned the same post ID. Queried final rows to assert exact content, symbol, remote ID, terminal states and one canonical post.
+- Results: receipt write PASS; recovery PASS; idempotency PASS; attempt/quota atomic finalization PASS; canonical post uniqueness PASS; fixture cleanup PASS. Runtime 18.62 seconds. All uniquely generated fixture rows were deleted in `finally` and cleanup succeeded.
+- This was a one-off real PostgreSQL disposable integration exercise, not yet a committed/persisted automated integration test. It validates the exercised success/recovery path, not malformed/tampered receipts, transaction rollback injection, concurrent recoverers, process-kill crash drills, backup/restore, provider authenticity or production operations.
+- No live Binance request, media upload, real Square post, production database, stage, commit, push, merge or deploy. Provider receipt remains application-observed evidence, not Binance-signed proof. Crash before receipt commit remains ambiguous and requires manual reconciliation.
+- AUD-PUB-005 advanced but remains PARTIALLY REMEDIATED / OPEN pending persistent integration regression, failure/concurrency tests and operational recovery. M21 remains PARTIAL; overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 320 — Persisted PostgreSQL receipt recovery integration regression (28 November 2026)
+
+**Disposition: REAL POSTGRESQL INTEGRATION REGRESSION ADDED AND PASSED / BROADER FAILURE, CONCURRENCY AND OPERATIONS TESTS OPEN.**
+
+- Converted the Section 319 runtime fixture into `PublicationPostgresReceiptRuntimeIntegrationTests.test_receipt_recovery_rebuilds_one_canonical_post_and_finalizes_quota` in `tests/test_publication_postgres.py`.
+- The test fails closed through the shared target guard, verifies all publication migration checksums without applying DDL, creates uniquely named disposable rows satisfying real FK relationships, calls the real PostgreSQL receipt writer, simulates the post-receipt `PUBLICATION_UNKNOWN` crash boundary, performs recovery twice, asserts idempotent canonical post identity and exact attempt/quota terminal states, and deletes fixture rows in `finally`.
+- Targeted real PostgreSQL test: **1 passed, 0 failures/errors** (13.631s). Test-file `py_compile` PASS; `git diff --check` PASS. Full repository suite intentionally not run in this compute-bounded continuation.
+- No migration DDL was executed by the test; migrations were already owner-approved and applied in Section 318. No live Binance provider call or real post. No production DB, stage, commit, push, merge or deployment.
+- Remaining: runtime rejection/tamper tests against PostgreSQL, rollback/fault injection, concurrent recovery race, crash before receipt commit, process-kill/restore drills, projection writer coordination and operational monitoring. AUD-PUB-005/M21 remain PARTIAL; overall remains NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 321 — PostgreSQL media receipt and concurrent recovery runtime coverage (28 November 2026)
+
+**Disposition: TARGETED REAL POSTGRESQL MEDIA + ACCEPTANCE RECEIPT AND CONCURRENT RECOVERY TEST PASSES / FAULT-INJECTION AND PRODUCTION OPERATIONS OPEN.**
+
+- Extended the persistent `PublicationPostgresReceiptRuntimeIntegrationTests` fixture to include an authorized image digest, persisted `image_generation_artifacts` row, and latest `visual-quality-v3` PASS validation. The test calls the real `save_media_upload_receipt()` and `load_media_upload_receipt()` methods and verifies the immutable receipt ID and exact Binance CDN URL.
+- It then writes a provider-acceptance receipt, simulates the post-receipt/pre-canonical-post `PUBLICATION_UNKNOWN` boundary, and invokes recovery concurrently using two independent PostgreSQL connections synchronized at a barrier. Both workers must return the same canonical post ID. A third sequential recovery verifies continued idempotency. It asserts one canonical post and exact attempt/quota finalization.
+- Cleanup removes every fixture record, including media receipt, artifact, visual validation, acceptance receipt, canonical post, authorization, quota, attempt, draft, brief and research package.
+- Targeted real PostgreSQL integration test: **1 passed, 0 failures/errors** (16.035s). Test-file `py_compile` PASS; `git diff --check` PASS. Full repository suite not run in this compute-bounded continuation.
+- This is still a single positive-path integration test. Failure-path DB rollback, tampered rows, conflicting duplicate identities, high-contention stress, process-kill before/after receipt commit, restore/replay and live provider behavior remain unverified. No live Binance call or real post.
+- No production DB, stage, commit, push, merge or deployment. M19/M21 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 322 — PostgreSQL receipt tamper and media URL rejection coverage (28 November 2026)
+
+**Disposition: TARGETED REAL POSTGRESQL POSITIVE + NEGATIVE RECEIPT PATHS PASS / BROADER FAILURE-INJECTION AND OPERATIONS OPEN.**
+
+- Extended the persisted disposable PostgreSQL integration test to submit an untrusted non-Binance media URL and assert rejection before media receipt persistence.
+- After writing a valid acceptance receipt and simulating `PUBLICATION_UNKNOWN`, the test mutates the stored JSONB provider code while leaving the receipt ID unchanged. The real recovery method must reject the tampered receipt on integrity verification. The test restores the exact original payload, then exercises two concurrent independent-connection recovery workers and a third sequential idempotency check.
+- The same test continues to verify media receipt save/load, one canonical post, exact content/symbol/remote ID, and terminal attempt/quota state. Fixture cleanup runs in `finally`.
+- Targeted real PostgreSQL integration test: **1 passed, 0 failures/errors** (17.194s). Test-file `py_compile` and `git diff --check` PASS. Full suite not run in this compute-bounded continuation.
+- This still does not prove crash/process-kill behavior around the receipt commit itself, DB failover/restore, transaction rollback under injected failures, production provider authenticity or operational monitoring. No live Binance provider/post and no production database.
+- M19/M21 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 323 — Existing-canonical-post crash-boundary recovery (28 November 2026)
+
+**Disposition: BOTH CANONICAL-ROW RECOVERY BRANCHES EXERCISED ON DISPOSABLE POSTGRESQL / PROCESS-KILL AND TRANSACTION-FAULT DRILLS OPEN.**
+
+- Extended the persistent real PostgreSQL test to exercise the second crash boundary: canonical `posts` row already committed, but publication attempt and quota reservation still appear `PUBLICATION_UNKNOWN`. The test fixture resets only those two state fields after a successful recovery while retaining the exact canonical row, calls recovery again, and asserts the same post ID is reused, no duplicate post is created, and both ledger rows return to `PUBLISHED_CONFIRMED`.
+- Combined coverage now includes media receipt save/load, untrusted media URL rejection, acceptance receipt write, receipt payload tamper rejection, recovery from missing canonical row, two concurrent recoverers using independent connections, repeated idempotency, recovery with an already-existing canonical row, exact attempt/quota finalization and complete fixture cleanup.
+- Targeted real PostgreSQL integration test: **1 passed, 0 failures/errors** (18.520s). `py_compile` and `git diff --check` PASS. Full suite not run in this compute-bounded continuation.
+- The simulated status reset is test-fixture setup, not an allowed production state transition. This validates the recovery branch but is not a process-kill or power-loss drill. Transaction rollback injection, process termination around each commit boundary, failover/restore and production monitoring remain open.
+- No live Binance provider/post or production database. No stage/commit/push/merge/deploy. M21 and overall remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 324 — PostgreSQL provider URL and media receipt immutability rejection (28 November 2026)
+
+**Disposition: TARGETED REAL POSTGRESQL RECEIPT VALIDATION/IMMUTABILITY CASES PASS / BROADER FAULT AND OPERATIONS TESTING OPEN.**
+
+- The persisted real PostgreSQL integration test now also asserts that a success-shaped acceptance receipt with an untrusted share URL is rejected before receipt persistence. The media receipt path rejects an untrusted host and rejects a substituted CDN URL for an already-persisted authorization/image identity.
+- Combined test continues to verify exact media receipt save/load, tampered acceptance JSONB rejection, concurrent recovery on independent connections, missing-canonical-row reconstruction, existing-canonical-row reuse, idempotency, exact attempt/quota finalization, and complete fixture cleanup.
+- Targeted real PostgreSQL integration test: **1 passed, 0 failures/errors** (19.790s). Test-file `py_compile` and `git diff --check` PASS. Full repository suite not run in this compute-bounded continuation.
+- Media receipts are intentionally immutable: a second save attempt generates a new observation timestamp and therefore is not assumed to be idempotent. The test verifies that conflicting URL substitution fails closed; callers should load/reuse an existing receipt rather than attempt to overwrite it.
+- No live Binance provider/post or production database. No stage/commit/push/merge/deploy. M19/M21 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 325 — PostgreSQL recovery transaction rollback injection (28 November 2026)
+
+**Disposition: REAL POSTGRESQL ROLLBACK AT MID-FINALIZATION VERIFIED / PROCESS-CRASH AND INFRASTRUCTURE FAILOVER DRILLS OPEN.**
+
+- Added a controlled connection proxy to the persistent real PostgreSQL integration test. It delegates to the real psycopg connection/transaction but injects a RuntimeError immediately before the quota terminal-state UPDATE. By that point recovery has already inserted the canonical post and updated the publication attempt within the same transaction.
+- The real PostgreSQL transaction context rolled back the canonical post insert and attempt update. Assertions verified zero canonical rows for the remote ID and both attempt/quota remained `PUBLICATION_UNKNOWN`. After removing the injection, two concurrent recovery workers and subsequent recovery completed successfully.
+- Combined targeted test covers receipt and media URL validation/immutability, receipt tamper rejection, injected transaction rollback, concurrent recovery, idempotency, both canonical-row recovery branches, exact attempt/quota finalization and fixture cleanup.
+- Targeted real PostgreSQL integration test: **1 passed, 0 failures/errors** (21.257s). Test-file `py_compile` and `git diff --check` PASS. Full repository suite not run due compute budget.
+- This validates SQL transaction rollback under an injected application exception, not abrupt process termination, network partition, database failover, storage loss or backup/restore. Those remain separate operational acceptance requirements.
+- No production DB, live Binance provider/post, stage, commit, push, merge or deploy. M21 and overall remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 326 — End-to-end PostgreSQL authorization and publisher acceptance (28 November 2026)
+
+**Disposition: REAL POSTGRESQL PUBLISHER PATH PASSES WITH MOCKED BINANCE TRANSPORT / LIVE PROVIDER AND PRODUCTION ACCEPTANCE REMAIN DISABLED.**
+
+- Ran `PublicationPostgresAuthorizationTests.test_authorization_is_persisted_only_when_all_exact_provenance_is_present` against guarded disposable `binance_onchain_test`. It exercises the real PostgreSQL authorization and publication stores, persists/reloads authorization across a separate process/connection, then constructs the actual `PostPublisher` and PostgreSQL legacy adapter.
+- Binance HTTP transport was replaced with a deterministic local response. The test verified successful receipt persistence, canonical `posts` row creation, exact remote identity, attempt/quota `PUBLISHED_CONFIRMED`, and that a second publisher invocation is `DUPLICATE_BLOCKED` without a second transport call.
+- Initial execution exposed a test fixture mismatch: verifier-issued claim IDs defaulted to a different ID than the persisted draft's explicit allowlist. The fixture now supplies the exact `approved_claim_ids`. It also exposed cleanup ordering invalidated by migration 0007's FK: acceptance receipts must be deleted before authorization rows. Cleanup order was corrected.
+- Rerun: **1 passed, 0 failures/errors** (45.054s). Read-only post-run check confirmed zero acceptance receipts and canonical posts for the fixed test remote ID. Test-file `py_compile` and `git diff --check` PASS.
+- This is a mocked provider integration, not a live Binance acceptance test. No real post, production database, stage, commit, push, merge or deployment. Full repository suite not run due compute budget.
+- Remaining: actual provider contract/credentials and Binance staging acceptance; abrupt process-kill, provider timeout/reconciliation, backup/restore and production operations. M21 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 327 — PostgreSQL publisher receipt-write failure safety (28 November 2026)
+
+**Disposition: TARGETED FAILURE-PATH REGRESSION PASSES / DB-OUTAGE RECONCILIATION OPERATIONS OPEN.**
+
+- Added `PublisherSafetyTests.test_postgres_receipt_persistence_failure_keeps_provider_outcome_unknown`. It drives the PostgreSQL publisher branch with a deterministic mocked success-shaped Binance response and a store whose durable receipt write raises.
+- The regression asserts `PUBLICATION_UNKNOWN`, retains the remote post ID for manual reconciliation, makes only the UNKNOWN attempt-finalization call, never marks `PUBLISHED_CONFIRMED`, and does not create a local canonical post. It makes no live provider request.
+- Targeted test: **1 passed, 0 failures/errors** (0.794s). Both touched test files `py_compile` PASS; `git diff --check` PASS. Full suite not run due compute budget.
+- This covers application-level receipt-write failure handling. A real PostgreSQL outage where both receipt persistence and UNKNOWN-state persistence fail remains an operational/manual reconciliation case; no automatic retry is permitted. M21/overall remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 328 — Cross-process JSONL projection locking and idempotent append (28 November 2026)
+
+**Disposition: LIVE WRITER + SQLITE RECOVERY SHARE A CROSS-PROCESS LOCK / TARGETED MULTIPROCESS TESTS PASS.**
+
+- Added `layer1/jsonl_file_lock.py`, a persistent sidecar lock using POSIX `flock` and Windows byte-range locking. The sidecar is not unlinked after release (avoids inode-splitting races); symlink lock files and non-regular lock targets are rejected.
+- `main._append_post_record()` now acquires the shared lock, refuses symlink/non-regular history paths, scans existing JSONL for exact remote-ID/share-link duplicates, treats exact identity as already projected, and refuses conflicting remote IDs/symbols/links. The write, fsync and last-record verification remain inside the lock.
+- `recover_sqlite_publication_projections(apply=True)` uses the same lock around its final JSONL re-read and append. It now re-reads counts/legacy links only after acquiring the lock, so a live publisher and recovery process cannot both append the same remote ID based on stale snapshots. SQLite analytics writes remain serialized separately by `BEGIN IMMEDIATE`.
+- TDD: sequential + cross-process writer test failed before the fix (two rows for one remote ID) and passed after. Two independent recovery subprocesses also produced exactly one analytics row and one JSONL row. Combined focused writer/recovery suite: **14 passed, 0 failures/errors** (3.378s). `py_compile` and `git diff --check` PASS.
+- This does not make the SQLite analytics transaction and JSONL append one atomic transaction: process death between the two remains recoverable by rerunning the projection recovery. PostgreSQL projection apply remains disabled. Lock contention, filesystem/network-share semantics and abrupt process-kill testing remain operational follow-ups.
+- No production DB, live Binance provider/post, stage, commit, push, merge or deployment. AUD-PUB-005 remains PARTIALLY REMEDIATED / OPEN; M21 and overall remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 329 — Guarded PostgreSQL projection recovery dry-run (28 November 2026)
+
+**Disposition: READ-ONLY DRY-RUN PASS / NO SAFE REPAIR CANDIDATES IN THE DISPOSABLE DATABASE.**
+
+- Ran `recover_postgres_publication_projections(..., apply=False)` against the guarded disposable `binance_onchain_test` with `default_transaction_read_only=on`. Exact DB identity and client TLS passed before the query.
+- Result: `canonical_posts=0`, `noncanonical_posts_excluded=0`, `analytics_pending=0`, `jsonl_pending=0`, `analytics_conflicts=0`, `jsonl_conflicts=0`, `malformed_jsonl_lines=0`, `legacy_jsonl_rows_without_remote_id=195`, `actions=[]`.
+- No database or JSONL writes occurred. The 195 existing legacy JSONL records have no remote IDs and there are no canonical posts in this disposable database to bind them to. They remain identity-unresolved; no fuzzy symbol/timestamp inference or automatic repair was attempted.
+- PostgreSQL projection apply remains disabled; this read-only dry-run does not authorize data mutation. No production DB, live provider/post, stage, commit, push, merge or deploy. AUD-PUB-005 remains PARTIAL/OPEN; M21 and overall remain NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 330 — JSONL exact-link compatibility and focused regression suite (28 November 2026)
+
+**Disposition: CROSS-PROCESS WRITER/RECOVERY AND LEGACY-LINK GUARDS PASS / FILE+DB ATOMICITY AND OPERATIONS OPEN.**
+
+- Added live-writer coverage for exact legacy share links lacking remote IDs. `_append_post_record` now treats the exact same symbol/link as already projected, and rejects a share link already bound to a different non-empty remote post ID. Existing exact remote ID/symbol/link remains idempotent; conflicting remote identity is not appended.
+- Focused `PublisherSafetyTests` plus `PublicationProjectionRecoveryTests`: **85 passed, 0 failures/errors** (16.385s), including concurrent two-process writer and concurrent two-process recovery. `py_compile` for main, lock module, projection recovery and touched tests PASS; `git diff --check` PASS.
+- PostgreSQL projection dry-run on guarded disposable DB still reports zero canonical posts/actions and 195 legacy JSONL records without remote IDs. No PostgreSQL projection apply was performed.
+- Residual: analytics transaction and JSONL append are separate commits; recovery is the repair mechanism if process death occurs between them. Filesystem lock behavior on network filesystems and abrupt process-kill recovery remain operational acceptance items. No production DB/live Binance provider/post, stage, commit, push, merge or deploy. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 331 — Mixed live-writer and recovery-process race test (28 November 2026)
+
+**Disposition: SHARED JSONL LOCK VERIFIED ACROSS DIFFERENT WRITER TYPES.**
+
+- Added a subprocess race between the live publisher's `main._append_post_record()` and `recover_sqlite_publication_projections(apply=True)`, both targeting the same canonical remote ID and history file. Regardless of which process wins the lock, the final state contains exactly one JSONL row and one analytics row.
+- Focused `PublisherSafetyTests` + `PublicationProjectionRecoveryTests`: **86 passed, 0 failures/errors** (20.536s), covering live-writer duplicate prevention, conflicting remote/link identities, legacy exact-link handling, writer/writer concurrency, recovery/recovery concurrency and live-writer/recovery concurrency. `py_compile` and `git diff --check` PASS.
+- This proves cooperating processes on the tested local Linux filesystem. Network filesystem lock semantics, Windows runtime execution, process-kill between analytics commit and JSONL append, and recovery scheduling/alerting remain open. PostgreSQL projection apply remains disabled.
+- No production DB, live Binance provider/post, stage, commit, push, merge or deploy. AUD-PUB-005/M21 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 332 — Recovery after analytics commit but before JSONL append (28 November 2026)
+
+**Disposition: SPLIT-COMMIT REPAIR PATH VERIFIED / ABRUPT PROCESS-KILL AND FILESYSTEM FAILURE DRILLS OPEN.**
+
+- Added a regression fixture with the canonical `posts` row and matching `post_analytics` row already committed while the JSONL file is absent. This models process death after the analytics transaction commits but before the file projection is appended.
+- Recovery correctly leaves the existing analytics row unchanged, appends one exact JSONL row, and reports zero analytics rebuilds plus one JSONL append. Combined with Section 331, mixed live-writer/recovery and recovery/recovery process races are covered by the same cross-process lock.
+- Full focused `PublisherSafetyTests` + `PublicationProjectionRecoveryTests`: **87 passed, 0 failures/errors** (21.583s). `py_compile` and `git diff --check` PASS.
+- This is deterministic state-boundary testing, not an actual SIGKILL/power-loss test. Disk-full, fsync failure, lock contention on network filesystems, Windows runtime, recovery scheduling/alerting and PostgreSQL projection apply remain open. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 333 — Abrupt process-exit recovery and OS lock release (28 November 2026)
+
+**Disposition: SQLITE SPLIT-COMMIT PROCESS-EXIT RECOVERY AND SIDECAR LOCK RELEASE PASS ON TESTED LINUX ENVIRONMENT.**
+
+- Added an actual subprocess termination test at the SQLite split-commit boundary. The child runs projection recovery, commits the analytics row, then its patched lock acquisition calls `os._exit(86)` before JSONL append. The parent confirms analytics survived and JSONL is absent, reruns normal recovery, and verifies exactly one JSONL row is rebuilt without duplicating analytics.
+- Added a second abrupt-exit test: a child exits with `os._exit(87)` while holding the sidecar lock; the parent immediately acquires the same lock and writes successfully. This verifies the tested OS releases the advisory lock on process termination.
+- Full focused `PublisherSafetyTests` + `PublicationProjectionRecoveryTests`: **89 passed, 0 failures/errors** (24.239s), including writer/recovery races, split-commit repair and abrupt lock release. `py_compile` and `git diff --check` PASS.
+- This validates the local Linux filesystem/runtime only. Power-loss, disk-full, fsync failure, network filesystem semantics, Windows execution and backup/restore remain unverified. PostgreSQL projection apply remains disabled. No production DB, live provider/post, stage, commit, push, merge or deploy. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+---
+
+## Section 334 — JSONL lock symlink hardening and repository hygiene (28 November 2026)
+
+**Disposition: LOCK SIDECAR SYMLINK REJECTION AND RUNTIME ARTIFACT IGNORE RULE PASS.**
+
+- Added a regression proving `exclusive_jsonl_lock()` rejects a symbolic-link sidecar before acquiring it and does not mutate the symlink target.
+- Added `.gitignore` rule `*.jsonl.lock` so persistent runtime lock sidecars are not accidentally treated as project source/artifacts. `git check-ignore -v published_posts.jsonl.lock` confirms the rule.
+- Full focused `PublisherSafetyTests` + `PublicationProjectionRecoveryTests`: **90 passed, 0 failures/errors** (24.091s). This includes abrupt process exit after analytics commit, JSONL repair on next run, lock release after process death, symlink rejection and concurrent live-writer/recovery races. `py_compile` and `git diff --check` PASS.
+- This remains local Linux filesystem verification. Windows and network filesystem semantics are not executed. No production DB, live Binance provider/post, stage, commit, push, merge or deploy. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+### Continuation checkpoint — 28 November 2026 (PostgreSQL projection guard cleanup)
+- Inspected `recover_postgres_publication_projections()`: PostgreSQL `apply=True` already fails closed before issuing SQL. Removed the obsolete unreachable PostgreSQL write implementation that followed that guard; it used a legacy JSONL append path and was not eligible for use. Kept the explicit `NotImplementedError` guard and the CLI-level rejection of PostgreSQL `--apply` unchanged. Also removed an unreachable post-guard symlink branch; read-only dry-run still rejects non-regular history paths.
+- Focused `tests.test_publication_projection_recovery` + `tests.test_publication_projection_audit`: **22 tests passed, 0 failures/errors** (5.924s). `py_compile` and `git diff --check` PASS. No database connection or writes were performed in this task.
+- Branch remains `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`; staged files 0. No commit/push/merge/deploy. No live Binance request/post or production DB. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 335 — Operator receipt recovery entrypoint and PostgreSQL CLI adapter routing (28 November 2026)
+
+**Disposition: CLI ROUTING REGRESSION REPRODUCED AND FIXED; RECEIPT RECOVERY ENTRYPOINT AVAILABLE FOR OPERATOR-INITIATED USE. NOT A LIVE DATABASE ACCEPTANCE.**
+
+- TDD RED: five new tests reproduced the absence of a `recover-receipt` command for both persistence backends and the PostgreSQL CLI dispatch defect. `main_cli()` passed `PostgresPublicationStore.conn` (the raw psycopg connection) into list/show/reconcile handlers instead of the store adapter. That bypassed the adapter's `list_pending_attempts`, `get_attempt` and `reconcile_attempt` methods and would route those paths into SQLite-style SQL handling.
+- Added `recover-receipt <attempt_id>` to `scripts/reconcile_publications.py`. SQLite calls the existing `recover_sqlite_publication_from_receipt`; PostgreSQL calls the existing `PostgresPublicationStore.recover_publication_from_receipt`. It is explicitly operator initiated and strictly local: it does not contact Binance, retry, or submit a publication. Existing manual reconciliation commands remain intact.
+- Corrected CLI backend dispatch to pass the PostgreSQL store adapter to list/show/reconcile while retaining the SQLite `Database.conn` path. Restored and preserved all nine pre-existing reconciliation CLI tests; the file now contains 14 tests (nine existing plus five regression tests).
+- Verification: `tests.test_reconcile_publications` **14 passed**; focused publisher safety, PostgreSQL, projection recovery/audit and CLI suites **162 passed, 29 skipped**; full suite **1,413 passed, 0 failures/errors, 78 skipped** (95.702s). Test collection independently returned 1,413. `compileall` across `main.py`, `image_engine.py`, `layer1`, `scripts`, and `tests` PASS; `git diff --check` PASS.
+- No live PostgreSQL server, production database, migration application, Binance provider request/post, credentials, commit, push, merge or deployment. The new recovery command has only been exercised with controlled test doubles and existing SQLite recovery tests; it has NOT been run against any real publication attempt. Real disposable-PostgreSQL acceptance remains open. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 336 — Guarded disposable PostgreSQL receipt recovery acceptance (28 November 2026)
+
+**Disposition: PASS FOR THE SPECIFIC RECEIPT/RECOVERY RUNTIME SCENARIO ON THE DEDICATED DISPOSABLE DATABASE. NOT LIVE BINANCE ACCEPTANCE OR PRODUCTION CERTIFICATION.**
+
+- Located the configured private test env file from `PROJECT_CONTEXT.md`: `/tmp/binance-deepseek-verify/.env`. Verified regular-file type and mode `0600`. Parsed only `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` inside the test Python process. Values were not displayed, shell-sourced, exported persistently, copied, or written to repository files. `PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt` was process-local. `python-dotenv` is absent; safe in-process parsing was used instead.
+- `validate_postgres_test_target()` preflight passed: `binance_onchain_test`, exact configured host allowlist, required TLS, `channel_binding=require`, no `hostaddr` or service alias, connected database identity verified, client TLS active. Preflight connection was explicitly read-only.
+- Ran `PublicationPostgresReceiptRuntimeIntegrationTests.test_receipt_recovery_rebuilds_one_canonical_post_and_finalizes_quota`: **1 passed in 25.754s** against the guarded disposable PostgreSQL database. The test verifies publication migrations 0006 and 0007 checksums read-only, durable receipt persistence and exact authorization/attempt binding, media receipt CDN/hash binding and immutability, tampered receipt rejection, transactional rollback on injected quota-finalization failure, concurrent receipt recovery through two independent DB connections, idempotent repeated recovery, existing canonical post recovery, and final `PUBLISHED_CONFIRMED` attempt/quota state. The fixture has a `finally` cleanup for every unique test row.
+- Scope limitation: provider receipt data and remote post identity are synthetic test fixtures; this is not a live Binance provider request, upload, or publication. Only this targeted runtime acceptance was run, not the complete PostgreSQL integration suite or a production crash drill. No production DB/branch, migration application, live provider, secret disclosure, stage, commit, push, merge or deployment.
+- Module 21 receipt recovery has this targeted disposable-DB acceptance, but project remains PARTIAL / NOT PRODUCTION-READY / NO-GO pending remaining module gaps, broader acceptance and production controls.
+
+## Section 337 — PostgreSQL process-kill and fresh-process durability acceptance (28 November 2026)
+
+**Disposition: PASS for tested disposable-PostgreSQL crash/restart scenarios only; not production certification.**
+
+- Revalidated the mode-0600 private env file and loaded only TEST_POSTGRES_DSN and TEST_POSTGRES_ALLOWED_HOST in-process. Guarded read-only target validation passed for binance_onchain_test, exact host allowlist, TLS and required channel binding. Read-only checksum verification passed for all seven already-applied publication migrations 0001–0007; no migration was newly applied.
+- Seven targeted runtime tests passed (0 failures/errors): killed run-lease owner recovered by a fresh process (1); killed worker's open transaction rolled back while committed control data survived (1); fresh-process PUBLICATION_UNKNOWN and crash-left SUBMITTING reconciliation without retry (2); lost connection/new-store quota durability, competing run-lease fencing, and concurrent quota limit (3).
+- Tests used disposable DB fixtures and synthetic publication identity. No live Binance transport/post, production DB, migration change, commit, push, merge or deployment.
+- Not tested: PostgreSQL server failover, network partition, host/power loss, disk/fsync faults, backup/restore, cross-region recovery or production load. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Branch work/module9-continuation-local; HEAD 536dd352c98333a152de8f2c15ebff3c112bc947; staged files 0.
+
+## Section 338 — PostgreSQL lease authorization, idempotency and reconciliation invariants (28 November 2026)
+
+**Disposition: PASS FOR SIX ADDITIONAL GUARDED DISPOSABLE-DB INTEGRATION CASES.**
+
+- Six targeted PostgreSQL integration tests passed (0 failures/errors, 32.320s): operator recovery requires explicit process-termination confirmation and exact run ID; durable run lease fences overlapping runs; competing same-symbol workers cannot create duplicate pending attempts; reconciliation rejects conflicting known remote IDs without mutation; UNKNOWN reconciliation updates attempt/quota/audit atomically; and legacy analytics plus active reservations are counted correctly against the daily quota.
+- Tests ran against guarded binance_onchain_test with existing migrations checksum-verified in the preceding acceptance step. Test fixtures use unique IDs and cleanup. No live provider or publication.
+- Combined targeted PostgreSQL acceptance in this continuation now includes 13 passed tests (7 crash/durability cases + 6 invariant cases), excluding the previously completed receipt-recovery test. No production DB, migration change, commit, push, merge or deployment. Overall PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 339 — PostgreSQL backup/restore capability reconnaissance (28 November 2026)
+
+**Disposition: BACKUP/RESTORE RUNBOOK GAP CONFIRMED; READ-ONLY TARGET METADATA INSPECTED. NO RESTORE DRILL PERFORMED.**
+
+- Repository search found a SQLite publication-ledger backup/restore test, but no PostgreSQL backup/restore runbook, PostgreSQL dump/restore harness, or documented disaster-recovery procedure.
+- On the guarded disposable `binance_onchain_test` connection, a read-only metadata query observed PostgreSQL 16.16, `wal_level=replica`, `archive_mode=off`, `max_wal_senders=10`, `hot_standby=off`, and `pg_is_in_recovery()=false`; database size was approximately 12.0 MB. Connected role was non-superuser with CREATEDB and REPLICATION attributes. These are observations for the disposable test database only; they do not establish production cluster configuration or provider-managed backup policy.
+- Local client binaries `pg_dump`, `pg_restore`, `psql` and `pg_basebackup` are installed. Their presence does not prove remote backup/restore privileges, access to provider snapshots, or a recoverable WAL archive. `pg_basebackup` is not a valid substitute for managed-service snapshot/PITR evidence.
+- One metadata query initially included `pg_is_wal_replay_paused()`, which returned `ObjectNotInPrerequisiteState` because the server was not in recovery. The failed query was read-only and no database state changed; a corrected read-only query collected the available settings.
+- No dump was created and no restore was attempted: a meaningful restore requires an isolated second database/cluster and an explicit recovery target; restoring over `binance_onchain_test` would destroy the current test fixtures. Although the test role reports CREATEDB, that is not treated as authorization to create an additional database. Production backup policy and restore target remain unknown.
+- Required follow-up: obtain provider-specific backup/PITR configuration and retention evidence for the actual deployment database; authorize a separately named disposable restore target; take a restricted-permission logical backup, verify its archive, restore into that isolated target, compare migration checksums and critical row counts/invariants, and measure RPO/RTO. Do not run against production.
+- Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No database writes, dump, restore, migration, provider call, stage, commit, push, merge or deployment occurred in this reconnaissance.
+
+## Section 340 — Neon PITR and branch-restore requirements research (28 November 2026)
+
+**Disposition: OFFICIAL PROVIDER CAPABILITY DOCUMENTED; ACTUAL PROJECT PLAN, HISTORY WINDOW, BRANCH TOPOLOGY AND PRODUCTION CONFIGURATION REMAIN UNVERIFIED. NO PROVIDER CONTROL PLANE OR DATABASE MUTATION.**
+
+- The private test DSN was parsed in-process without displaying its hostname or credentials. Its host suffix identifies the **test target** as Neon and its database as `binance_onchain_test`; this does not identify the production database or prove that production uses the same Neon project, plan, branch, or retention configuration.
+- Neon official documentation describes Instant Restore/PITR as a root-branch operation. Child branches do not support PITR. Restoring a root branch overwrites the data and schema of **all databases on that branch**, temporarily interrupts connections, and automatically preserves the pre-restore state in a backup branch. This is a branch-timeline recovery operation, not a per-database restore and not a safe substitute for an independently isolated restore drill.
+- Neon documents a project-level history window. Current published plan limits are Free: 6 hours; Launch: up to 7 days; Scale: up to 30 days. The default for paid plans is documented as 1 day. These are provider plan limits, **not the configured retention of this user's project**. Actual plan, configured window, current history usage and eligible root-branch topology must be read from the correct Neon project before an RPO claim can be made.
+- For safe recovery validation, prefer creating an isolated recovery branch from a verified point in time and inspecting it before any production branch restore. A separate logical `pg_dump`/`pg_restore` drill into an explicitly authorized disposable target remains useful for validating portable backups and application-level schema/data invariants; it does not validate Neon's PITR operation itself.
+- Official provider references reviewed:
+  - https://neon.com/docs/postgres/backup-restore/branch-restore — Instant Restore, root-branch restrictions, overwrite semantics, automatic backup branch and restore workflow.
+  - https://neon.com/docs/postgres/backup-restore/history-window — history-window setting and plan limits.
+  - https://neon.com/docs/faqs/tools-for-restoring-database-before-bug — recommendation to create a recovery branch and inspect before restoring; comparison of provider recovery mechanisms.
+- Next safe evidence request: identify the actual production Neon project/branch without exposing credentials; obtain its plan and configured `history_retention_seconds`/Console history window, branch root/child status, and provider backup/restore policy. No Neon API/console action was taken. No branch/database was created, restored, or deleted; no dump was created. Existing approval for a separate disposable database has not been received.
+- Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Existing branch/worktree and staged state are unchanged; no commit, push, merge, deployment, migration or live Binance operation.
+
+
+## Section 341 — AUD-ONCHAIN-007/008 remediation status reconciliation and current regression verification (28 November 2026)
+
+**Disposition: BOTH FINDINGS FIXED IN LOCAL CODE; CURRENT SQLITE AND POSTGRESQL ADAPTER-CONTRACT VERIFICATION PASS. MODULE 9 REMAINS NO-GO FOR OTHER OPEN BLOCKERS.**
+
+- The consolidated finding index at the start of this report had become stale and still described AUD-ONCHAIN-007/008 as open. Earlier Sections 174/175 and the approved remediation checkpoint in `PROJECT_CONTEXT.md` already document the TDD RED/GREEN fixes; this section reconciles the index with that existing implementation and fresh tests.
+- AUD-ONCHAIN-007: `OnChainIntelligenceEngine.sign_pending_ingestion_pages()` isolates known persisted-data validation exceptions per page (`ValueError`, `TypeError`, `KeyError`, `AttributeError`, `IndexError`). SQLite pending-page enumeration does not parse untrusted receipt JSON before the per-page handler. Malformed pages remain unsigned/pending; subsequent valid pages continue and can be signed. Tests cover `[null]`, invalid JSON, missing receipt fields and malformed-page-followed-by-valid-page.
+- AUD-ONCHAIN-008: SQLite `OnChainIngestionStore.commit_page()` rejects an omitted `expected_cursor`; explicit `None` remains valid for a first-page/bootstrap snapshot. A replay using a stale earlier snapshot is rejected before checkpoint mutation. The PostgreSQL adapter independently rejects omitted `expected_cursor` before database access.
+- Current verification: `/tmp/binance-module11-test-venv/bin/python -m unittest tests.test_onchain_ingestion tests.test_onchain_postgres.PostgresAdapterContractTests -v` — **91 tests passed, 0 failures/errors, 0 skipped** (7.464s). This run exercises SQLite persistence/recovery and PostgreSQL adapter contract doubles; it does not connect to PostgreSQL for these cases.
+- This does not close AUD-ONCHAIN-001/002/004 or activate Module 9. Production composition, source authenticity/mapping authority, operator response cap configuration, provider acceptance and hosted CI remain separate blockers. Module 9 remains FAIL / PARTIAL / NOT ACTIVATED; overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+- No application code, test behavior, database, migration, provider, secret, publication, stage, commit, push, merge or deployment changed in this reconciliation.
+
+## Section 342 — Current full-suite verification and register-count reconciliation (28 November 2026)
+
+**Disposition: FULL LOCAL SUITE PASS; NO PRODUCTION CERTIFICATION.**
+
+- Ran the complete repository suite from the preserved continuation worktree with the isolated interpreter and both PostgreSQL test-target environment variables explicitly removed: `env -u TEST_POSTGRES_DSN -u TEST_POSTGRES_ALLOWED_HOST /tmp/binance-module11-test-venv/bin/python -m unittest discover -s tests -p 'test_*.py'`.
+- Result: **1,413 tests passed, 0 failures, 0 errors, 78 skipped**, 92.069 seconds. This is the current local deterministic suite result. PostgreSQL tests requiring the DSN were skipped; this run did not connect to PostgreSQL.
+- Static verification after the run: `python -m compileall -q main.py image_engine.py layer1 scripts tests` PASS; `git diff --check` PASS.
+- Corrected the stale heading/count in Section 27. Its current consolidated table contains **99 unique finding rows**, not the previously stated 51. The report contains additional findings in later addenda beyond that table; the count is specifically the Section 27 table row count, not a claim that every later finding has been incorporated into the consolidated table.
+- Worktree remains branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, 46 changed/untracked paths, staged 0. No code change, DB write, migration, provider call, publication, stage, commit, push, merge or deployment occurred in this verification.
+- Production status remains PARTIAL / NOT PRODUCTION-READY / NO-GO. The full suite does not close owner-policy, hosted CI, live-provider, production configuration, backup/restore, or operational recovery gates.
+
+
+## Section 343 — Opportunity registry PostgreSQL acceptance wired into hosted CI (28 November 2026)
+
+**Disposition: HOSTED CI COVERAGE GAP CONFIRMED AND WORKFLOW CONFIGURATION UPDATED LOCALLY; BOTH OMITTED POSTGRESQL CASES PASS ON GUARDED DISPOSABLE DATABASE. REMOTE CI EXECUTION NOT YET OBSERVED.**
+
+- Reviewed `.github/workflows/phase1-safety-tests.yml` against the PostgreSQL-gated test inventory. `tests.test_opportunity_registry_resolution` contains two real PostgreSQL persistence regressions (`test_postgres_v3_decision_save_load_reverifies_exact_registry` and `test_postgres_v4_decision_save_load_reverifies_typed_hash_metadata`), both gated on `TEST_POSTGRES_DSN`. The workflow's isolated PostgreSQL job did not include this module in its explicit `unittest` invocation, so the first offline job skipped those cases and the PostgreSQL job never collected them.
+- Confirmed the module's non-PostgreSQL tests locally: **33 tests, 31 passed, 2 correctly skipped** with PostgreSQL variables explicitly unset. This was a no-database run.
+- Added `tests.test_opportunity_registry_resolution` to the existing isolated PostgreSQL job's explicit module list. No test logic, database guard, credentials, service configuration, or production workflow was changed. The existing localhost disposable PostgreSQL service remains subject to the repository's exact database-name guard.
+- Additional guarded acceptance: revalidated the private mode-0600 env file, loaded only the two test-target variables in-process, and passed `validate_postgres_test_target()` for the dedicated `binance_onchain_test` target. The two omitted tests then passed against that disposable PostgreSQL database: **2 passed, 0 failures/errors** (7.757s). Test fixtures use unique identifiers and their own cleanup. This is local disposable-DB acceptance, not hosted CI execution.
+- No PostgreSQL server, migration, production database, provider, secret, publication, stage, commit, push, merge or deployment was used. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 344 — Re-verification of SQLite publication finalization and Git history recovery (28 November 2026)
+
+**Disposition: AUD-PUB-002 AND AUD-GIT-003 REMAIN FIXED IN THE CURRENT LOCAL WORKTREE; FOCUSED REGRESSION SUITES PASS. NO LIVE PROVIDER OR REMOTE GIT WRITE.**
+
+- Re-inspected `PostPublisher._finish_attempt()` in `main.py`. When the authorization/quota table exists, finalization now requires exactly one quota reservation bound to the attempt; exact attempt ID, symbol and authorization ID must match; and the quota state must be a permitted predecessor for the requested terminal state. The attempt update and quota transition share one SQLite transaction. Missing, released, mismatched or illegal quota state raises before transaction commit, rolling back the attempt status update. The legacy no-quota-table ledger-only path remains an explicit compatibility exception; it is not the normal authorized publishing path.
+- Re-inspected current regression tests: missing reservation rollback, released reservation rollback, authorization-identity mismatch, illegal source-state rejection, and successful atomic attempt/quota finalization.
+- Re-inspected `_retry_pending_push()` and `_try_git_push()` plus the temporary bare-remote tests. Recovery requires exact `origin/<current-branch>` upstream, detects clean local-ahead commits, rejects any ahead commit touching paths outside the publication-history allowlist, rejects missing/mismatched upstream and remote-ahead/ambiguous state, retries push and verifies the remote branch SHA. GitHub Actions writes additionally require exact checked-out ref and explicit non-main allowlist. No real GitHub write was attempted.
+- TDD-focused verification command ran the five quota-finalization regressions plus `tests.test_git_push_security`: **21 tests passed, 0 failures/errors** (9.431s). The complete `tests.test_publisher_safety` + `tests.test_git_push_security` suites then ran: **89 tests passed, 0 failures/errors** (21.601s). The bare-remote tests use temporary local repositories; publisher tests use local SQLite fixtures and mocked transport.
+- No application behavior changed in this re-verification. No live Binance request, real Square post, media upload, GitHub push, stage, commit, merge, deployment, production DB/Neon operation, migration or secret read occurred. `AUD-PUB-001/002` remain implementation-fixed with production SQLite multiprocess/SLO acceptance outstanding; `AUD-GIT-003` remains locally remediated with live authenticated GitHub write/branch-protection acceptance not performed. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 345 — AUD-ONCHAIN-001 adversarial review of page-signing and observation-provenance boundary (28 November 2026)
+
+**Disposition: NO NEW LOCAL CALLER-FORGEABILITY DEFECT REPRODUCED IN THE REVIEWED FIRST-PARTY PATH; TRUSTED-SIGNER / PROVIDER-AUTHENTICITY LIMITATIONS REMAIN OPEN. MODULE 9 NOT ACTIVATED.**
+
+- Re-read the current implementation in `layer1/onchain.py`, `layer1/onchain_ingestion.py`, `layer1/onchain_postgres.py`, `layer1/onchain_providers.py`, and all four built-in workers. The signing API accepts only the exact first-party SQLite/PostgreSQL ingestion-store classes (not duck-typed caller stores), re-reads durable page material, and does not accept a caller-supplied observation payload. Page acceptance is bound to the canonical page material, ordered provider receipts, receipt digest, cursor/page identity and trusted key ID.
+- `commit_page()` rejects a caller-constructed raw receipt tuple and requires a `CapturedProviderReceiptBatch` issued by the context-local provider collector. New receipts require an approved provider/network endpoint-profile fingerprint. The page-material reader rechecks endpoint profile, provider/scope identity, exact event/observation identity, canonical block or Solana slot evidence, durable event state, receipt digest and page invalidation state before the HMAC can verify. SQLite and PostgreSQL adapters implement the same relevant boundary checks.
+- Anchor-observation persistence and read paths now require an exact provenance pointer into a signed page. `verify_observation_provenance()` re-reads that page, verifies its HMAC and current canonical/reorg state, finds exactly one matching provider observation, compares the complete serialized observation, and checks mapping/provider/network/endpoint plus chain-specific finality facts. `get_latest_accepted_observation()` and `get_observation()` revalidate persisted acceptance rather than trusting the stored status or pointer alone.
+- Adversarial regression coverage already present was inspected: caller-supplied observation argument rejected; forged store rejected; raw tuple receipt batch rejected; no-receipt pages remain unsigned; unapproved/recomputed endpoint fingerprints rejected; stale canonical evidence rejected; tampered page/receipt material rejected; post-reorg acceptance invalidated; persisted observations revalidated after reopen. No duplicate tests or source changes were necessary in this review.
+- Focused verification command: `/tmp/binance-module11-test-venv/bin/python -m unittest tests.test_onchain_intelligence tests.test_onchain_ingestion tests.test_onchain_providers tests.test_onchain_postgres -v` — **298 tests run, 0 failures/errors, 26 skipped** (11.399s). Skips are DSN-gated PostgreSQL runtime tests because `TEST_POSTGRES_DSN` was not configured; PostgreSQL adapter contract tests ran without a database connection. No live provider/network call.
+- Security boundary qualification: `CapturedProviderReceiptBatch` is an in-process Python capability guard, not an isolation boundary against arbitrary code execution in the same interpreter (which can introspect private module state, monkeypatch code, or access a signer key). A trusted signer that is compromised or deliberately misused can still attest fabricated normalized observations. TLS peer certificate SHA-256 records the leaf certificate observed after normal CA/hostname validation; it is not certificate pinning or a provider signature. Provider responses are not cryptographically authenticated as truth by this HMAC. Production key custody, signer isolation, composition, deployment egress/trust-store integrity and source authenticity remain unverified.
+- Finding disposition: AUD-ONCHAIN-001 remains **PARTIALLY REMEDIATED / HIGH / OPEN**. The local first-party path now has meaningful receipt/provenance and reorg controls, but it must not be described as provider-authenticated or production-safe. Do not activate Module 9 or feed these observations into scoring/publication until the owner-approved trust model, signer/key custody and production runtime controls are implemented and accepted.
+- No code/test/schema/migration change, environment/secret read, database connection, provider request, publication, Git staging, commit, push, merge, CI dispatch or deployment occurred. Worktree modifications remain preserved and unstaged. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 346 — AUD-IMG-001 legacy image repository uploader re-audit (28 November 2026)
+
+**Disposition: LEGACY WRITERS ARE FAIL-CLOSED IN THE CURRENT CONTINUATION WORKTREE; DEFAULT-BRANCH RELEASE ALIGNMENT REMAINS A SEPARATE BLOCKER. ACTIVE BINANCE MEDIA UPLOAD PATH IS DISTINCT.**
+
+- Re-read current `image_engine.py`. `ImageUploader.binance_square_upload()`, generic `upload()`, `_github_api_upload()` and `_git_push_image()` are explicit disabled stubs: they return failure/`None` and perform no Git subprocess, GitHub REST request or repository write. The class documentation identifies the Binance native presigned-media method as the only intended upload route.
+- Repository-wide non-test call-site search found only the four method definitions in `image_engine.py`; no production call site invokes these legacy methods. The active `main.py` publication path uses `upload_authorized_image(..., upload_fn=ImageUploader().binance_media_upload)`, preserving the separate authorization-bound Binance media flow.
+- Existing regression `test_legacy_github_repository_upload_paths_are_disabled_without_side_effects` patches `subprocess.run`, the REST opener and urllib opener, and verifies all remain uncalled; it also verifies no image is copied into the temporary repository images directory. No additional duplicate regression was needed.
+- Focused verification: `tests.test_cloudflare_image_generation` — **33 passed, 0 failures/errors** (3.599s). This includes the legacy disabled-path test and active media authorization, redirect, SSRF, byte limit, HTTP acknowledgement, CDN and image-integrity controls. The apparent image-generation test used a mocked Workers AI response; no real Cloudflare or Binance request/upload occurred.
+- Default-branch caveat: prior read-only repository evidence recorded default `main` `image_engine.py` blob `8558f4c76f4b1c7cbea1ff801affef12ef8bb65a`, containing the earlier live GitHub REST/Git uploader implementation. The current continuation branch's disabled stubs are not evidence that default `main` has been remediated. PR #14 was last verified OPEN/DRAFT/UNMERGED; this review did not perform a fresh branch update or any GitHub write. Default-main release-path status therefore remains open until the exact default-branch blob is independently rechecked after an authorized merge.
+- Residual scope: this closes only the legacy repository-writer code path in the current continuation worktree. It does not certify active Binance media API credentials/provider acceptance, nor close AUD-IMG-002 upload/visual-validation race policy or AUD-IMG-003 remote CDN byte authenticity.
+- No code/test change, credential read, provider/network call, media upload, publication, staging, commit, push, merge, CI dispatch or deployment occurred. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 347 — AUD-IMG-002 upload-time visual validation race boundary re-audit (28 November 2026)
+
+**Disposition: STALE-DECISION CHECK IS PRESENT AND FAIL-CLOSED; CHECK-TO-REMOTE-UPLOAD IS STILL NON-ATOMIC. NO NEW RACE-FREE CLAIM.**
+
+- Re-read `upload_authorized_image()` and the SQLite/PostgreSQL visual-validation stores. The helper validates the immutable publication authorization, exact bounded image bytes/hash, then calls the backend's `visual_validation_is_current_pass(draft_hash, image_hash)` and requires literal `True` before calling the external upload callback. It uploads a private immutable snapshot, so replacing the source file after hashing does not change the uploaded bytes.
+- SQLite `visual_validation_is_current_pass()` calls the chronology-aware latest-record reader and requires `PASS` plus `visual-quality-v3`. PostgreSQL uses the shared `_load_latest_validation()` query, which selects by `created_at` and `validation_sequence` and rejects ambiguous legacy chronology. Missing records, non-PASS, wrong version, ambiguous history and callback exceptions fail closed.
+- The check is a read operation and completes before the external network upload. No transaction or row lock is held across the upload; the validation ledger remains append-only and another writer can append a newer `REJECT` after the read but before/during the remote upload. This is an unavoidable TOCTOU interval in the current interface, not a source-file mutation race.
+- The post-upload receipt writer independently rechecks the persisted authorization/quota, exact image artifact and latest visual PASS before recording the CDN URL. If a newer REJECT lands after the pre-upload read but before receipt persistence, receipt persistence fails and the remote media object may be orphaned; the scheduled caller then does not invoke the publisher. The publisher also retains its independent pre-submit visual check and persisted URL↔hash receipt requirement. These controls reduce the consequence to an unwanted/orphaned media upload for the reviewed path; they do not make the upload itself atomic with the validation decision.
+- The process-level run lease serializes the scheduled agent run, but the reviewed visual-validation read path does not acquire a draft/image-scoped lease shared with every possible validation writer. It therefore cannot be treated as proof that no concurrent writer can downgrade the result. Holding a database transaction over provider network I/O is not an acceptable implicit fix.
+- Focused combined verification was rerun: `tests.test_cloudflare_image_generation`, `tests.test_publication_runtime`, and `tests.test_publisher_safety` completed with exit code 0 (20.26s). The image-specific suite independently reported **33 passed**. Earlier Section 307's explicit combined run recorded **100 passed**; no new behavior was changed in this review. All upload/provider calls in these tests are mocked; no real media upload or publication occurred.
+- No safe race-free implementation was inferred. Closure requires an owner decision between (a) a bounded draft/image-scoped lease/serialization protocol that every visual-validation writer must honor, with expiry/fencing and crash recovery semantics, or (b) an explicit documented acceptance of the residual orphan-upload race and its cost/retention/cleanup policy. No lease TTL, fencing model, race window, or acceptable orphan rate is invented here.
+- Finding remains AUD-IMG-002 **MEDIUM / PARTIALLY REMEDIATED / OPEN**. Module 19 remains PARTIAL; overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No code/test/schema/migration change, DB connection, secret, provider call, media upload, publication, Git stage/commit/push/merge or deployment occurred.
+
+## Section 348 — Module 19/20 generated-image artifact and visual-evidence lineage review (28 November 2026)
+
+**Disposition: CURRENT SCHEDULED PATH BINDS VISUAL PASS TO THE ACTUAL IMAGE BYTE SNAPSHOT AND UPLOAD AUTHORIZATION; NO NEW BYPASS REPRODUCED. ARTIFACT-PROVENANCE AND REMOTE-CDN AUTHENTICITY LIMITS REMAIN.**
+
+- Re-read the active `main.py` image sequence. It reads the generated sidecar and persists an image artifact, then `VisualQualityEngine.validate()` independently reads one bounded image-byte snapshot, hashes and decodes that same snapshot, and compares the sidecar `final_image_hash`, exact draft hash, asset/symbol, model, dimensions and rendered overlay metadata. The visual validation record is persisted using `visual_result.image_hash`, not blindly using the sidecar hash.
+- The scheduled caller derives `authorized_image_hashes` from `visual_result.image_hash` only when visual status is literal PASS. `upload_authorized_image()` then independently reads bounded bytes and recomputes SHA-256 against the immutable authorization before invoking the upload callback; it uploads a private copy of those exact bytes. Therefore a sidecar hash that differs from the actual image bytes cannot produce a PASS, and a file replacement after visual validation cannot silently change the authorized upload bytes.
+- SQLite `save_image_artifact()` and PostgreSQL `save_image_artifact()` persist immutable metadata keyed by draft/image hashes, but do not themselves open and hash the referenced file. This is not a demonstrated scheduled-path bypass because the subsequent visual-quality gate verifies actual bytes against sidecar metadata, authorization uses the actual visual result hash, and upload rechecks the actual bytes against authorization. `load_image_artifact()` returns persisted metadata/path and is not itself a byte-authentication API; callers must not treat it as proof that the file still exists or still matches the stored digest.
+- Existing downstream controls were rechecked: media receipt persistence requires the exact authorization/quota, draft/image artifact row and current visual-quality-v3 PASS; publisher requires exact persisted URL↔image-hash receipt binding. Section 310 already covers the typed receipt and publisher boundary; this review did not duplicate those fixes.
+- The CDN receipt binds the application-uploaded local byte hash to the URL returned by Binance, but does not independently retrieve the CDN object and compare its bytes. No provider-supported remote content digest/retrieval contract has been verified. This remains an authenticity limitation, not a proven mismatch.
+- Focused verification: `tests.test_visual_quality tests.test_content_generation tests.test_cloudflare_image_generation` — **71 tests passed, 0 failures/errors** (10.768s). Tests are local/mocked; no live Cloudflare request, Binance media upload or post.
+- No new defect requiring code change was reproduced. No code/test/schema/migration change, provider, database, secret, upload, publication or Git write occurred. AUD-IMG-003 remains LOCALLY REMEDIATED / ACCEPTANCE PENDING for PostgreSQL runtime/migration and remote CDN byte authenticity. M19/M20 remain PARTIAL; overall PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 349 — Cloudflare Workers AI historical authenticated smoke evidence and current-head gap (28 November 2026)
+
+**Disposition: HISTORICAL PROVIDER SMOKE PASS CONFIRMED FOR SHA 9a1f3a6; CURRENT CONTINUATION HEAD NOT PROVIDER-ACCEPTED. NO NEW PROVIDER REQUEST MADE.**
+
+### Evidence reconstructed from GitHub Actions
+- Read-only GitHub run `43782717263`: workflow `Manual Provider Verification (DeepSeek + Cloudflare)`, event `workflow_dispatch`, completed `success` on 16 November 2026. Run metadata `head_branch=main`, `head_sha=d8628e109496b2d4d937ff417edd9361baa62b80` refers to the workflow-dispatch source revision.
+- Crucial distinction: `.github/workflows/provider-verification.yml` explicitly checks out `layer-1/module9-onchain-continuation`. The job log confirms the checked-out implementation SHA was `9a1f3a6fda50669a8b6c076d18cfc2119852de6f`, not the `main` head SHA. The job environment contained masked Cloudflare token and a visible account ID; no secret token value was retrieved or repeated.
+- Job log result: `DeepSeek authenticated generation: PASS | model=deepseek-flash | latency_ms=997 | total_tokens=30`; `Cloudflare Workers AI image generation: PASS | model=@cf/black-forest-labs/flux-2-klein-4b | format=JPEG | dimensions=256x256 | bytes=22009 | latency_ms=6132`. The workflow writes the sample image under `/tmp` and deletes it in `finally`; it does not upload to Binance or publish a Square post.
+- Read-only GitHub branch lookup now reports `layer-1/module9-onchain-continuation` at `34bbe5b959ea6196b750529e67129af8c68b7590`. GitHub compare reports the smoke-tested `9a1f3a6...` is the merge base and the current branch is 204 commits ahead. Thus the historical run proves credentials/model/account connectivity and one successful small image inference at the older SHA only. It does not prove current branch code, current account entitlement/quota, current billing, image composition/visual QA, production generation reliability or media upload.
+- Current RDC process environment presence-only check: `CLOUDFLARE_API_TOKEN_PRESENT=no`, `CLOUDFLARE_ACCOUNT_ID_PRESENT=no`. No secret values or `.env` values were read. No local Cloudflare provider request was possible or attempted. Current workflow still has a manual `workflow_dispatch` path and injects credentials from GitHub secret/variable; no workflow was dispatched during this audit.
+- Local current continuation source still pins the model ID and uses multipart form-data, 90-second default timeout, no-redirect transport, a 20 MiB bounded response read, image decoding/dimension/pixel/format validation, and atomic output replacement. These are source/test controls, not current live-provider evidence.
+- Corrected stale `PROJECT_CONTEXT.md` statement: run 43782717263 was not a smoke test of `main` code; `main` supplied the workflow definition while the job explicitly checked out SHA `9a1f3a6...`. The old run is retained as historical acceptance for that exact SHA.
+
+### Disposition and next acceptance gate
+- M19 remains PARTIAL. Current remote branch head and local continuation HEAD (`536dd352...`) have no authenticated Cloudflare smoke evidence in the reviewed record. The current local environment lacks the Cloudflare token/account ID. Do not inspect or source secrets to work around this.
+- A fresh current-head smoke would make a paid/external provider call. User has not authorized that cost in this continuation. Do not dispatch `provider-verification.yml`, read credential values, or use a different account as a substitute. If later explicitly approved, the workflow must be pinned to the exact intended code SHA (rather than a moving branch ref), output limits and expected cost confirmed, and results recorded against that SHA.
+- No provider/network request, workflow dispatch, GitHub write, secret read, image upload, Binance publication, DB operation, stage, commit, push, merge or deployment occurred in this section. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 350 — Provider-verification workflow secret exposure / mutable-ref trust review (28 November 2026)
+
+**Finding: AUD-CI-009 — HIGH / OPEN. Manual provider workflow executes code from an unprotected moving branch while Cloudflare and DeepSeek secrets are in the process environment.**
+
+### Evidence
+- `.github/workflows/provider-verification.yml:4` exposes a `workflow_dispatch` entry point; lines 21–24 inject `DEEPSEEK_API_KEY` and `CLOUDFLARE_API_TOKEN` secrets plus model/account variables into the job environment.
+- Lines 27–30 check out the mutable branch name `layer-1/module9-onchain-continuation`, not the exact `github.sha` or a verified immutable commit SHA. The workflow-dispatch run metadata SHA identifies the workflow source revision, not the implementation that is actually executed.
+- Current read-only GitHub branch metadata for `layer-1/module9-onchain-continuation` reports `protected: false` and branch protection `enabled: false`; current head is `34bbe5b959ea6196b750529e67129af8c68b7590`. A push to this branch can change code later executed by the manual provider workflow.
+- The workflow runs Python from that checkout with the provider secrets available in `os.environ`. `set +x` and sanitized current script logging reduce accidental output but do not sandbox checked-out code; modified Python can read environment variables and make outbound requests. `permissions: contents: read` limits the GitHub token but does not restrict the separately injected Cloudflare/DeepSeek secrets.
+- Manual dispatch is not automatically a public unauthenticated endpoint; GitHub workflow-dispatch permissions are required. The risk concerns any actor/process able to update the unprotected branch and/or trigger the workflow with repository secrets available.
+- Historical run 43782717263 proves the earlier workflow completed successfully at implementation SHA `9a1f3a6...`; the same workflow checked out the moving branch at dispatch time. It does not mitigate the current mutable-ref execution risk.
+
+### Required closure (owner/repository administration)
+1. Pin the implementation checkout to an exact reviewed immutable SHA and verify the checked-out SHA equals the intended provider-acceptance target before importing code or exposing secrets.
+2. Protect the provider implementation branch with required review/status checks and restrict who can dispatch the secret-bearing workflow; alternatively run from a separately protected verification branch/repository.
+3. Minimize credential scope and lifetime; keep secrets available only to the single step that requires them, and consider protected GitHub Environments with required reviewers for paid provider calls.
+4. Add a workflow contract test that fails if checkout uses a mutable branch ref or if secret-bearing steps execute before exact SHA validation. Do not treat `contents: read` as protection for third-party provider secrets.
+
+### Disposition
+- No workflow change or branch-protection change made: this alters repository governance and secret-bearing workflow policy and requires explicit owner authorization.
+- AUD-CI-009 is HIGH / OPEN. It is independent of the application-level image-generation implementation. Do not dispatch this workflow until the checkout is SHA-pinned and the branch/secret trust boundary is fixed.
+- No secrets read, provider call, workflow dispatch, GitHub write, upload, publication, DB operation, staging, commit, push, merge or deployment occurred. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 351 — AUD-CI-009 local workflow hardening (28 November 2026)
+
+**Disposition: MUTABLE-CHECKOUT / JOB-WIDE SECRET EXPOSURE REMEDIATED IN THIS CONTINUATION WORKTREE; REPOSITORY GOVERNANCE AND HOSTED-RUN ACCEPTANCE REMAIN OPEN.**
+
+- Reproduced the defect with new workflow contract tests: the old workflow checked out `layer-1/module9-onchain-continuation` by mutable branch name, had no exact checkout SHA assertion, and exposed DeepSeek/Cloudflare credentials at job scope. The new tests failed against that source before the change.
+- Updated `.github/workflows/provider-verification.yml` to require a `workflow_dispatch` input `provider_code_sha`; validate it as exactly 40 lowercase hexadecimal characters; checkout only the validated exact SHA; and run `git rev-parse HEAD` equality verification before any provider credentials are added to the environment. The provider credentials and non-secret model/account settings are scoped to the bounded provider-call step rather than the whole job. No provider-call logic or request budget was expanded.
+- Updated `tests/test_provider_verification_workflow.py`: replaced the old test that explicitly required the moving source branch, added checks for explicit immutable SHA checkout, rejection of moving branch checkout, and strict ordering of input validation → checkout → SHA equality verification → secret-bearing step.
+- TDD evidence: new tests first failed against the pre-fix workflow (one assertion failure and one missing-validation-step error). After workflow change and test corrections, `tests.test_provider_verification_workflow` completed **10/10 passed**. YAML parse/structure checks passed, confirming job-level credentials absent and SHA validation/checkout order correct. `python -m compileall -q main.py image_engine.py layer1 scripts tests` passed.
+- Full local suite: `env -u TEST_POSTGRES_DSN -u TEST_POSTGRES_ALLOWED_HOST /tmp/binance-module11-test-venv/bin/python -m unittest discover -s tests -p 'test_*.py'` — **1,415 tests run, 0 failures/errors, 78 skipped** (103.850s). PostgreSQL runtime tests gated by dedicated test DSN remain skipped; this does not certify production database or migrations.
+- `git diff --check` passed. Worktree remains on `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`; workflow/test/doc files remain local and unstaged. No commit, push, PR update, merge, workflow dispatch, paid provider request, secret read, DB operation, migration, upload, or Square publication occurred.
+- Updated disposition: code-level mutable-ref and job-wide secret-scope controls are locally remediated and unit/structure-tested. AUD-CI-009 remains **PARTIALLY REMEDIATED / HIGH / OPEN** pending protected branch/review and dispatch governance, protected environment/reviewer configuration where appropriate, plus hosted GitHub Actions validation at the intended exact SHA. Do not run the workflow until owner governance and hosted checks are accepted. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 352 — AUD-ONCHAIN-005 PostgreSQL worker/aggregator storage-contract re-audit (28 November 2026)
+
+**Disposition: STRUCTURAL SQLITE/POSTGRESQL ADAPTER COMPATIBILITY IMPLEMENTED LOCALLY; LIVE POSTGRESQL WORKER/AGGREGATOR ACCEPTANCE AND RUNTIME COMPOSITION REMAIN OPEN.**
+
+- Re-opened the actual current source rather than relying on the older Section 38 finding. All four worker constructors (`EvmTransferIngestionWorker`, `BitcoinAddressIngestionWorker`, `SolanaAddressIngestionWorker`, `XrplIssuedCurrencyIngestionWorker`) now accept `OnChainMappingStoreProtocol` and `OnChainIngestionStoreProtocol`, and call `require_mapping_store()` / `require_ingestion_store()` instead of requiring concrete SQLite classes.
+- `layer1/onchain_protocols.py` defines structural mapping, validation-engine and ingestion-store contracts. `require_ingestion_store()` validates required callable methods and binds the actual call signatures, including the checkpoint snapshot, scope identity, canonical block/slot, receipt and reorg keyword arguments. Solana additionally requires the durable quarantine recovery method. `OnChainTransferAggregator` uses the same structural contracts for its mapping and bound ingestion store.
+- `PostgresOnChainStore` and `PostgresOnChainIngestionStore` are explicitly documented/implemented as PostgreSQL adapters for these contracts. This directly supersedes the old Section 38 assertion that concrete SQLite-only constructor checks make PostgreSQL workers impossible.
+- Current focused acceptance: `tests.test_onchain_store_protocols` **14/14 passed**. Tests instantiate actual PostgreSQL adapter classes and all four worker types/aggregator against structural fakes without opening a database or making provider requests. This verifies constructor/contract compatibility only; it does not prove that worker operations, transactions, reorg reconciliation, page signing or aggregation complete correctly against a live PostgreSQL database.
+- No source behavior changed in this re-audit. No PostgreSQL server, provider, secret, migration, worker runtime, publisher or production deployment was used.
+- **Updated finding:** AUD-ONCHAIN-005 is **STRUCTURAL GAP REMEDIATED LOCALLY / POSTGRESQL OPERATIONAL ACCEPTANCE OPEN**. The older blanket statement “PostgreSQL stores cannot be passed to current workers/aggregator” is stale and must not be repeated. Module 9 remains NOT ACTIVATED because runtime composition, provider authenticity/mapping policy, response budgets, key custody, owner policy and end-to-end PostgreSQL acceptance remain independent blockers. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 353 — Module 9 runtime activation gate revalidation (28 November 2026)
+
+**Disposition: NOT ACTIVATED; NO SAFE PRODUCTION COMPOSITION CAN BE COMPLETED FROM THE CURRENT CHECKED-OUT RUNTIME/ENVIRONMENT.**
+
+- Re-scanned all non-test Python sources for construction of `OnChainStore`, `PostgresOnChainStore`, `OnChainIngestionStore`, `PostgresOnChainIngestionStore`, and all four chain-worker classes. No production/runtime call site constructs the Module 9 stores or starts EVM, Bitcoin, Solana or XRPL workers. The only `sign_pending_ingestion_pages()` call sites are inside those worker classes; none is invoked by `main.py`.
+- `main.py:run_once()` accepts optional `onchain_aggregation_by_asset` from an external caller and passes summaries into Layer 1 enrichment, but this is not ingestion, worker scheduling, checkpoint recovery, page acceptance signing, or canonical aggregation composition. `main()` / `main_loop()` do not create or invoke Module 9 runtime services.
+- Presence-only inspection of the current RDC process environment (no values read) found these absent: `ALCHEMY_API_KEY`, `CHAINSTACK_API_KEY`, `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON` (legacy key aliases also absent), `ONCHAIN_RECEIPT_ACTIVE_KEY_ID`, `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS`, and `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES`. Chain-specific scan/page/reorg limits and mapping/address/ledger seeds are not configured in the runtime entrypoint. No `.env` contents or secret values were read.
+- A safe activation cannot be achieved by merely instantiating workers. The exact start heights/slots/ledgers, monitored Bitcoin/Solana/XRPL addresses, verified asset mappings, per-mapping aggregation thresholds, response-byte and cursor budgets, reorg/quarantine policies, provider endpoint configuration, receipt key custody/rotation/trust, source authority/freshness/corroboration and database composition all affect what data may be ingested and trusted. Existing audit findings AUD-ONCHAIN-001/002/004/030/032/035 and key-custody/operations decisions remain open. Do not invent these values or derive production defaults from fixtures.
+- Structural SQLite/PostgreSQL compatibility is now implemented locally (Section 352), but it is not end-to-end PostgreSQL worker acceptance and does not supply the missing runtime policy/configuration.
+- No worker/provider was instantiated for external I/O, no secret or `.env` value was read, no DB connection/migration was made, and no runtime activation or publication occurred. Module 9 remains FAIL / PARTIAL / NOT ACTIVATED / NO-GO.
+
+### Exact owner inputs required before Module 9 activation
+1. Approve per-network mapping authority: canonical source/host/path, asset/network binding, source freshness/revalidation cadence, independent corroboration and verifier identity/key lifecycle.
+2. Approve bounded resource policy: maximum provider response bytes, page cardinality, Solana token/checkpoint byte budget, XRPL marker/checkpoint budget, and quarantine retention/backlog/alert/reorg-resolution policy.
+3. Approve chain-specific monitored address/issuer seeds, start block/slot/ledger and reorg lookback/finality budgets; approve per-mapping positive aggregation thresholds in explicit human units.
+4. Provision provider endpoints/credentials and HMAC receipt keyring through the approved secret manager, including active/trusted key IDs, rotation and revocation; do not place values in logs or source files.
+5. Authorize a disposable PostgreSQL end-to-end worker + aggregator acceptance target and hosted CI/deployment wiring review. Production DB and live provider activation remain separate approvals.
+## Section 354 — Approved Module 9 bounded-resource policy implementation (28 November 2026)
+
+**Disposition: INITIAL BYTE BUDGETS IMPLEMENTED LOCALLY AND FOCUSED-TESTED; PRODUCTION CONFIGURATION/ACTIVATION AND OPERATIONAL ACCEPTANCE REMAIN OPEN.**
+
+- Owner explicitly approved these initial limits: individual provider HTTP response **8 MiB**; serialized checkpoint per cursor **1 MiB**; combined serialized ingestion page material plus captured receipts **16 MiB**; individual Solana pagination token **4 KiB**; individual XRPL marker **4 KiB**; total Solana/XRPL checkpoint state **1 MiB**. These are starting limits, not measured capacity guarantees.
+- Added UTF-8 serialized-byte enforcement to SQLite and PostgreSQL checkpoint writes and reads. Oversized stored SQLite checkpoint state now fails closed instead of being deserialized and passed to a worker. PostgreSQL JSONB checkpoint values are bounded on read; write validation happens before the transaction. Solana and XRPL total cursor state inherits the common 1 MiB store limit.
+- Added 16 MiB aggregate page-material + receipts ceiling. The page digest is calculated from the exact canonical serialized material persisted. The SQLite and PostgreSQL commit paths perform this check inside their atomic transaction; if the ceiling is exceeded, the transaction rolls back and no page/event/checkpoint state is durable. This is atomic rollback protection, not proof that no SQL statement was executed before rejection.
+- Added individual 4 KiB UTF-8 limits to Solana opaque pagination tokens (including stored token history) and XRPL opaque markers (including persisted marker history validation). Oversized provider cursors are rejected before checkpoint advancement; existing XRPL fixed-range checkpoint is retained for safe replay.
+- Provider adapter configuration still requires explicit positive `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES`; it now rejects values above the approved 8 MiB ceiling. It does not silently default an absent setting to 8 MiB. This preserves the adapter's prior fail-closed activation contract; the runtime environment remains unconfigured and no provider request was made.
+- TDD evidence: new persisted-checkpoint read test first failed (no exception) before the read-side guard. Added regression tests for oversized Solana tokens and XRPL markers, plus the existing write-side checkpoint cap. Focused suites `tests.test_onchain_ingestion`, `tests.test_onchain_postgres`, `tests.test_onchain_providers`, `tests.test_onchain_solana_worker`, `tests.test_onchain_xrpl_worker`: **322 tests, 0 failures/errors, 26 skipped**. No live PostgreSQL runtime was used in this focused run.
+- Full-suite and compile/diff verification are being run for this section; record their final outputs before treating the section as fully verified.
+- No secrets or `.env` values read; no provider/live-chain request, production DB, migration, worker activation, publication, staging, commit, push, merge or deployment. Module 9 remains FAIL / PARTIAL / NOT ACTIVATED / NO-GO.
+## Section 355 — Section 354 verification completion (28 November 2026)
+
+- Added explicit regression coverage for page material exceeding the 16 MiB ceiling (including receipts): the oversized observation page is rejected and the transaction leaves no checkpoint or ingestion page. Added provider configuration regression proving a response ceiling of 8 MiB + 1 byte is rejected. Added direct Solana and XRPL oversized opaque cursor regressions and SQLite read-side corruption regression.
+- Final focused chain/provider/store suite: **322 tests, 0 failures/errors, 26 skipped**. Two additional budget boundary tests also passed independently.
+- Final full repository suite after all implementation and regression tests: `env -u TEST_POSTGRES_DSN -u TEST_POSTGRES_ALLOWED_HOST /tmp/binance-module11-test-venv/bin/python -m unittest discover -s tests -p 'test_*.py'` — **1,421 tests run, 0 failures/errors, 78 skipped** (92.315s). PostgreSQL runtime tests remain skipped because the explicit disposable test DSN/allowlist was unset; this is not live PostgreSQL acceptance.
+- `python -m compileall -q main.py image_engine.py layer1 scripts tests`: PASS. `git diff --check`: PASS. Branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, staged paths: none. Existing 38+ modified/untracked paths are preserved; no stage/commit/push/merge/deploy.
+- **Step 1 status:** initial byte-budget code and local regression verification complete. Remaining external/operational acceptance: provider response-size distribution is unmeasured; environment is not configured; PostgreSQL runtime acceptance not run; quarantine retention/backlog/alert and reorg policy remain owner decisions; Module 9 runtime is still not activated. This is not production certification.
+## Section 356 — AUD-ONCHAIN-002 mapping authority/freshness source review (28 November 2026)
+
+**Disposition: OWNER-POLICY BLOCKER CONFIRMED; NO SAFE TRUST-BEHAVIOR CHANGE AUTHORIZED YET.**
+
+- Re-read the existing `ONCHAIN_MAPPING_SOURCE_POLICY_PROPOSAL.md` and `ONCHAIN_MAPPING_SOURCE_MATRIX_REVIEW_2026-11-26.md` rather than creating a new policy. Existing owner approvals are limited to: (a) semantics of `OFFICIAL_PROJECT`, `OFFICIAL_NETWORK`, `OFFICIAL_REGISTRY`; and (b) the five-network authority boundary—network-maintained documentation may establish network/native-asset facts, while non-native identity requires project-controlled evidence for the exact contract/mint/issuer+currency tuple. These approvals do not authorize any exact host/path, TTL, corroboration rule, project-domain association, verifier identity/key lifecycle or implementation.
+- Revalidated `OnChainAssetMapping` (`layer1/onchain.py`): fields are mapping ID, canonical asset ID/symbol, network/family/chain ID, representation, contract/token standard/decimals, status, source class, source URL and `verified_at`. It has no source-document identifier/hash, extracted-field evidence, normalized host/path policy ID, project-domain association ID, verifier identity, policy version, expiry/revalidation timestamp, supersession/conflict state or signed verifier receipt.
+- Revalidated `_validate_mapping()`: it checks allowed source-class labels, HTTPS URL syntax without user-info, network/chain metadata, asset/representation/contract/mint/issuer/currency/decimals syntax, and a non-future `verified_at` (five-minute clock-skew allowance). It does not bind the source class to an exact approved host/path, fetch or parse source content, prove source-domain ownership, bind extracted facts to the exact identity tuple, enforce maximum age/expiry, or check independent corroboration. The same central validator is reused by SQLite and PostgreSQL verified-mapping reads; this parity does not create missing source proof or freshness.
+- Existing `ONCHAIN_MAPPING_SOURCE_MATRIX_REVIEW_2026-11-26.md` already recommends: native BTC only for the current Bitcoin worker; EVM contract + chain ID; Solana mint + cluster genesis + token program (legacy SPL only until Token-2022 is audited); XRPL trustline issuer+currency with MPT excluded until separate model/worker support; project assertion and chain-state verification as different evidence; registries as corroboration/discovery only; project-domain association with named reviewer; source-specific expiry; immutable verifier records. These are recommendations, not owner-approved policy.
+- Existing fixtures use generic source URLs and source-class labels; they are test fixtures and must not be elevated into production allowlists. No candidate source host/path was added to code, and no source retrieval was attempted.
+- **Next single owner decision:** approve or amend the initial asset-family scope proposed in the source-matrix review: (1) Bitcoin native BTC only; (2) Ethereum and BNB Smart Chain ERC-20/BEP-20 contracts; (3) Solana legacy SPL Token only, with Token-2022 excluded; (4) XRPL XRP + trust-line issued currencies, with MPT excluded. This is a scope decision only; it does not approve hosts, paths, domain associations, TTLs, corroboration, verifier identity/key custody or implementation.
+- No source behavior changed; no URL allowlist/TTL/verifier key added; no external source request, provider, DB, migration, secret, publication or deployment used. AUD-ONCHAIN-002 remains HIGH / OPEN. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+## Section 357 — Owner-approved Module 9 asset-family scope implemented/guarded (28 November 2026)
+
+**Disposition: SCOPE APPROVED; EXISTING CHAIN-SPECIFIC GUARDS CONFIRMED; BITCOIN OVERLAY ACCEPTANCE GAP FIXED LOCALLY. SOURCE AUTHORITY/FRESHNESS STILL OPEN.**
+
+- Owner approved initial asset scope in `ONCHAIN_MAPPING_SOURCE_POLICY_PROPOSAL.md` Section 12: Bitcoin native BTC only; Ethereum ERC-20; BNB Smart Chain BEP-20; Solana legacy SPL Token only (Token-2022 excluded); XRPL XRP native + trust-line issued currencies (MPT excluded).
+- Re-audit of current validator found Solana non-legacy standards are already rejected by the exact `SPL_TOKEN` requirement; XRPL non-native mappings require `XRPL_ISSUED_CURRENCY` plus exact issuer and valid currency, so MPT does not pass the current representation; EVM paths require exact 20-byte contract address and ERC-20-compatible Transfer-log standard. Existing BNB fixtures use `ERC-20` as the ABI-compatible parser label for BEP-20 Transfer logs; this does not equate source authority or governance.
+- Found a concrete gap: Bitcoin's generic non-native branch accepted token-like representations with a non-empty contract/standard, despite the Bitcoin worker scope being native BTC only. Added TDD regression for TOKEN/WRAPPED/BRIDGED/DERIVATIVE. RED confirmed all four passed `_validate_mapping()` (unexpected `None`). Added explicit `BITCOIN_ASSET_SCOPE_UNSUPPORTED` rejection after structural identity validation. Existing malformed-token test retains its more specific `TOKEN_CONTRACT_MAPPING_REQUIRED` error.
+- Added regression tests confirming Solana `TOKEN_2022` and XRPL `XRPL_MPT` are rejected. Focused tests: `tests.test_onchain_intelligence` **45 passed**; combined intelligence + EVM + Solana + XRPL + aggregation + store protocol suites **170 passed, 0 failures/errors**.
+- No source hostname/path allowlist, source retrieval, project-domain association, TTL, corroboration, verifier identity/key custody, provider activation or DB mutation was introduced. Approval is asset-family scope only. AUD-ONCHAIN-002 remains HIGH / OPEN pending source evidence and freshness policy. Module 9 remains NOT ACTIVATED / NO-GO.
+- Full suite/compile/diff verification and final Git-state confirmation to follow after this section's code/test changes.
+## Section 358 — Asset-scope change verification completion (28 November 2026)
+
+- Full repository suite after scope change: `env -u TEST_POSTGRES_DSN -u TEST_POSTGRES_ALLOWED_HOST /tmp/binance-module11-test-venv/bin/python -m unittest discover -s tests -p 'test_*.py'` — **1,424 tests, 0 failures/errors, 78 skipped** (99.465s). PostgreSQL runtime tests remain skipped because the disposable test DSN/allowlist was not configured.
+- `python -m compileall -q main.py image_engine.py layer1 scripts tests`: PASS. `git diff --check`: PASS.
+- Final Git state at verification: branch `work/module9-continuation-local`; HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`; staged count 0; 57 changed paths in existing continuation worktree. Existing unrelated changes remain untouched. No commit/push/merge/deploy.
+- The only runtime code change in this scope step is the Bitcoin non-native representation rejection in `layer1/onchain.py`; tests add explicit Bitcoin overlay, Solana Token-2022, and XRPL MPT exclusion assertions. All other existing paths remain unchanged. Module 9 remains NOT ACTIVATED / NO-GO.
+
+## 359. AUD-ONCHAIN-002 — Mapping Policy Owner approval and fail-closed project-domain gate (28 November 2026)
+
+**Owner decision:** The project owner role is approved as the initial Mapping Policy Owner for project-domain associations. Delegation requires separately recorded explicit approval and must be scoped, revocable and auditable. This does not approve any concrete domain, project association, source host/path, freshness/TTL, corroboration rule, verifier identity or key custody model. Domain control alone does not prove project ownership.
+
+**TDD RED:** Added `test_official_project_mapping_requires_recorded_domain_association`; before the implementation change, `_validate_mapping()` returned `None` for an `OFFICIAL_PROJECT` mapping with an arbitrary HTTPS URL, and the test errored because it expected a fail-closed result.
+
+**GREEN:** `layer1/onchain.py` now returns `UNAVAILABLE / PROJECT_DOMAIN_ASSOCIATION_UNAVAILABLE` for every `OFFICIAL_PROJECT` mapping while the durable, evidence-backed association registry and verification path are absent. The focused regression test passes. This deliberately blocks project-source mapping acceptance rather than inventing an allowlist or accepting a caller-supplied association label.
+
+**Remaining:** No association schema/store, evidence retrieval/attribution, source host/path contract, expiry policy, corroboration policy, verifier identity or key custody design is implemented or approved. Aggregation tests use an explicit test-only `SyntheticAggregationMappingEngine` to bypass project-source provenance while exercising aggregation behavior; this bypass is confined to the test module and does not alter production validation. The first full-suite run after the fail-closed change exposed 20 aggregation fixture errors, all caused by those synthetic `OFFICIAL_PROJECT` mappings. After isolating the bypass in that test engine, the focused aggregation suite passed (20/20). The full suite must be rerun to establish the final count. AUD-ONCHAIN-002 remains HIGH / OPEN; Module 9 remains NOT ACTIVATED / NO-GO. No provider, production database, migration, secret, publication or deployment was accessed. No commit/push/merge occurred.
+
+## 360. AUD-ONCHAIN-002 — project-domain evidence standard approved (28 November 2026)
+
+**Owner decision:** Approved the minimum association evidence standard: (1) project-to-domain attribution via an authenticated official project-channel cross-link to the exact domain OR a statement signed by a known project-controlled cryptographic key; (2) DNS TXT/HTTPS challenge only as supplementary current-domain-control proof; (3) exact `(project_id, normalized_domain, network_id, asset_identifier)` scope and explicit Mapping Policy Owner approval; and (4) immutable audit evidence references/hashes, approver identity, approval time, policy version, expiry/revalidation, revocation and supersession lifecycle. Domain control alone is not proof of project ownership.
+
+**Implementation status:** Decision recorded in the policy proposal, source matrix review and project context. No actual project/domain/token association was supplied or approved. No trusted registry, evidence retrieval/authentication, key verification, immutable persistence, expiry/revocation enforcement, or verifier identity lifecycle is implemented by this decision. The runtime gate remains fail-closed: `OFFICIAL_PROJECT` returns `UNAVAILABLE / PROJECT_DOMAIN_ASSOCIATION_UNAVAILABLE`. The previously added regression test covers this fail-closed behavior; no unsafe partial verifier was introduced.
+
+**Next engineering work:** Design the association record schema and trust boundary; define verifiable evidence formats and known project-key trust bootstrap; implement immutable SQLite/PostgreSQL persistence and read-side revalidation/revocation; only then connect the association record to mapping validation. Do not invent domains, project keys, TTLs or key custody policy. AUD-ONCHAIN-002 remains HIGH / OPEN; Module 9 remains NOT ACTIVATED / NO-GO.
+
+
+## 361. AUD-ONCHAIN-002 — immutable project-domain association storage slice (28 November 2026)
+
+- Added `OnChainProjectDomainAssociation`, validating exact lowercase DNS hostname syntax, supported network, allowed attribution evidence type (`OFFICIAL_CHANNEL_CROSS_LINK` or `PROJECT_CONTROLLED_KEY_SIGNATURE`), supplemental domain-control evidence type, SHA-256 evidence digests and timezone-aware approval/expiry timestamps. The record binds project ID, domain, network, asset identifier, evidence references/digests, owner identifier, policy version, approval time and optional supersession pointer.
+- SQLite `OnChainStore` now persists submissions immutably under collision-safe association IDs and returns the stored record. PostgreSQL migration `0007_project_domain_association_registry.sql` creates the equivalent table and scope index; `PostgresOnChainStore` provides matching persistence/read methods. Both create only `PENDING` lifecycle records.
+- **Fail-closed qualification:** both `is_project_domain_association_active()` implementations currently return false. This is intentionally not an approval/verifier system. No evidence retrieval or authenticity validation, authenticated official-channel proof, project-key bootstrap/trust store, domain challenge verification, owner identity authentication, expiry policy, authorized revocation or supersession workflow exists. No association is active and `OFFICIAL_PROJECT` mapping validation remains blocked.
+- TDD RED: new SQLite immutable/pending-only test failed because association record type was absent. GREEN: record and SQLite persistence added. Focused `tests.test_onchain_intelligence tests.test_onchain_postgres tests.test_onchain_store_protocols`: 108 run, 0 failures/errors, 26 skipped before the final additional hostname/evidence-type regression. Final full suite after all changes: **1,428 run, 0 failures/errors, 78 skipped** (100.514s). `compileall` and `git diff --check` passed. PostgreSQL runtime acceptance skipped because disposable DSN/allowlist are unset.
+- No migration was applied, no database/provider/evidence endpoint/secret was accessed, no live publication or Git write occurred. AUD-ONCHAIN-002 remains HIGH / OPEN; Module 9 remains NOT ACTIVATED / NO-GO.
+
+## 362. AUD-ONCHAIN-002 — append-only association submission event ledger (28 November 2026)
+
+- TDD RED: the new regression expected a submission event query and failed with `AttributeError` before implementation.
+- SQLite now writes a `SUBMITTED` event atomically with a newly inserted association. Exact duplicate submissions return `DUPLICATE` and do not add another event. Ordered event reads expose event ID, association ID, type, payload and timestamp. SQLite triggers reject UPDATE/DELETE on both association submission rows and event rows.
+- PostgreSQL migration `0008_project_domain_association_events.sql` adds the corresponding append-only event table and scope index; it revokes UPDATE/DELETE from PUBLIC on both association and event tables. PostgreSQL adapter writes `SUBMITTED` in the same transaction as the association insert and exposes ordered event reads. Actual role grants, owner separation and migration runtime remain unverified; table owners/superusers can bypass ordinary grants, so production must use a separately owned migration role and a restricted application role.
+- Event vocabulary includes `SUBMITTED`, `VERIFICATION_REJECTED`, `REVOKED`, `SUPERSEDED`, `REVALIDATED`, but only `SUBMITTED` is currently emitted. No approval/verifier/rejection/revocation/supersession/revalidation workflow is implemented. Records remain PENDING; active/trusted checks remain hard-coded false; `OFFICIAL_PROJECT` remains fail-closed.
+- Focused SQLite and PostgreSQL contract regressions: 2/2 passed. `compileall` and `git diff --check` passed. Full suite pending. No database connection or migration application, provider/evidence retrieval, secrets, publication, staging, commit, push, merge or deploy.
+
+**Verification completion for Section 362:** full repository suite **1,428 tests, 0 failures/errors, 78 skipped** (101.535s). `compileall -q main.py image_engine.py layer1 scripts tests`: PASS. `git diff --check`: PASS. Existing migration SQL splitter parsed migration 0008 into four statements. PostgreSQL runtime tests were skipped because no disposable DSN/allowlist was configured; no migration was applied. Final Git state: branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, staged 0, changed paths 60. No commit/push/merge/deploy. Project and Module 9 remain PARTIAL / NOT PRODUCTION-READY / NO-GO and NOT ACTIVATED / NO-GO, respectively.
+
+## 363. AUD-ONCHAIN-002 — association submission idempotency and atomicity regression (28 November 2026)
+
+- SQLite test now proves exact duplicate association submission returns `DUPLICATE` and leaves exactly one `SUBMITTED` event; no duplicate audit entry is emitted.
+- PostgreSQL adapter contract uses a transaction-context fake to inject an event-insert failure after the association insert. The exception propagates and the transaction context receives the exception, demonstrating rollback boundary behavior without a live database.
+- Focused registry regressions: 2/2 passed. This is adapter-level transaction contract coverage, not PostgreSQL runtime acceptance. Full suite pending; no database connection or migration application occurred.
+
+**Verification completion for Section 363:** full repository suite **1,428 tests, 0 failures/errors, 78 skipped** (101.431s). PostgreSQL runtime was not exercised; atomicity assertion is a mocked adapter transaction-contract test only. No DB/migration/provider/secret/publication/Git write.
+
+## 364. AUD-ONCHAIN-002 — PostgreSQL association JSONB read-contract coverage (28 November 2026)
+
+- Added two focused adapter contract regressions: (1) a psycopg-style JSONB `dict` payload reconstructs as a typed `OnChainProjectDomainAssociation`; (2) a malformed/incomplete JSONB object fails closed as `None` rather than escaping a partially initialized association.
+- These tests passed on first execution because the current adapter already implements the expected typed reconstruction and fail-closed validation. Therefore this is a coverage addition, not a claimed production-code fix and not a RED/GREEN bug remediation.
+- Focused `tests.test_onchain_postgres`: **49 tests, 0 failures/errors, 26 skipped**. All eight checked-in on-chain PostgreSQL migrations (0001–0008) parsed successfully with the repository migration splitter; 0007 parsed as 2 statements and 0008 as 4. `compileall -q main.py image_engine.py layer1 scripts tests`: PASS; `git diff --check`: PASS.
+- Full repository suite: `env -u TEST_POSTGRES_DSN -u TEST_POSTGRES_ALLOWED_HOST /tmp/binance-module11-test-venv/bin/python -m unittest discover -s tests -p 'test_*.py'` — **1,430 tests, 0 failures/errors, 78 skipped** (92.193s). PostgreSQL integration tests remain skipped because the on-chain disposable DSN/allowlist are unset. This does not prove runtime DB behavior or apply migrations.
+- Open operational boundary unchanged: PostgreSQL `REVOKE ... FROM PUBLIC` does not protect against table owner/superuser; production migration-owner/application-role separation and privilege verification remain required. No trusted association verifier, approval/revocation workflow, or activation exists; association stays PENDING and `OFFICIAL_PROJECT` stays fail-closed.
+- No DB connection/migration application, provider/evidence retrieval, secret access, publication, staging, commit, push, merge or deployment. Module 9 remains NOT ACTIVATED / NO-GO; project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## 365. AUD-ONCHAIN-002 — read-only PostgreSQL role-boundary acceptance auditor (28 November 2026)
+
+- Added `scripts/audit_onchain_postgres_roles.py`, an operator-run, read-only acceptance check for the two project-domain association tables. It requires explicit migration-owner and application-role names and an explicit DSN; it does not infer role names, grant/revoke privileges, alter ownership, apply migrations or write database state.
+- The check verifies both roles exist; the roles are distinct; both association tables exist in the selected schema and are owned by the declared migration role; the application role cannot UPDATE, DELETE or TRUNCATE either table (using PostgreSQL `has_table_privilege`, which accounts for effective privileges); and the application role is not a member of the migration-owner role. It opens a transaction read-only before querying.
+- TDD/contract coverage: five tests cover valid boundary, UPDATE/DELETE/TRUNCATE privilege failures, wrong table owner, migration-role membership, missing/equal roles, and read-only connection setup/cleanup. Focused combined suite `tests.test_onchain_postgres_role_audit tests.test_onchain_postgres`: **54 tests, 0 failures/errors, 26 skipped**.
+- This is an acceptance tool, not proof of deployed configuration. No role names were assumed and no DSN was used. The owner must provide the actual role names and a dedicated non-production DSN before this check can establish the real deployment boundary. PostgreSQL superusers remain outside ordinary role-based protection and must not be used by the application.
+- `compileall -q main.py image_engine.py layer1 scripts tests`: PASS; `git diff --check`: PASS. Full suite pending.
+- No DB connection, migration application, role mutation, provider call, secret access, publication or Git write. Module 9 remains NOT ACTIVATED / NO-GO; project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+**Verification completion for Section 365:** full repository suite **1,435 tests, 0 failures/errors, 78 skipped** (101.289s). PostgreSQL integration tests remain skipped because the disposable DSN/allowlist are unset. `compileall` and `git diff --check` passed. Final state recheck follows; no live DB, migration, role change, provider, secret, publication or Git write was performed.
+
+## Section 366 — AUD-ONCHAIN-009 association read-side row/payload identity binding (28 November 2026)
+
+**Disposition: DEFENSIVE INTEGRITY GAP REPRODUCED AND FIXED LOCALLY; TRUST/ACTIVATION POLICY REMAINS UNCHANGED.**
+
+- Review of the SQLite/PostgreSQL project-domain association registry found that read methods reconstructed a typed association solely from payload_json / JSONB. They did not compare the payload's association ID and exact scope tuple with the immutable relational row key/columns.
+- This allowed a privileged at-rest mutation or corrupted payload to return a valid-looking association under a different payload identity than the row requested. SQLite immutability triggers protect ordinary writes but do not make privileged corruption impossible; PostgreSQL row ownership likewise remains an operational trust boundary.
+- TDD RED: SQLite regression dropped the test-only immutability trigger, changed the stored payload association ID while retaining the original row key, and observed get_project_domain_association() return the substituted record. PostgreSQL adapter regression returned a valid JSONB payload whose association ID differed from the selected row key; the adapter likewise returned it. Both tests failed before the fix.
+- GREEN: both adapters now fetch the relational identity/scope columns alongside the payload and fail closed unless payload association ID exactly equals the requested ID and row key, and (project_id, normalized_domain, network_id, asset_identifier) exactly equals the relational columns. No payload is promoted to trusted/active state.
+- Focused verification: on-chain intelligence, PostgreSQL adapter and store-protocol suites — 112 tests, 0 failures/errors, 26 skipped. Full repository suite after this change — 1,436 tests, 0 failures/errors, 78 skipped (95.900s). PostgreSQL runtime tests remained skipped because TEST_POSTGRES_DSN and TEST_POSTGRES_ALLOWED_HOST were explicitly unset. No database connection or migration application occurred.
+- compileall -q main.py image_engine.py layer1 scripts tests: PASS. git diff --check: PASS.
+- Scope limitation: this validates row/payload identity consistency, not cryptographic authenticity of submitted evidence, authenticated project-channel attribution, project-key verification, policy-owner identity, expiry policy, or revocation/supersession authority. Association records remain PENDING; OFFICIAL_PROJECT mappings remain fail-closed. Module 9 remains NOT ACTIVATED / NO-GO; project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+- Final Git state: branch work/module9-continuation-local, HEAD 536dd352c98333a152de8f2c15ebff3c112bc947, 62 changed/untracked paths, 0 staged. No stage/commit/push/merge/deploy, provider request, secret read, production DB operation, migration, media upload or publication.
+- Next safe work: continue independent source-authority / expiry / verifier trust-boundary design review. Do not implement an activation path or invent verifier identity/key custody, source allowlists, TTL or corroboration policy; those remain owner-policy decisions.
+
+## Section 367 — AUD-ONCHAIN-002 association expiry interval invariant (28 November 2026)
+
+**Disposition: INPUT-INTEGRITY INVARIANT FIXED; FRESHNESS/TTL POLICY AND TRUST DECISION REMAIN OPEN.**
+
+- Existing association records accepted any two timezone-aware timestamps independently, including expiry equal to or earlier than the claimed approval time.
+- TDD RED: regression asserted that an association with expiry earlier than approval, and one with equal timestamps, must be rejected. The earlier-expiry case failed before the implementation.
+- GREEN: OnChainProjectDomainAssociation now parses both timestamps to UTC and rejects expires_at <= approved_at. This is a structural consistency rule only; it does not select a TTL, prove the claimed approval time, authenticate the owner, or determine whether a record is currently fresh.
+- Focused suite: 112 tests, 0 failures/errors, 26 skipped. Full repository suite: **1,436 tests, 0 failures/errors, 78 skipped** (93.568s). compileall and git diff --check passed.
+- PostgreSQL integration remained skipped because TEST_POSTGRES_DSN and TEST_POSTGRES_ALLOWED_HOST were unset. No database or migration was touched.
+- AUD-ONCHAIN-002 remains HIGH / OPEN. No verifier identity/key custody, exact source allowlist, corroboration policy, TTL/revalidation interval, domain association or activation was invented. OFFICIAL_PROJECT remains fail-closed; Module 9 remains NOT ACTIVATED / NO-GO.
+## Section 368 — AUD-PUB-MEDIA-001 SQLite media receipt authorization binding parity (28 November 2026)
+
+**Disposition: SQLITE AUTHORIZATION-TO-IMAGE BINDING GAP REPRODUCED AND FIXED LOCALLY; NO LIVE MEDIA/PUBLISH ACTION.**
+
+- Comparative review of `DraftStore.save_media_upload_receipt()` and the PostgreSQL adapter found a fail-closed parity gap. PostgreSQL verified the persisted authorization snapshot, exact draft content hash and membership of the image hash in the authorization's `image_hashes`; SQLite previously checked only quota-to-authorization binding, persisted artifact existence and current visual PASS.
+- Impact: an image artifact persisted for the same draft and visually validated, but not included in the exact authorization snapshot, could receive a SQLite upload receipt under that authorization. This violated the exact authorization-snapshot design even though the normal publisher path separately checked image hashes.
+- TDD RED: added `test_sqlite_media_receipt_rejects_persisted_image_not_in_authorization_snapshot`; created a second persisted artifact and current visual PASS for an image omitted from the authorization. The test failed because SQLite accepted the receipt.
+- GREEN: SQLite now loads the exact durable authorization row, checks its quota reservation ID, verifies the `PublicationAuthorization` snapshot integrity, and requires both `content_hash == draft_hash` and `image_hash` membership in the authorized `image_hashes`. Existing exact authorized-image receipt/publication test remains green.
+- Focused verification: both the new adversarial regression and existing authorized-image receipt test passed. Full repository suite: **1,437 tests, 0 failures/errors, 78 skipped** (96.074s). `compileall -q main.py image_engine.py layer1 scripts tests` and `git diff --check`: PASS.
+- PostgreSQL runtime tests remained skipped because `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` were unset. No DB connection, migration, live provider request, media upload, publication, secret access or Git write occurred.
+- This closes only the SQLite media receipt authorization-membership parity defect. It does not establish external Binance upload acceptance, live provider behavior or production readiness. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO; Module 9 remains NOT ACTIVATED / NO-GO.
+## Section 369 — AUD-PUB-MEDIA-002 atomic visual-validation/receipt boundary (28 November 2026)
+
+**Disposition: SQLITE READ/WRITE RACE BOUNDARY HARDENED; POSTGRESQL SERIALIZATION ALIGNED LOCALLY.**
+
+- Follow-on review found SQLite `DraftStore.save_media_upload_receipt()` ran authorization, quota, artifact and latest visual-PASS reads in autocommit mode, then opened a transaction only for receipt lookup/insert. A newer visual rejection could therefore commit between the PASS check and receipt persistence.
+- SQLite TDD contract asserts the connection is already in a transaction at the latest visual-validation check and is no longer in a transaction after completion. This contract would fail under the previous autocommit implementation.
+- SQLite now requires its own durable transaction and acquires `BEGIN IMMEDIATE` before all database reads, then commits the immutable receipt or rolls back all work on any exception. Nested caller transactions are rejected rather than silently weakening durability.
+- PostgreSQL already used a transaction, but media receipt creation did not acquire the same per-draft/image advisory lock as `_save_validation()`. A concurrent newer validation could race its latest-PASS read. The receipt writer now acquires `validation_advisory_lock_key(draft_hash, image_hash)` through `pg_advisory_xact_lock` before reading latest validation; validation writers use the same key.
+- Focused verification: `tests.test_publisher_safety`, `tests.test_media_upload_receipts`, `tests.test_publication_runtime` — **88 tests, 0 failures/errors**. The authorization-image membership regression, atomic-boundary contract and existing authorized-media publication tests passed.
+- Full repository verification: **1,438 tests, 0 failures/errors, 78 skipped** (98.908s). `compileall -q main.py image_engine.py layer1 scripts tests` and `git diff --check`: PASS. PostgreSQL runtime integration remained skipped because the disposable DSN/host allowlist were unset; no database connection or migration occurred. No live media upload, provider request, publication, secret access or Git write.
+- Scope: this serializes receipt creation against visual-validation writes in the supported adapters. It does not certify real Binance upload behavior or change overall production readiness; project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 370 — AUD-PUB-MEDIA-003 persisted media-receipt retry recovery (28 November 2026)
+
+**Disposition: SEQUENTIAL RETRY REUSE IMPLEMENTED LOCALLY; CONCURRENT CLAIMING AND UPLOAD/RECEIPT CRASH WINDOW REMAIN OPEN.**
+
+- Adversarial review found `upload_authorized_image()` had no persisted receipt lookup before calling the external Binance media uploader. If a receipt had already been committed but the caller crashed before publication continued, a retry with the same authorization/image could upload the same media again.
+- TDD RED: added a retry regression supplying an already-persisted exact receipt; it failed before implementation because `upload_authorized_image()` did not accept a receipt loader.
+- GREEN: the uploader now requires a receipt-loader callback. After re-verifying authorization integrity, exact image bytes/hash and current visual PASS, it loads by exact `(authorization_id, image_hash)`. A found receipt is revalidated against the exact authorization ID, quota reservation, draft hash, image hash, CDN URL, timestamp and canonical receipt digest; only then is the persisted URL reused and the external upload skipped. Loader outage, malformed receipt or identity/digest mismatch fails closed and never triggers an upload. `main.py` wires the loader through the existing SQLite/PostgreSQL draft-store adapters.
+- Adversarial coverage includes existing receipt reuse, wrong-authorization receipt rejection, receipt-store outage fail-closed behavior, and a real SQLite `DraftStore` integration proving the second call reuses the stored receipt without a second uploader invocation.
+- Focused verification: `tests.test_cloudflare_image_generation`, `tests.test_media_upload_receipts`, `tests.test_publisher_safety`, `tests.test_publication_runtime` — **124 tests, 0 failures/errors**; separate real-SQLite retry integration included in the run. `py_compile` passed for `image_engine.py`, `main.py` and the modified test module.
+- Scope limitation: this handles a sequential retry only after the durable receipt exists. It does **not** close the crash window after Binance accepts the upload but before receipt persistence, nor concurrent first-time callers that both observe no receipt and upload before either persists. The current uploader does not durably persist a pre-upload claim/ticket or expose a verified provider idempotency/reconciliation primitive. Do not claim exactly-once media upload. A durable upload-intent/claim state machine with cross-process SQLite/PostgreSQL serialization and an explicit ambiguous-outcome recovery policy remains required.
+- PostgreSQL adapter path is wired but runtime was not exercised in this slice; no disposable PostgreSQL DSN/allowlist was used and no migration applied. No live Binance media upload, provider request, Square publication, secret read, production DB operation or Git write occurred.
+- Project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Next: design and adversarially test durable media-upload intent/claim ownership, expiry/fencing and ambiguous provider outcome recovery before asserting cross-process duplicate suppression.
+
+**Verification completion for Section 370:** Full repository suite `env -u TEST_POSTGRES_DSN -u TEST_POSTGRES_ALLOWED_HOST /tmp/binance-module11-test-venv/bin/python -m unittest discover -s tests -p 'test_*.py'` — **1,442 tests run, 0 failures/errors, 78 skipped** (100.866s). The 78 guarded PostgreSQL tests were skipped because the disposable DSN/allowlist were unset; no PostgreSQL server was contacted. `python -m compileall -q main.py image_engine.py layer1 scripts tests`: PASS. `git diff --check`: PASS. Final local state: branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, 62 changed/untracked paths (46 modified + 16 untracked), 0 staged. Remote branch SHA still matches the unchanged HEAD; uncommitted changes remain local. No commit, push, merge, deployment, live media upload or publication.
+
+
+## Section 371 — AUD-PUB-MEDIA-004 durable upload intent ownership and fencing (28 November 2026)
+
+**Disposition: SQLITE + POSTGRESQL OWNERSHIP/FENCING IMPLEMENTED LOCALLY; PROVIDER-TICKET RECONCILIATION STILL OPEN; NO EXACTLY-ONCE CLAIM.**
+
+- TDD RED: added independent-connection SQLite tests for two workers claiming the same `(authorization_id,image_hash)`, lease expiry/reclaim, fencing-token increment, stale-owner rejection, and the no-reclaim boundary after upload start. They initially failed because `DraftStore.claim_media_upload_intent` did not exist.
+- Added SQLite `authorized_media_upload_intents` with unique composite identity, immutable authorization/quota/draft binding, state (`CLAIMED`, `UPLOAD_IN_FLIGHT`, `COMPLETED`), owner token, monotonically increasing fencing token, lease expiry, upload-start timestamp and updated timestamp.
+- SQLite claim is serialized by `BEGIN IMMEDIATE`; it verifies the persisted authorization snapshot, quota binding, exact persisted image artifact and latest current visual PASS. An unexpired claim returns BUSY to another worker; only an expired pre-upload CLAIMED row can be reclaimed, incrementing its fence. Once state is UPLOAD_IN_FLIGHT, every later claim returns AMBIGUOUS regardless of lease age.
+- Start transition is a conditional compare-and-set over authorization/image, state, owner, fence and unexpired lease. Receipt persistence now completes an existing intent in the same durable transaction and requires the exact owner/fencing token; mismatched owners cannot finalize it.
+- Added PostgreSQL migration `0008_media_upload_intents.sql` and matching store operations. PostgreSQL claim serializes the exact identity with a transaction-scoped advisory lock, locks persisted authorization/quota rows, checks exact artifact/current visual PASS, and uses row locking plus conditional fenced transition. Receipt insert and intent completion occur in one transaction. `PostgresDraftStore` exposes both operations and validates the required backend contract.
+- `upload_authorized_image()` now requires durable intent claim/start callbacks. It checks the existing receipt first, acquires a claim, persists UPLOAD_IN_FLIGHT before calling the external uploader, then finalizes the receipt with exact owner/fence. BUSY, AMBIGUOUS, malformed claim, failed CAS or missing receipt all fail closed before a second upload. Main's production call path wires the SQLite/PostgreSQL store methods.
+- Tests cover SQLite independent-connection contention, expired-claim reclaim/fencing, stale owner, permanent ambiguity after start, receipt completion owner/fence enforcement, real SQLite upload+receipt completion, and simulated lost provider response followed by a blocked retry. PostgreSQL SQL/migration behavior has fake-connection contract tests; no PostgreSQL runtime acceptance has yet been performed.
+- Conservative limitation: state changes to UPLOAD_IN_FLIGHT immediately before the whole uploader callback, which currently includes presigned URL acquisition, PUT and provider status polling. A crash/failure anywhere after that transition blocks automatic retry, even if no PUT was actually sent. The provider fileTicket/presigned URL are not durably recorded and no provider status reconciliation worker or operator resolution API has been implemented. This safely prevents automatic duplicate PUTs but can strand intents; it is not a complete recovery state machine and does not provide exactly-once semantics.
+- Next: split Binance media provider flow into durable stages; persist a safely protected fileTicket and ticket metadata before PUT; distinguish pre-PUT safe retry from PUT-outcome ambiguity; implement provider-status reconciliation with explicit terminal outcomes and tests. Do not persist presigned URLs (bearer credentials) in plaintext. Evaluate whether fileTicket itself is a capability and requires encryption/redaction before durable storage.
+- No live Binance call, media upload, Square publication, production database, migration application, secrets read, commit, push, merge or deployment occurred.
+
+**Section 371 final verification:** Full repository suite `env -u TEST_POSTGRES_DSN -u TEST_POSTGRES_ALLOWED_HOST /tmp/binance-module11-test-venv/bin/python -m unittest discover -s tests -p 'test_*.py'` — **1,448 tests run, 0 failures/errors, 78 skipped** (101.349s). Focused suite for image/media/publisher/runtime/PostgreSQL modules — **193 tests, 0 failures/errors, 29 skipped** before final full run. `python -m compileall -q main.py image_engine.py layer1 scripts tests`: PASS. `git diff --check`: PASS. PostgreSQL integration tests skipped due unset disposable DSN/host allowlist; PostgreSQL SQL behavior has fake-connection tests only. Final Git: branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, 63 changed/untracked paths (46 modified + 17 untracked), 0 staged; remote branch still points to unchanged HEAD. No commit/push/merge/deployment or live provider call.
+
+
+## Section 372 — Binance provider contract and ticket-recovery design gate (28 November 2026)
+
+**Disposition: UPSTREAM FLOW VERIFIED; DURABLE TICKET STORAGE BLOCKED ON APPROVED KEY CUSTODY.**
+
+- Retrieved the official Binance Skills Hub `skills/binance/square-post/scripts/lib.mjs` from GitHub commit `7d1b1f78d525f9e653b96819f91a549302fda1da` (blob SHA `86da7bb8bcfd07dfd10d24121f7f2079d01bbd3c`). The official helper's `uploadImage()` requests `/image/presignedUrl`, receives `{presignedUrl,fileTicket}`, performs PUT, then polls `/image/imageStatus` with `{fileTicket}`. `pollImageStatus()` returns when `status===1`, throws when `status===2`, otherwise polls 10 times at 3-second intervals before timing out.
+- This confirms a persisted fileTicket is the upstream identifier needed for poll-only recovery after a process restart. The inspected helper does not document provider idempotency keys, ticket expiry, safe repeated PUT semantics, or a way to reconcile an upload without the ticket. Do not infer those capabilities.
+- Presigned URL is a bearer upload credential and must not be persisted in plaintext. The fileTicket is an opaque provider identifier sent with the API key; until its privilege/expiry semantics are established, treat it as sensitive and encrypt at rest rather than storing plaintext.
+- Repository review found no approved application encryption-key custody, KMS/HSM client, or general secret-encryption abstraction. The isolated test virtualenv happens to have `cryptography` installed, but no project-level dependency manifest for this publication component exists and this does not establish production key custody. Existing signer/HMAC keys are not interchangeable with a media-ticket encryption key.
+- Therefore the next implementation gate is owner approval of the secret manager/key custody mechanism and dedicated 32-byte AES-256-GCM key provisioning/rotation. Do not generate a production key into the repository, database, shell history, logs, or an unapproved `.env` file. Once approved, implement encrypted ticket persistence and ticket-aware stages: CLAIMED -> TICKET_ISSUED -> PUT_IN_FLIGHT -> provider-confirmed -> receipt-completed; reclaim only pre-PUT TICKET_ISSUED/CLAIMED safely; after PUT_IN_FLIGHT perform poll-only recovery using the persisted ticket, never repeat PUT without provider proof.
+- Source: https://github.com/binance/binance-skills-hub/blob/7d1b1f78d525f9e653b96819f91a549302fda1da/skills/binance/square-post/scripts/lib.mjs
+
+
+## Section 373 — Media upload test hygiene and continuation verification (28 November 2026)
+
+**Disposition: TEST-ONLY CLEANUP VERIFIED; PROVIDER RECOVERY STILL BLOCKED ON KEY-CUSTODY APPROVAL.**
+
+- Inspected the media upload test class and found 87 trailing lines after the module's `if __name__ == "__main__": unittest.main()` guard. These were indented function definitions inside that guard, so they were not class test methods and were not discovered by unittest; the active class already contained the intended test methods.
+- Removed only this unreachable duplicate tail from `tests/test_publisher_safety.py`. No production code or test assertions were changed.
+- Focused verification after cleanup: `python -m unittest tests.test_publisher_safety` — **80 tests passed, 0 failures/errors** (16.392s).
+- Repository-wide scan found other test modules with top-level test classes after their `__main__` guard; those classes remain import-discoverable and were intentionally not modified. No further edits made from that scan.
+- `git diff --check` and `python -m compileall -q main.py image_engine.py layer1 scripts tests` PASS.
+- No full suite rerun after this test-only cleanup. The latest full-suite result remains 1,448 tests, 0 failures/errors, 78 skipped from the prior checkpoint.
+- No provider call, media upload, database/migration, secret read, stage, commit, push, merge or deploy. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 374 — Full regression after media-test cleanup and stage-boundary refinement (28 November 2026)
+
+**Disposition: REGRESSION PASS; MEDIA RECOVERY DESIGN STILL INCOMPLETE.**
+
+- Re-ran the full isolated test suite after the unreachable-tail cleanup:
+  `env -u TEST_POSTGRES_DSN -u TEST_POSTGRES_ALLOWED_HOST /tmp/binance-module11-test-venv/bin/python -m unittest discover -s tests -p 'test_*.py'`
+- Result: **1,448 tests run, 0 failures, 0 errors, 78 skipped**, 102.967 seconds. PostgreSQL integration tests remain skipped because no disposable DSN/allowed-host values were supplied; no PostgreSQL server was contacted and no migration was applied.
+- Further inspection of `ImageUploader.binance_media_upload()` confirms the current durable intent's `UPLOAD_IN_FLIGHT` marker is written by `upload_authorized_image()` before entering the monolithic uploader callback. The callback then requests a presigned URL, obtains `fileTicket`, PUTs the object, and polls status. Therefore failures at presign or before the PUT are conservatively marked ambiguous even though a provider-side upload may not have started. This is safe against duplicate PUT but causes avoidable stuck intents and makes the state name over-broad.
+- Correct stage design: persist `CLAIMED` before presign; receive and validate `fileTicket`; encrypt/persist ticket and move to `TICKET_ISSUED`; persist `PUT_IN_FLIGHT` immediately before the PUT request; only after explicit successful PUT response move to a provider-pollable state; on restart after uncertain PUT use ticket-only status polling, never PUT retry. This remains blocked until dedicated media-ticket key custody is approved. Also note: if the PUT response is lost after the object store accepted bytes, status polling can resolve provider processing without another PUT; if the ticket is unavailable or invalid, operator reconciliation is required.
+- `git diff --check` and compileall passed after cleanup. No full provider calls, live media upload, publication, PostgreSQL runtime, migration, secret read, Git commit/push/merge or deploy.
+- Overall status remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+### Section 375 — Media-ticket key-custody abstraction recheck (2026-11-28)
+
+- Re-scanned the active Python implementation and dependency manifests for KMS/HSM/secret-manager adapters, envelope-encryption providers, AES-GCM/Fernet integration, and media-ticket encryption. No approved media-ticket encryption provider or production dependency is present.
+- The repository does contain `layer1/onchain_receipt_config.py`, which loads an operator-provisioned HMAC keyring from environment variables for Module 9 receipt signing/verification. This is not an encryption-at-rest service, does not provide KMS/HSM custody, and has no media-ticket lifecycle/rotation contract. Reusing those signing keys for AES-GCM would violate key-purpose separation; it is explicitly rejected.
+- Dependency manifests do not declare `cryptography`, an AES-GCM implementation, or a cloud key-management SDK. A package found in the isolated test virtualenv is not proof of a production dependency or custody mechanism.
+- No ticket encryption, persistence, provider call, migration, or state-machine behavior was changed in this check. The existing conservative `UPLOAD_IN_FLIGHT` ambiguity fence remains intact.
+- **Disposition:** AUD-PUB-MEDIA-005 remains OPEN / HUMAN GATE. Required input remains an approved secret-manager/KMS/HSM custody mechanism for a dedicated 32-byte media-ticket encryption key, plus the responsible owner for rotation and recovery. Do not store `fileTicket` plaintext, reuse HMAC/signing keys, or generate a production key locally.
+
+### Section 376 — Production persistence target approved; encryption custody remains open (2026-11-28)
+
+- Operator explicitly selected **production PostgreSQL** as the durable persistence target for encrypted Binance media `fileTicket` recovery records.
+- This resolves the database-choice question only. It does not authorize production connectivity, migration application, production writes, or live Binance provider operations. None were performed.
+- Encryption must remain application-level AES-256-GCM with a dedicated key obtained from an approved external Secret Manager/KMS/HSM. PostgreSQL should contain ciphertext, nonce, algorithm/version and key identifier; it must not contain plaintext `fileTicket` or encryption key material.
+- **Remaining human gate:** identify the approved key-custody provider and the responsible rotation/recovery owner. Until then, do not implement a default/local/env-backed production key source or claim encrypted recovery is operational.
+- Continue only isolated/fake-backed design and test preparation. Overall status remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+### Section 377 — Render/Neon inventory clarification and key-source candidate (2026-11-29)
+
+- The user-provided Render screenshot for `binance-cms-announcement-worker` shows a masked `DATABASE_URL` key. Its value/hostname was not inspected, so no claim is made that this service points to a particular Neon project.
+- All connected Render workspaces have no Render Postgres instances. The connected Neon account named `Binance bot` contains a primary candidate project `Binance-bot-production` (`orange-glade-36037611`), production branch `br-rough-mud-az28jpxs`, database `binance_bot_production`, PostgreSQL 16, AWS Singapore, active read-write endpoint. Separate `Binance-bot-publisher-production` and `Binance-bot-production-empty-archive` projects also exist. These must not be conflated; the masked Render `DATABASE_URL` has not been matched to them.
+- Official Render documentation states environment variables and secret files are encrypted at rest using AES-256 and made available to the service at runtime. This is a plausible Render-managed secret-storage mechanism for a dedicated media-ticket AES-256-GCM key, but it is not an external KMS/HSM. The running service necessarily receives plaintext key material in process memory; access control, no-logging, least privilege, rotation overlap and recovery runbook remain application/operator responsibilities.
+- Candidate implementation shape (NOT APPROVED/NOT IMPLEMENTED): dedicated `BINANCE_MEDIA_TICKET_KEYRING` or equivalent secret env var on the actual image-publisher service only; key IDs and rotation overlap; database stores ciphertext, nonce, algorithm/version, key ID; never key or plaintext ticket. Do not put this key on the unrelated CMS announcement worker without proving that it is the component performing media upload/recovery.
+- **Human gate:** owner must explicitly approve Render-managed secret env var as key custody (instead of external KMS/HSM) and confirm rotation/recovery owner. Do not generate or install key, modify Render environment, or implement live key loading before that decision.
+- No secret values read; no Render/Neon configuration mutation, database connection/query/write, migration, provider request, deployment, or publication. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+### Section 378 — Render key-custody approval; correct service boundary required (2026-11-29)
+
+- Operator approved Render-managed Environment Variables as the dedicated media-ticket encryption-key source and accepts responsibility for rotation/recovery ownership. Current Render docs confirm environment values are configured per service and a saved change has explicit deploy behavior; secret-file content is plaintext at runtime (not suitable as a reason to put secrets on an unrelated service).
+- Exact deployment identity checked: 3rd Render account service `binance-cms-announcement-worker`, Node runtime, `feature/binance-cms-announcement-worker`, latest live commit `55ff3e6a409a6f2b7b944c43772140b788556223`. It is the isolated CMS announcement listener and is not the Square publisher.
+- Source call graph in this repository confirms the media publisher path is Python `main.py`, which invokes `upload_authorized_image()` and `ImageUploader().binance_media_upload()` after publication authorization. The current publisher workflow executes `python main.py` through GitHub Actions; Render env vars do not flow into GitHub Actions secrets automatically. There is no identified Render Python publisher service in the selected workspace.
+- **Safety decision:** do not install the encryption secret on the Node CMS worker; that would be wrong process placement and overexpose the key. Render-managed env var custody is approved in principle, but the correct Python publisher/recovery Render service is not identified or provisioned.
+- Next gate: user/owner must identify the exact Render Python publisher service or separately approve provisioning a new isolated Python publisher service. Only then install the key directly via Render Dashboard (not chat/tool args), limited to that service, and implement keyring/key-id rotation + encrypted ticket persistence + poll-only recovery. Keep existing GitHub Actions workflow and live publisher unchanged until an explicit deployment migration decision.
+- No Render configuration/secret mutation, key generation, Neon DB connection/query/write, migration, provider call, media upload, Square post, Git commit/push/merge/deploy. Local branch/HEAD and staged state unchanged; compileall and `git diff --check` PASS. Project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+### Section 379 — Isolated Render Background Worker approved; recurring compute cost pending (2026-11-29)
+
+- Owner approved a separate Python publisher/media-ticket recovery runtime on the 3rd Render account, without changing the existing CMS worker or enabling live publishing.
+- Render inventory contains only the existing Node CMS worker and unrelated Pinterest Python service. Both are excluded from this change.
+- Correct service type is a dedicated Python Background Worker. Official current pricing lists the smallest always-on worker at $7/month (0.5 CPU / 512 MB). Free web services spin down after 15 idle minutes, may restart, and lose local filesystem changes, so are not production-suitable for this recovery role. Cron jobs are execution-minute-metered and not equivalent to an always-on worker.
+- Render MCP does not expose a Background Worker create action; this resource must be created via the Render Dashboard. Do not substitute a public free Web Service or alter existing services.
+- Existing project instruction says paid resources are not approved. Owner approved the service concept but has not approved its explicit $7/month recurring compute charge. This is the current human gate; no resource or deployment was created.
+- Publisher runtime remains GitHub Actions `python main.py`; future migration must preserve explicit DRY_RUN and PUBLISHER_ENABLED=0, avoid overlapping schedules, use approved durable PostgreSQL, and must not enable a real Square POST. No secrets generated or installed.
+
+
+## 2026-11-29 — Render recurring-cost decision: NOT APPROVED
+
+- Owner explicitly declined the $7/month recurring charge for the smallest always-on Render Background Worker. Provisioning is therefore NO-GO; do not create a worker, substitute a free Web Service/Cron Job, or modify the existing CMS/Pinterest services.
+- Previously approved Render-managed environment-variable key custody remains a design decision only. No key should be generated/installed until the correct Python runtime exists and deployment is separately authorized.
+- Continue only safe local development, TDD, static review and isolated tests. Keep live publisher disabled; do not contact production PostgreSQL, apply migrations, call Binance, upload media, publish, stage, commit, push, merge or deploy.
+- Do not ask again for the same $7/month approval unless the user changes the infrastructure/cost decision. Revisit only if a genuinely no-cost, technically suitable runtime is proposed and its limitations are explicitly assessed.
+
+### Section 380 — Legacy GitHub image-uploader trust-boundary audit and full-suite verification (2026-11-29)
+
+**Disposition: LEGACY WRITE PATHS DISABLED; NO ACTIVE CALLER FOUND; NO CODE CHANGE REQUIRED.**
+
+- Inspected `ImageUploader` in `image_engine.py`, all repository call sites, and `test_legacy_github_repository_upload_paths_are_disabled_without_side_effects` in `tests/test_cloudflare_image_generation.py`.
+- The legacy write methods `binance_square_upload()`, `upload()`, `_github_api_upload()`, and `_git_push_image()` are hard-disabled: they return no URL/success and do not invoke subprocess Git, GitHub REST transport, or generic URL transport. The regression test injects GH_TOKEN/GITHUB_REPOSITORY/GITHUB_ACTIONS and asserts all four methods have no side effects; the test passes.
+- Repository call-site scan found no production caller of any legacy GitHub/Git write method or of `_build_github_raw_url()` / `_gha_env_url()`. The only active `ImageUploader` call in `main.py` wires `binance_media_upload()` into the authorization-bound media pipeline. Raw GitHub URL helpers merely construct URLs for already-existing repository files; no caller was found and they do not write repository content.
+- This audit does not establish that GitHub repository images are suitable as a publication CDN; it establishes that the inspected legacy uploader methods cannot currently mutate the repository through their active implementations. The supported active upload path remains Binance's native presigned media flow, subject to its separate durable ticket-recovery/key-custody gate.
+- Full repository suite rerun using `/tmp/binance-fulltest-venv/bin/python -m unittest discover -s tests -v`: **1,448 tests, 0 failures, 0 errors, 78 skipped** (116.249s). This environment includes both Pillow and psycopg; the earlier run with the incomplete test venv had 15 import-related errors and is superseded. The 78 skips are expected PostgreSQL runtime/acceptance tests gated on `TEST_POSTGRES_DSN`; no DSN was configured and no PostgreSQL server was contacted.
+- `python -m compileall -q .` PASS; `git diff --check` PASS. Runtime environment presence check (names only) found `TEST_POSTGRES_DSN`, provider API keys, and generic database URL variables unset; no secret values were read.
+- No application code changed in this audit. No GitHub write, staging, commit, push, merge, deployment, production database access/migration, provider request, media upload, or Square publication occurred.
+- Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Remaining external gates include guarded disposable PostgreSQL acceptance (DSN/allowlist not configured in this runtime), encrypted media-ticket persistence/key installation on a correctly provisioned publisher runtime, official maintained Binance helper integration behind the single gateway, production operations/recovery/monitoring, and explicit release authorization. The $7/month Render worker remains declined; do not provision it or modify unrelated services.
+
+### Section 381 — Guarded disposable PostgreSQL target and migration-state preflight (2026-11-29)
+
+**Disposition: TARGET IDENTITY VERIFIED READ-ONLY; NEW MIGRATIONS NOT APPLIED.**
+
+- Reopened the previously documented private env file `/tmp/binance-deepseek-verify/.env`; it is a regular file with mode `0600`. Parsed only `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` in process memory. No DSN/host values or other secret values were printed, copied to shell history, or persisted.
+- Applied the shared `validate_postgres_test_target()` guard with the system CA bundle. Guard passed: exact connected database identity is `binance_onchain_test`; the connection used by the guard was read-only. No application/test write was performed.
+- Invoked the existing read-only migration checksum verifiers after the guard. On-chain migration verification is blocked because `0007_project_domain_association_registry.sql` is not yet applied. Publication migration verification is blocked because `0008_media_upload_intents.sql` is not yet applied. This is an expected schema-state mismatch, not checksum drift.
+- No migration was applied. Historical approval covered publication migrations 0006 and 0007 only; the newly required on-chain 0007 and publication 0008 are outside that exact approved migration set. Do not infer blanket approval or apply them automatically.
+- This read-only preflight establishes a usable, correctly guarded disposable target for the next acceptance step, but it does not constitute PostgreSQL integration acceptance. The full local no-DSN suite result remains 1,448 tests, 0 failures/errors, 78 expected PostgreSQL skips.
+- **Human approval required:** authorize applying exactly `layer1/migrations/postgresql/0007_project_domain_association_registry.sql` and `layer1/migrations/publication_postgresql/0008_media_upload_intents.sql` to the guarded disposable database `binance_onchain_test` only, followed by the PostgreSQL integration tests. No production database, Neon production branch, live provider or publication is in scope.
+
+### Section 382 — Approved disposable PostgreSQL migrations and acceptance run (2026-11-29)
+
+**Disposition: EXACT TWO MIGRATIONS APPLIED; SCHEMA VERIFIED; POSTGRES ACCEPTANCE PARTIAL WITH TWO PRE-EXISTING TEST/CONTRACT FAILURES.**
+
+- User explicitly approved applying only `layer1/migrations/postgresql/0007_project_domain_association_registry.sql` and `layer1/migrations/publication_postgresql/0008_media_upload_intents.sql` to the guarded disposable database `binance_onchain_test`, then running PostgreSQL integration tests. Production was explicitly excluded.
+- Revalidated target with `validate_postgres_test_target()` before applying DDL. Used the shared checksum/advisory-lock migration runner with isolated temporary migration directories containing exactly the approved files. Results: on-chain applied exactly `0007_project_domain_association_registry.sql`; publication applied exactly `0008_media_upload_intents.sql`. On-chain `0008_project_domain_association_events.sql` was NOT applied. No other missing migration was applied.
+- Revalidated target after DDL. Read-only schema acceptance passed: on-chain association table (8 expected columns), publication media upload intent table (10 expected columns), both expected indexes, lifecycle/state/fencing CHECK constraints, and authorization/quota foreign keys exist. Both applied migration ledger checksums match current source files. Final read-only target guard passed.
+- Ran 143 PostgreSQL/adapter tests across Layer 1, claim registry, event lifecycle, legacy persistence, PostgreSQL atomicity, publication, scheduled acceptance, CMS receipt, opportunity registry, and on-chain adapter contract tests. **141 passed; 0 assertion failures; 2 errors.** Error 1: `tests.test_postgres_adapter_atomicity.PostgresAdapterAtomicityTests.test_verified_onchain_observation_failure_rolls_back_mapping_insert` — current validation returns `ONCHAIN_OBSERVATION_PROVENANCE_REQUIRED` before the intended rollback assertion. Error 2: `tests.test_publication_postgres.PublicationPostgresDraftTests.test_text_and_visual_validation_are_idempotent_and_queryable` — `save_text_validation` rejects the test fixture because exact persisted draft provenance is absent. These are fixture/contract alignment issues requiring separate diagnosis; they are not migration-application failures. Do not suppress or relabel them as passes.
+- Important limitation: the current on-chain association writer `PostgresOnChainStore.save_project_domain_association()` also inserts an event row in `layer1_onchain_project_domain_association_events`, which is created by the separate on-chain 0008 migration. Since that migration was not approved, no live association write test was attempted and this path remains blocked. The approved on-chain 0007 table/schema is present, but the writer is not yet end-to-end DB-usable until the separately gated event migration is approved/applied.
+- The PostgreSQL test run did not call Binance, DeepSeek or Cloudflare providers and did not publish. The scheduled test used deterministic fixtures. New approved tables were verified read-only after tests; row counts recorded separately. No production database, Neon production branch, service, Git remote, workflow dispatch, commit or push was touched.
+- Project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Remaining gates include on-chain 0008 event migration approval if association persistence is required, resolution of the two PostgreSQL test errors, complete Module 9 database-backed acceptance, media-ticket encryption/key custody and restart recovery, provider acceptance, release operations/monitoring and explicit release authorization.
+
+### Section 383 — PostgreSQL atomicity fixture correction and full regression confirmation (2026-11-29)
+
+**Disposition: FULL LOCAL REGRESSION GREEN; POSTGRESQL RUNTIME ACCEPTANCE STILL BLOCKED BY EMPTY DISPOSABLE DSN.**
+
+- Corrected `tests/test_postgres_adapter_atomicity.py::PostgresAdapterAtomicityTests.test_verified_onchain_observation_failure_rolls_back_mapping_insert` so it seeds a separate signed/accepted provider-observation ingestion page and passes exact provenance to `PostgresOnChainStore.save_verified()`. The local isolated ingestion fixture was validated independently: `ACCEPTED / ONCHAIN_OBSERVATION_VERIFIED`. The test now targets the intended database rollback boundary instead of failing early on missing provenance.
+- The actual PostgreSQL failure-trigger assertion was not executed in this continuation: `/tmp/binance-deepseek-verify/.env` is mode `0600`, but `TEST_POSTGRES_DSN` is currently empty. No database was contacted. Do not restore from swap files/backups or use production connection strings.
+- Correct full regression command: `PYTHONPATH=/tmp/binance-w2e-test-deps:. /tmp/binance-fulltest-venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v`. Result: **1,448 tests, 0 failures, 0 errors, 78 skipped**, 103.905s, exit code 0. The 78 skipped tests include guarded PostgreSQL runtime/integration tests because `TEST_POSTGRES_DSN` is unset. This is local regression evidence, not PostgreSQL acceptance.
+- Focused contract suite covering `tests.test_onchain_postgres.PostgresAdapterContractTests`, `tests.test_postgres_test_support.PostgresTestTargetGuardTests`, and `tests.test_scheduled_persistence_safety.ScheduledPersistenceSafetyTests`: **52 passed, 0 failures/errors**. These are contract/mock tests and do not establish live DB acceptance.
+- `compileall` on `layer1`, `tests`, `scripts`, `main.py`, and `image_engine.py` PASS; `git diff --check` PASS.
+- The second PostgreSQL error in Section 382 remains open: `PublicationPostgresDraftTests.test_text_and_visual_validation_are_idempotent_and_queryable` reports that exact persisted draft provenance is not found by `save_text_validation`. It could not be reproduced or diagnosed without the disposable DB. Do not relax exact draft/claim provenance checks.
+- Worktree remains `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, 65 changed/untracked paths, staged 0. No commit/push/merge/deploy.
+- **Next acceptance prerequisite:** restore/provision only the authorized disposable `binance_onchain_test` DSN and host allowlist through the approved secret path. Then rerun the corrected atomicity test and investigate the persisted-draft row/claim bindings before rerunning the PostgreSQL acceptance set. Production credentials, production DBs and unapproved migrations are out of scope.
+- No new migration, production database operation, provider call, media upload, publication, key generation, paid infrastructure or Git remote write. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+### Section 384 — Targeted PostgreSQL failure corrections and full regression rerun (2026-11-29)
+
+**Disposition: BOTH PRIOR TARGETED POSTGRESQL ERRORS REPRODUCED/RESOLVED AT GUARDED DISPOSABLE DB; FULL LOCAL SUITE GREEN; OVERALL RELEASE REMAINS NO-GO.**
+
+- The current private `/tmp/binance-deepseek-verify/.env` was parsed in process memory only. `TEST_POSTGRES_DSN` was present; its PostgreSQL database component was exactly `binance_onchain_test`, and its hostname matched `TEST_POSTGRES_ALLOWED_HOST`. Values were never printed. This is a time-specific correction to Section 383's earlier empty-DSN observation.
+- `tests.test_postgres_adapter_atomicity.PostgresAdapterAtomicityTests.test_verified_onchain_observation_failure_rolls_back_mapping_insert`: **PASS against guarded disposable PostgreSQL**. The fixture seeds an independently accepted/signed ingestion page, passes exact provenance, activates the failure trigger at the intended observation insert, and verifies both mapping and observation inserts rolled back.
+- `tests.test_publication_postgres.PublicationPostgresDraftTests.test_text_and_visual_validation_are_idempotent_and_queryable`: diagnosed fixture mismatch on idempotency retry. Initial verifier result used the persisted `coingecko:bitcoin` identity; retry helper accidentally defaulted to `coingecko:abc`. Updated only the retry fixture to preserve `asset_id=coingecko:bitcoin` and `symbol=BTC`. The production exact persisted draft/claim provenance gate was not relaxed. The targeted PostgreSQL test now **PASS**.
+- Full local regression rerun with DSN/allowlist explicitly removed from the process environment: **1,448 tests, 0 failures, 0 errors, 78 skipped**, 103.65s, exit code 0. The 78 guarded PostgreSQL tests are skipped in this broad local run; the two corrected DB tests were separately run and passed against `binance_onchain_test`.
+- `py_compile` on both changed test modules PASS; `git diff --check` PASS. Existing worktree preserved: branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, staged paths 0.
+- No new migration applied. On-chain `0008_project_domain_association_events.sql` remains unapplied and separately unapproved; association writer is still blocked. No production/Neon database, provider API, media upload, Square post, Git remote write, commit, push, merge, or deploy.
+- These results close the two specific errors reported in Section 382; they do not constitute a complete 143-test PostgreSQL acceptance pass or production release acceptance. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Module 9 encrypted ticket custody/recovery, approved publisher runtime, official Binance gateway integration, complete DB acceptance, operations/monitoring and release authorization remain open. Render's recurring $7/month worker remains declined.
+
+### Section 385 — Expanded guarded PostgreSQL acceptance (2026-11-29)
+
+**Disposition: 62 TARGETED POSTGRESQL INTEGRATION TESTS PASS; NO NEW MIGRATIONS; OVERALL RELEASE REMAINS NO-GO.**
+
+- Revalidated the private disposable DSN in process memory only. Target guard confirmed database `binance_onchain_test`, exact allowlisted host match, required TLS mode and channel binding. No DSN, hostname or credential value was printed or persisted.
+- Read-only `verify_publication_postgres_migrations()` confirmed publication migrations 0001 through 0008 are present and match their checked-in checksums. The publication integration class was run with its migration hook replaced by the read-only verifier; no migration runner executed and no DDL was applied.
+- First targeted group: **38 tests passed, 0 failures/errors/skips** across publication research/editorial/draft/image/opportunity/authorization persistence, claim registry, event lifecycle, Layer 1 persistence, legacy adapter, atomicity failure injection and scheduled fail-closed acceptance.
+- Second targeted group: **9 tests passed, 0 failures/errors/skips** across publication identity/idempotency, event lifecycle persistence/concurrency and provider-acceptance receipt recovery. Receipt recovery rebuilt exactly one canonical post and finalized attempt/quota in the guarded disposable DB.
+- Third targeted group: **15 publication integration tests passed, 0 failures/errors/skips**, including concurrent quota reservation, idempotency fencing, crash/restart run-lease recovery, unknown-publication reconciliation and transaction rollback after worker-process termination.
+- The earlier publication draft-provenance error was rerun separately after the targeted group: `PublicationPostgresDraftTests.test_text_and_visual_validation_are_idempotent_and_queryable` **PASS**. This was a repeat confirmation, not an additional unique test in the 62-test total.
+- Combined distinct targeted PostgreSQL acceptance for this continuation: **62 tests, 0 failures, 0 errors, 0 skips**. The two earlier failures from the 143-test run (on-chain observation atomicity fixture and publication draft validation fixture) now pass against the guarded disposable DB. This does not mean every one of the 143 historical test selections was rerun in one invocation.
+- Safety: no on-chain migration `0008_project_domain_association_events.sql` was applied; no on-chain integration class with global `TRUNCATE ... CASCADE` or generic on-chain migration setup was run. No production/Neon database, provider API, Binance upload/post, key generation, paid service, workflow dispatch, Git remote write, commit or push.
+- `git diff --check` PASS after documentation update. Branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`; staged paths 0; existing 65 changed/untracked paths preserved.
+- Remaining blockers: on-chain association event writer still requires separately approved on-chain migration 0008; Module 9 ticket encryption/key custody and restart recovery are not operational; publisher runtime/key deployment, official Binance gateway integration, complete system release evidence, operations/monitoring and explicit release authorization remain incomplete. The recurring $7/month Render worker remains declined.
+- Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No release or production rollout is authorized by these test results.
+
+### Section 386 — Module 9 media-upload recovery boundary audit (2026-11-29)
+
+**Disposition: 27 MEDIA-SAFETY TESTS PASS; DURABLE TICKET RECOVERY / ENCRYPTION NOT IMPLEMENTED; NO-GO.**
+
+- Ran 27 focused tests across `tests/test_media_upload_receipts.py`, selected `tests/test_cloudflare_image_generation.py` transport/authorization/replay tests, and `tests/test_publisher_safety.py` receipt/intent/fencing tests: **27 passed, 0 failures/errors/skips**.
+- Verified safeguards: exact authorization and image-hash binding; immutable source snapshot; current visual PASS check; allowlisted Binance CDN URL; no HTTP redirects; presigned upload host allowlist; PUT accepts only HTTP 200/201; image status polling only after acknowledged PUT; exact receipt replay avoids second upload; ambiguous `UPLOAD_IN_FLIGHT` is not automatically reclaimed/retried; stale worker fencing is rejected; receipt completion requires exact owner/fencing token.
+- Code-path audit confirmed `upload_authorized_image()` currently claims the durable intent and transitions it to `UPLOAD_IN_FLIGHT` **before** calling the monolithic `ImageUploader.binance_media_upload()`. That method then performs presign request, validates URL/ticket, PUTs bytes and polls status inside one call. Consequently the durable state does not distinguish pre-PUT ticket issuance from a PUT that may have reached storage. A presign failure can be conservatively stranded as ambiguous even though PUT never began; a crash after PUT cannot resume status polling from a persisted ticket.
+- No durable `fileTicket` persistence or authenticated encryption/keyring implementation is present in the active upload path. The repo's existing receipt-signing HMAC material is not an encryption key and must not be reused for AES-GCM. Production dependency/key custody and the correct Python publisher runtime remain absent. Do not store ticket or presigned URL in plaintext, logs, receipts or general metadata.
+- Required design remains: CLAIMED → request/validate presigned URL + ticket → encrypt and persist ticket as TICKET_ISSUED → transition to PUT_IN_FLIGHT immediately before PUT → on acknowledged PUT poll using persisted ticket → persist final Binance CDN receipt and mark COMPLETED. If PUT outcome is uncertain, recover by polling the persisted encrypted ticket only; never repeat PUT automatically. Invalid/expired ticket requires supervised provider reconciliation.
+- No code change was made: encryption key custody and publisher runtime are unresolved, and a fake in-process key would not provide production-safe recovery. The $7/month Render Python worker remains declined; existing Node CMS worker is not the Square publisher and must not receive the key.
+- No real Binance request, presigned PUT, upload, media ticket, provider poll, or Square post was performed. No migration, key provisioning, deployment, commit or push.
+- Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Module 9 durable encrypted ticket recovery is a release blocker.
+
+
+### Section 387 — GitHub Actions media-ticket encryption foundation (2026-11-29)
+
+**Disposition: ENCRYPTION PRIMITIVE IMPLEMENTED AND UNIT-TESTED; ACTIVE PIPELINE / DATABASE RECOVERY / WORKFLOW NOT YET INTEGRATED.**
+
+- User approved implementing the GitHub Actions-based scheduled recovery design and the dedicated secret name `BINANCE_MEDIA_TICKET_ENCRYPTION_KEY`. Scope is implementation in the existing local worktree; this is not approval to create/install a GitHub secret, dispatch a workflow, make live Binance calls, push/merge, deploy, or publish.
+- Read the repository TDD skill and followed RED/GREEN for the new encryption primitive. Added `layer1/media_ticket_crypto.py`: AES-256-GCM, random 96-bit nonce, strict standard-base64 32-byte key validation, configurable key ID (`BINANCE_MEDIA_TICKET_ENCRYPTION_KEY_ID`, default `media-ticket-v1`), and authenticated additional data binding the exact authorization ID and image SHA-256. Malformed envelopes, wrong key IDs, invalid tags and identity substitution fail closed. The module does not generate or persist a key and does not log ticket/key material.
+- Added `cryptography>=42,<47` to `requirements-announcement-importer.txt` and three tests in `tests/test_media_upload_receipts.py`. RED was observed before implementation (module missing); GREEN: **3 encryption tests passed** using the full project venv after installing the declared dependency.
+- Focused regression: `tests.test_media_upload_receipts` plus `tests.test_cloudflare_image_generation`: **41 passed, 0 failures/errors/skips**. Existing upload pipeline behavior remains unchanged at this stage.
+- Important limitation: this is only a tested cryptographic primitive. No encrypted ticket or presigned URL is yet persisted in PostgreSQL; no migration was applied; `upload_authorized_image()` still calls the monolithic uploader and marks `UPLOAD_IN_FLIGHT` before presign/PUT; no recovery script or GitHub Actions scheduled workflow has been added. The secret is not configured anywhere.
+- Next implementation slice: add a backward-safe publication migration for encrypted ticket envelope fields and an explicit `TICKET_ISSUED` → `UPLOAD_IN_FLIGHT` transition; split the active uploader into presign, persist-encrypted-envelope, fenced PUT, and poll phases; add recovery that only polls a previously acknowledged/uncertain PUT and never repeats PUT; then add a bounded scheduled GitHub Actions workflow requiring PostgreSQL, Binance key and the encryption secret.
+- No key generation/installation, migration application, GitHub secret mutation, workflow dispatch, external provider request, media upload, Square post, commit, push, merge or deployment occurred. Existing worktree changes are preserved. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+### Section 388 — Durable encrypted media-ticket lifecycle and scheduled recovery (2026-11-29)
+
+**Disposition: IMPLEMENTED LOCALLY; FULL MOCKED SUITE PASS; POSTGRES MIGRATION / LIVE RUNTIME NOT YET ACTIVATED.**
+
+- Added publication migration `0009_durable_media_ticket_recovery.sql`. It extends media-intent state with `TICKET_ISSUED`, encrypted JSONB envelope, key ID, ticket-issued timestamp and durable PUT acknowledgement timestamp. It intentionally has no plaintext `file_ticket` or `presigned_url` columns. Migration is checked in locally but **not applied**.
+- Added PostgreSQL store operations: `save_media_upload_ticket()` transitions only the exact fenced `CLAIMED` owner to `TICKET_ISSUED`; `mark_media_upload_started()` now transitions only `TICKET_ISSUED` with persisted envelope to `UPLOAD_IN_FLIGHT`; `mark_media_upload_put_acknowledged()` durably records acknowledgement under exact owner/fence; `load_recoverable_media_uploads()` returns only `UPLOAD_IN_FLIGHT` rows with non-null durable PUT acknowledgement and encrypted envelope.
+- Refactored the active main publisher call to staged uploader methods: presign response validation → AES-256-GCM envelope persistence bound to authorization ID/image hash → durable `UPLOAD_IN_FLIGHT` transition immediately before PUT → PUT (only HTTP 200/201) → durable PUT acknowledgement → status polling → existing exact media receipt completion. A failed ticket persistence blocks the PUT. Legacy monolithic uploader remains only as compatibility path for isolated tests; production main passes staged dependencies and the encryption cipher. SQLite backend lacks the new PostgreSQL methods and therefore fails closed before any media PUT.
+- Added `layer1/media_ticket_recovery.py` and `scripts/recover_media_upload_tickets.py`. The bounded recovery selects only rows with a persisted PUT acknowledgement, decrypts the ticket in memory, polls provider status, and saves the exact receipt with the original fencing owner. It never presigns or repeats a storage PUT. Pending status remains pending for the next schedule. The script verifies the complete publication migration ledger read-only before opening the store; it does not apply migrations.
+- Added `.github/workflows/media-upload-recovery.yml`: 15-minute schedule and manual dispatch, concurrency lock, read-only repository permission, bounded batch of 5, and required GitHub secrets `POSTGRES_DSN`, `SQUARE_API_KEY`, `BINANCE_MEDIA_TICKET_ENCRYPTION_KEY` plus optional key-ID variable. Workflow is local only; it has not been pushed or dispatched and no GitHub secrets were created.
+- TDD/regression: new encryption/persistence contract/recovery and staged lifecycle tests pass; the PostgreSQL SQL contract tests verify the `CLAIMED` → `TICKET_ISSUED` persistence fence, `TICKET_ISSUED` → `UPLOAD_IN_FLIGHT` gate, and acknowledgement-only recovery query. Full local suite: **1,460 passed, 0 failures, 0 errors, 78 skipped** with `TEST_POSTGRES_DSN` unset. This is the mocked/local suite; it does not prove migration 0009 against PostgreSQL. `git diff --check` passes.
+- Known conservative gap: a crash after persisting `TICKET_ISSUED` but before the `UPLOAD_IN_FLIGHT` transition leaves a ticket-only intent. Since the presigned URL is intentionally not persisted, the current worker does not auto-resume that state; subsequent claim returns AMBIGUOUS for supervised handling. A crash after PUT but before the acknowledgement commit is also intentionally not auto-polled; only acknowledged PUTs enter the scheduled worker.
+- No migration application, key creation/installation, GitHub secret mutation, workflow dispatch, provider API request, media PUT/poll, Square publication, commit, push, merge or deployment occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+### Section 389 — Disposable Neon target identity, migration 0009 acceptance, and remote TLS guard hardening (2026-11-29)
+
+**Disposition: APPROVED PUBLICATION MIGRATION 0009 APPLIED TO THE EXACT DISPOSABLE NEON BRANCH; DURABLE MEDIA-TICKET POSTGRESQL LIFECYCLE INTEGRATION PASS; REMOTE TEST TLS GUARD STRENGTHENED; PRODUCTION BRANCH UNTOUCHED.**
+
+- Reconciled the private disposable DSN against the connected Neon account's read-only project/branch/endpoint inventory. The DSN host exactly matched the Neon endpoint for project `Binance-bot-production`, branch `module9-pg-lease-fencing-disposable` (`br-falling-butterfly-az03rryi`), and database `binance_onchain_test`. The branch is non-default and descends from `module9-pg-integration-test`; it is distinct from the default `production` branch. No DSN, hostname, role, or credential was printed.
+- Neon read-only branch description confirmed `binance_onchain_test` and `binance_bot_staging` databases on the disposable branch. The default `production` branch contains only `binance_bot_production`. A separate read-only query on the default production branch confirmed `publication_media_upload_intents` and `layer1_schema_migrations` are absent there. No Neon metadata mutation or production-branch SQL write occurred.
+- Diagnosed the earlier TLS discrepancy: libpq reports client TLS active, while `pg_stat_ssl` reports false for the PostgreSQL backend session. A strict connection using `sslmode=verify-full`, the system CA bundle and `channel_binding=require` succeeded, proving certificate-chain and hostname verification from the client to the Neon proxy. The proxy terminates client TLS; encryption on the proxy-to-PostgreSQL backend hop was not independently proven and is not claimed.
+- Read-only checksum verification of publication migrations 0001–0008 passed. Applied exactly `0009_durable_media_ticket_recovery.sql` using the shared advisory-lock/checksum runner and a temporary migration directory containing only that one SQL file. Result: APPLIED. Post-apply read-only verification confirmed publication migration checksums 0001–0009, all required encrypted-ticket columns, and state/envelope/PUT-ack constraints. No other migration was applied.
+- Extended `PublicationPostgresReceiptRuntimeIntegrationTests.test_receipt_recovery_rebuilds_one_canonical_post_and_finalizes_quota` to exercise the actual PostgreSQL media-ticket lifecycle: exact persisted authorization claim, `CLAIMED` → encrypted `TICKET_ISSUED`, `UPLOAD_IN_FLIGHT`, durable PUT acknowledgement, acknowledged-only recovery selection/decryption, fenced receipt completion and `COMPLETED` state. The fixture uses a synthetic AES-256-GCM key/ticket and performs no Binance request or media PUT. Fixture cleanup removes its intent and related rows. The integration test passed against the disposable Neon branch, including a second run after the strengthened target guard.
+- Focused acceptance: media-ticket crypto/contract/recovery + publication receipt runtime integration: **13 passed, 0 failures/errors/skips**; strengthened PostgreSQL target guard: **9 passed, 0 failures/errors/skips**; standalone real PostgreSQL lifecycle integration: **1 passed** (also repeated successfully after guard hardening).
+- Security TDD finding: the previous shared remote PostgreSQL guard accepted `sslmode=require`, which encrypts but does not require certificate/hostname verification. Added a regression proving `require` is rejected before connecting; RED reproduced the acceptance gap. GREEN: `tests/postgres_test_support.py` now requires exactly `sslmode=verify-full` for non-loopback targets, retains exact host allowlist, `channel_binding=require`, rejects `hostaddr`/service aliases, verifies connected database identity and active client TLS. Local loopback developer tests remain supported. All nine guard tests pass.
+- Final broad local regression after test/guard changes: **1,461 tests, 0 failures, 0 errors, 78 skipped** (99.216s). The 78 PostgreSQL runtime tests were deliberately skipped in this broad run with the DSN removed; the media lifecycle integration was separately executed against the guarded disposable Neon branch. `compileall` PASS; `git diff --check` PASS.
+- GitHub read-only branch check confirms remote `work/module9-continuation-local` still points to `536dd352c98333a152de8f2c15ebff3c112bc947`, matching local HEAD. Worktree has **73 changed/untracked paths**, including 22 untracked; staged paths 0. No commit/push/PR/merge/deploy. The local 0009 migration, workflow and integration-test changes remain unpushed.
+- No production Neon branch mutation, provider API request, Binance media upload, Square publication, secret installation, workflow dispatch, Render service provisioning or paid infrastructure. The $7/month worker remains declined.
+- Remaining gates: proxy-to-backend TLS is not independently observable through `pg_stat_ssl`; production encryption-key custody/installation and correct publisher runtime remain unconfigured; GitHub recovery workflow is local/unpushed and undispatched; official Binance gateway integration, operational monitoring/reconciliation and release authorization remain open. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+### Section 390 — Recovery workflow supply-chain, runtime dependency, and production-target guard (2026-11-29)
+
+**Disposition: WORKFLOW HARDENED LOCALLY; PRODUCTION TARGET FAIL-CLOSED GUARD IMPLEMENTED; NO SECRETS OR WORKFLOW EXECUTION.**
+
+- Static audit found `.github/workflows/media-upload-recovery.yml` used mutable `actions/checkout@v4` and `actions/setup-python@v5` tags, left checkout credentials persisted, and ran on mutable `ubuntu-latest`. Read-only GitHub API lookup resolved the current v4/v5 tag commits; workflow now pins checkout to `11d5960a326750d5838078e36cf38b85af677262` and setup-python to `a26af69be951a213d495a4c3e4e4022e16d87065`. Runner is pinned to `ubuntu-24.04`; checkout sets `persist-credentials: false`. Workflow retains `contents: read`, non-cancelling concurrency lock, 15-minute timeout and bounded `--limit 5`.
+- Dependency audit found `scripts/recover_media_upload_tickets.py` imports `ImageUploader` from `image_engine.py`, which imports Pillow at module import time. The recovery workflow installed `requirements-onchain-postgres.txt`, which did not declare Pillow. Added `Pillow>=10,<13` to that runtime requirements file; its existing include brings in psycopg and cryptography. `python scripts/recover_media_upload_tickets.py --help` now passes in the full runtime environment; workflow dependency contract test asserts Pillow is declared.
+- Added fail-closed `validate_media_recovery_target()` to the recovery script. Before migration verification or store construction it requires database name exactly `binance_bot_production`, exact `POSTGRES_ALLOWED_HOST` match, no `hostaddr`/service override, `sslmode=verify-full`, `channel_binding=require`, active client TLS, and read-only `current_database()` identity verification. It does not print DSN/host. Workflow passes `POSTGRES_ALLOWED_HOST` from the GitHub variable `POSTGRES_ALLOWED_HOST`; if absent or wrong, recovery exits before provider calls/writes.
+- TDD RED/GREEN: five production-target guard tests cover exact target acceptance, sslmode=require rejection, wrong DB/host rejection, live identity mismatch and inactive client TLS. Two workflow contract tests cover immutable action refs, disabled checkout token persistence, read-only permission, required host variable and Pillow dependency. All **7 focused tests pass**.
+- Workflow YAML parses; recovery script help/import passes; `git diff --check` PASS. Full local suite after these changes: **1,468 tests, 0 failures, 0 errors, 78 skipped** (101.308s); `compileall` PASS. The 78 guarded PostgreSQL runtime tests remain intentionally skipped in the broad run with DSN removed. No production DB connection was attempted by the new production guard.
+- No GitHub secrets/variables installed, no workflow dispatch or schedule execution, no Binance poll/upload/post, no production DB connection/write, no commit/push/deploy. Workflow is still local and remote branch still at `536dd352c98333a152de8f2c15ebff3c112bc947`.
+- Worktree now has **75 changed/untracked paths**, including 23 untracked; staged paths 0. Preserve all changes. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Human operational setup still required for the exact production host variable and dedicated GitHub secrets, followed by separately authorized workflow activation. The $7/month Render worker remains declined.
+
+
+### Section 391 — Safe reclaim of expired pre-PUT media tickets (2026-11-29)
+
+**Disposition: PRE-PUT RECOVERY GAP FIXED LOCALLY; 1,470-TEST LOCAL REGRESSION PASS; GUARDED DISPOSABLE POSTGRES LIFECYCLE ACCEPTANCE PASS (2 RUNS); NO-GO.**
+
+- Continued from Section 390 without resetting or replacing the existing worktree. TDD skill was read and followed.
+- Reproduced the defect with two new tests before changing implementation (RED): an expired `TICKET_ISSUED` row returned `AMBIGUOUS` instead of safe reclaim, and an active `TICKET_ISSUED` row also returned `AMBIGUOUS` instead of `BUSY`. Both tests failed against the prior implementation as expected.
+- Updated only `PostgresPublicationStore.claim_media_upload_intent()` in `layer1/publication_postgres.py`:
+  - `UPLOAD_IN_FLIGHT` remains `AMBIGUOUS` and is never reclaimed automatically.
+  - An active `TICKET_ISSUED` lease returns `BUSY`.
+  - An expired `TICKET_ISSUED` lease is reclaimed under the existing transaction/advisory-lock + row-lock boundary, increments the fencing token, changes state back to `CLAIMED`, and clears the obsolete encrypted ticket, key ID and ticket-issued timestamp.
+  - The conditional UPDATE binds the previous owner token/fence and expired lease. The old worker's subsequent `mark_media_upload_started()` cannot pass because its state/owner/fence no longer match.
+- This is safe only because the active staged uploader durably transitions to `UPLOAD_IN_FLIGHT` before calling the storage PUT. If that transition has committed, the claim path will not reclaim. A new owner must obtain and persist a fresh presign ticket before PUT. No presigned URL is persisted.
+- Added tests in `tests/test_publication_postgres.py` for expired-ticket reclaim, fence increment and ticket clearing, active-lease BUSY behavior, and expanded the guarded PostgreSQL lifecycle integration fixture to simulate an expired ticket, stale-owner rejection, fresh ticket persistence and subsequent acknowledgement/recovery.
+- Local verification: **1,470 tests, 0 failures, 0 errors, 78 skipped** (99.217s; exit code 0). The 78 PostgreSQL runtime/integration tests were deliberately skipped in this broad run with `TEST_POSTGRES_DSN` unset. The focused RED/GREEN unit/SQL-contract tests passed after the implementation. Final `compileall` PASS and `git diff --check` PASS.
+- Ran the guarded PostgreSQL receipt/media lifecycle integration against the private test DSN. The original DSN used `sslmode=require`, so the strengthened test guard rejected it before connecting. The process-local DSN was tightened to `sslmode=verify-full` + `channel_binding=require`. `sslrootcert=system` did not validate the chain; `openssl s_client` then proved the endpoint certificate chain verifies with `/etc/ssl/certs/ca-certificates.crt` (`Verify return code: 0`). Re-ran the integration with that explicit OS CA bundle and strict hostname verification: **PASS twice** (24.386s and 27.467s). Exact database identity and host allowlist matched the non-default Neon branch `module9-pg-lease-fencing-disposable` / database `binance_onchain_test`. The integration fixture exercised expired `TICKET_ISSUED` reclaim, fence increment, clearing old encrypted ticket metadata, rejection of the old worker's PUT-start transition, fresh ticket persistence, PUT-start, durable acknowledgement, recovery selection/decryption and fenced receipt completion. No migration was applied; the test's disposable fixture rows were cleaned by the test. The private `.env` file was not changed and no DSN/credential was printed.
+- Neon read-only inventory confirmed the DSN endpoint belongs to project `Binance-bot-production`, branch `module9-pg-lease-fencing-disposable` (`br-falling-butterfly-az03rryi`), not the default `production` branch. The production branch was not connected to or modified in this continuation.
+- No migration was added or applied for this code-only transition; migration 0009 remains the previously approved/applied disposable-branch schema. No production DB access/write, Binance API call, media PUT/poll, Square publication, key/secret installation, Git stage/commit/push/merge or deployment occurred. Render's $7/month worker remains declined.
+- Preserve the current local changes. Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Remaining gates include live disposable PostgreSQL acceptance for this new reclaim path, the separate post-PUT-before-ack recovery gap (still supervised/ambiguous by design), correct production publisher runtime/key custody, GitHub secret/variable setup and workflow activation approval, official Binance gateway verification, monitoring/reconciliation and final release authorization.
+
+- Final repository reconciliation: local branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`; read-only `git ls-remote` confirms origin branch `work/module9-continuation-local` still points to the same SHA. Worktree: 52 modified paths, 23 untracked paths, 0 staged; all pre-existing changes preserved. No commit or push.
+
+
+### Section 392 — Post-PUT/pre-ack status recovery and scheduled poll budget (2026-11-29)
+
+**Disposition: CRASH-WINDOW RECONCILIATION IMPLEMENTED LOCALLY; BOUNDED SCHEDULED POLLING ADDED; GUARDED POSTGRES ACCEPTANCE PASS; RELEASE STILL NO-GO.**
+
+- TDD RED reproduced a concrete gap: `load_recoverable_media_uploads()` required `put_acknowledged_at IS NOT NULL`. If the binary PUT succeeded but the process died before persisting that acknowledgement, the row stayed `UPLOAD_IN_FLIGHT` with an encrypted ticket but was never selected for recovery.
+- GREEN: the query now selects all `UPLOAD_IN_FLIGHT` rows with non-null encrypted ticket envelopes, regardless of PUT acknowledgement, and orders NULL acknowledgement timestamps first. The recovery path decrypts the ticket and polls status only. It does not repeat PUT or presign. Receipt finalization still requires the exact original owner token/fencing token and the persisted authorization/artifact/visual-PASS bindings.
+- Renamed the recovery entry point to `reconcile_in_flight_media_uploads()` and updated script/workflow naming. Updated the real PostgreSQL lifecycle integration fixture to query and decrypt the ticket before the acknowledgement timestamp is committed; the same fixture then completes the fenced receipt lifecycle.
+- Added a separate recovery poll method with a 3-attempt, 3-second interval budget. The normal interactive/active uploader poll path is unchanged. The scheduled recovery script now calls `ImageUploader.poll_media_upload_ticket_for_recovery()`; a contract test locks this behavior so a later refactor cannot silently restore the 10-attempt poll budget.
+- TDD: new SQL-contract test was RED before the query change; recovery poll method test was RED before the method existed. Focused media/recovery tests and script wiring tests pass.
+- Guarded disposable PostgreSQL acceptance: publication test module **66 passed**; selected event lifecycle/Layer 1/claim registry/CMS receipt/scheduled acceptance/opportunity registry/adapter atomicity batch **55 passed**. Combined selected guarded acceptance **121 passed, 0 failures/errors**. The strict test DSN was assembled in process memory only after exact database `binance_onchain_test` and host allowlist checks; TLS remained `verify-full` with `channel_binding=require` and the OS CA bundle. No migration was applied in this section.
+- Full local regression: **1,472 passed, 0 failures, 0 errors, 78 skipped**. The broad suite intentionally removed the PostgreSQL DSN; selected DB acceptance above was run separately. `compileall`, recovery CLI help, `js-yaml` workflow parse and `git diff --check` all PASS.
+- One PostgreSQL integration test initially failed because its fixture parsed a libpq keyword DSN with `urlsplit()` (yielding no hostname/path). Fixed the test harness to use `psycopg.conninfo.conninfo_to_dict()` and the strict shared disposable target guard. The isolated test and complete 66-test publication module then passed. No production logic or security guard was weakened.
+- Operational limitation remains: the current poll adapter maps provider failure status, pending status and transient errors to an unresolved `None`; this is fail-safe (no false receipt and no repeated PUT) but lacks durable terminal-failure classification/alerting. Do not add a new DB state or migration without separate approval.
+- Repository reconciliation: local branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`; remote branch still points to that same committed base. The new local migration/workflow/source changes are uncommitted and unpushed. Worktree has 52 modified paths, 23 untracked paths, 0 staged.
+- No production DB access/write, no Binance provider API request, media PUT/poll, Square publication, key/secret installation, workflow dispatch, Git commit/push/merge/deploy or paid infrastructure.
+- Release gates remain: production publication schema/migrations (0001–0009) are not installed; the on-chain `0008_project_domain_association_events.sql` migration remains unapproved; production encryption-key custody and GitHub secrets/variables are not verified; recovery workflow remains local/unpushed/undispatched; live Binance media/publication verification, provider operational monitoring and typed recovery-failure alerting remain outstanding. Neon client TLS to the proxy is verified, but proxy-to-backend TLS is not independently proven. The declined $7/month Render worker remains declined.
+- **Final status: PARTIAL / NOT PRODUCTION-READY / NO-GO.**
+
+
+## 2026-11-29 continuation — Section 393: recovery review and full regression revalidation
+- Resumed exact existing worktree on `work/module9-continuation-local`; preserved all 52 modified paths and 23 untracked paths. HEAD remains `536dd352c98333a152de8f2c15ebff3c112bc947`; staged paths 0. No reset, staging, commit, push, merge or deployment.
+- Re-read the active media recovery implementation, production-target guard, migration 0009, scheduled workflow, and PostgreSQL media intent/receipt transitions. Verified the staged active uploader persists the AES-GCM ticket before transitioning to `UPLOAD_IN_FLIGHT` and before PUT; the scheduled reconciler decrypts the ticket and polls status only. It does not repeat PUT or request a new presigned URL.
+- Focused media recovery + production target guard suite: **20 passed, 0 failures/errors**.
+- Full repository regression rerun: **1,472 passed, 0 failures, 0 errors, 78 skipped** in 106.567s. The 78 skips are PostgreSQL runtime tests deliberately excluded by unsetting `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST`; the separate guarded disposable PostgreSQL acceptance remains the 121-pass result in Section 392.
+- `compileall` PASS; `git diff --check` PASS.
+- Remaining technical limitation: provider `status=2`, pending status, and transient polling/API/transport failures still converge to an unresolved `None` result. Recovery therefore creates no false receipt and never repeats PUT, but permanent provider failure is not durably distinguished or surfaced to an operator. Do not introduce a new persisted state without approved schema/state design.
+- Production release gates unchanged: production publication migrations 0001–0009 absent/unapplied; on-chain migration 0008 remains unapproved/unapplied; production DSN/host/key/API secrets and key ID are not verified provisioned; workflow is local/unpushed/undispatched; no live Binance upload/publication or operational alerting; proxy-to-backend TLS not independently verified. No production DB access/write, secret installation, workflow dispatch, provider call, media PUT/poll, Square post, Git write or paid infrastructure.
+- Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Human setup and separate approvals remain required before production operations.

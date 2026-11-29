@@ -7,8 +7,8 @@ def validate_postgres_test_target(dsn: str, allowed_host: str) -> None:
     """Verify the actual test connection before any migration or database write.
 
     Local loopback databases remain supported for developer tests. Remote targets
-    must match the explicit host allowlist, require TLS and SCRAM channel binding,
-    and prove TLS is active on the client-to-database-proxy connection.
+    must match the explicit host allowlist, verify the certificate chain and host
+    name (sslmode=verify-full), require SCRAM channel binding, and prove client TLS.
     """
     from psycopg import connect
     from psycopg.conninfo import conninfo_to_dict
@@ -27,8 +27,8 @@ def validate_postgres_test_target(dsn: str, allowed_host: str) -> None:
     else:
         if not allowed_host or host != allowed_host:
             raise RuntimeError("remote PostgreSQL test host does not match TEST_POSTGRES_ALLOWED_HOST allowlist")
-        if info.get("sslmode") not in {"require", "verify-ca", "verify-full"}:
-            raise RuntimeError("remote PostgreSQL test target must require TLS")
+        if info.get("sslmode") != "verify-full":
+            raise RuntimeError("remote PostgreSQL test target must use sslmode=verify-full")
         if info.get("channel_binding") != "require":
             raise RuntimeError("remote PostgreSQL test target must set channel_binding=require")
         if hostaddr:

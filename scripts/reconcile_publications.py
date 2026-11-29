@@ -153,6 +153,22 @@ def _reconcile_postgres(store, args):
     _print_row(result)
 
 
+def recover_receipt(database, attempt_id: int):
+    """Recover canonical publication state from a durable provider receipt.
+
+    This operator command is strictly local: it never queries Binance, retries
+    publication, or creates a new provider request.
+    """
+    if hasattr(database, "recover_publication_from_receipt"):
+        result = database.recover_publication_from_receipt(attempt_id=attempt_id)
+    else:
+        connection = getattr(database, "conn", database)
+        from layer1.publication_acceptance import recover_sqlite_publication_from_receipt
+        result = recover_sqlite_publication_from_receipt(connection, attempt_id=attempt_id)
+    _print_row(result)
+    return result
+
+
 def reconcile(conn, args):
     if hasattr(conn, "reconcile_attempt") and hasattr(conn, "get_attempt"):
         return _reconcile_postgres(conn, args)
@@ -273,6 +289,12 @@ def build_parser():
     show = sub.add_parser("show", help="Show one ledger row")
     show.add_argument("attempt_id", type=int)
 
+    recover = sub.add_parser(
+        "recover-receipt",
+        help="Rebuild local canonical state from an existing durable provider-acceptance receipt; never publishes",
+    )
+    recover.add_argument("attempt_id", type=int)
+
     for name in ("confirm-published", "confirm-failed"):
         cmd = sub.add_parser(name)
         cmd.add_argument("attempt_id", type=int)
@@ -295,12 +317,19 @@ def main_cli():
     args = parser.parse_args()
     database = _connect(args.db, backend=args.backend, postgres_dsn=args.postgres_dsn)
     try:
+        # PostgreSQL operations belong to the store adapter (it owns backend-
+        # specific SQL and transaction semantics); SQLite operations use the
+        # existing Database connection. Do not unwrap a PostgreSQL store into
+        # a raw psycopg connection and route it through SQLite SQL.
+        backend = database if hasattr(database, "list_pending_attempts") else database.conn
         if args.command == "list":
-            list_unresolved(database.conn)
+            list_unresolved(backend)
         elif args.command == "show":
-            show_attempt(database.conn, args.attempt_id)
+            show_attempt(backend, args.attempt_id)
+        elif args.command == "recover-receipt":
+            recover_receipt(database, args.attempt_id)
         else:
-            reconcile(database.conn, args)
+            reconcile(backend, args)
     finally:
         database.close()
 

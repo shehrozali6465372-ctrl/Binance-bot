@@ -112,3 +112,60 @@ No host allowlist, source contract, mapping TTL, or verifier key was invented. N
 **Approved:** The owner approved the proposed source-authority boundary for the five currently supported networks: Bitcoin, Ethereum, BNB Smart Chain, Solana, and XRPL. Network-maintained documentation may establish network identity and native-asset facts. Non-native token identity requires project-controlled evidence for the exact token identity (including the applicable contract, mint, or issuer/currency tuple).
 
 **Approval boundary:** This approves the authority distinction and evidence boundary only. It does not approve exact URLs, hostnames, paths, API/document contracts, registry entries, project-domain association records or approvers, source freshness/TTL, independent corroboration rules, verifier identity, key custody/rotation/revocation, or implementation. The Bitcoin documentation path and named project-domain association approvers remain unresolved. Do not admit any source host based only on this approval.
+## 12. Owner approval record — initial supported asset-family scope (28 November 2026)
+
+**Approved:** Initial Module 9 scope is:
+
+1. Bitcoin mainnet: native BTC only; Bitcoin overlay/protocol assets (including inscriptions/Runes and other token-like overlays) remain unsupported until a protocol-specific parser and identity/provenance contract are separately audited.
+2. Ethereum mainnet: ERC-20 token contracts.
+3. BNB Smart Chain mainnet: BEP-20 token contracts (the active EVM Transfer-log parser is ABI-compatible with ERC-20-style Transfer logs; the mapping record currently uses the generic `ERC-20` label in existing fixtures).
+4. Solana mainnet-beta: legacy SPL Token only. Token-2022 and extension-bearing mints remain out of scope until separately audited.
+5. XRPL mainnet: XRP native and trust-line issued currencies identified by exact issuer + currency. Multi-Purpose Tokens (MPT) remain out of scope until a distinct identity/model/worker path is implemented and audited.
+
+**Implementation boundary:** This approves asset-family scope only. It does not approve exact source hostnames, URL paths/API contracts, registry entries, project-domain associations or approvers, freshness/TTL values, independent corroboration rules, verifier identity, signing-key custody/rotation/revocation or live provider activation. No source is added to an allowlist by this approval.
+
+## 13. Owner approval record — initial Mapping Policy Owner (28 November 2026)
+
+**Approved:** The project owner approved the project owner role as the initial Mapping Policy Owner for project-domain associations. Delegation is permitted only through a separately recorded, explicit approval; delegated scope must be bounded, revocable and auditable.
+
+**Authority boundary:** This establishes who holds the initial policy-approval role. It does not approve any specific project/domain association, domain hostname, token identity, source URL/path, evidence item, freshness interval/TTL, corroboration policy, verifier identity implementation, signing key or custody model. A domain-control challenge alone is not proof that a domain belongs to a claimed issuer/project. Each association still requires attributable project evidence, exact `(project_id, normalized_domain, network_id, asset_identifier)` scope, explicit policy approval, evidence references, approval time, policy version, expiry/revalidation and revocation/supersession state.
+
+**Implementation safeguard:** Until a durable association registry and evidence-verification path exist, `OFFICIAL_PROJECT` mappings are unavailable and must fail closed. This safeguard does not establish a production allowlist.
+
+## 14. Owner approval record — project-domain evidence standard (28 November 2026)
+
+**Approved:** The owner approved the following minimum evidence standard for each project-domain association:
+
+1. **Project-to-domain attribution:** evidence from an already authenticated official project channel cross-linking the exact domain, or a statement signed by a known project-controlled cryptographic key that binds the project identity to that domain. The source and its project-control basis must be independently attributable and retained as reviewable evidence.
+2. **Domain-control proof:** a DNS TXT or HTTPS challenge may verify current control of the domain. This is a supplementary control check only; it does not establish project ownership or issuer authority.
+3. **Exact association scope and approval:** the record must bind the exact project ID, normalized domain, network ID and asset identifier (contract address, mint, or XRPL issuer+currency tuple as applicable), with explicit approval by the Mapping Policy Owner.
+4. **Lifecycle and auditability:** preserve evidence references/hashes, reviewer/approver identity, approval timestamp, policy version, expiry/revalidation, revocation and supersession state. Delegation remains separately approved, scoped, revocable and auditable under Section 13.
+
+**Rejected evidence shortcut:** DNS/HTTPS domain-control proof by itself is never sufficient to assert project ownership. Search snippets, unverified social profiles, caller-supplied labels, and a bare HTTPS URL are not project-to-domain attribution.
+
+**Implementation boundary:** This approval defines the evidence standard; it does not approve any concrete domain, project, token identity, source hostname/path, freshness interval/TTL, independent corroboration policy, verifier identity implementation, signing-key custody/rotation/revocation, or live provider activation. No project-domain association is trusted until the evidence has been independently reviewed and an immutable, revocable association record is implemented and verified. `OFFICIAL_PROJECT` remains fail-closed in runtime code.
+
+
+## 15. Association registry implementation slice — pending only (28 November 2026)
+
+- Added immutable `OnChainProjectDomainAssociation` input records binding exact project ID, normalized exact DNS hostname, network ID, asset identifier, attribution evidence type/reference/SHA-256, supplemental domain-control evidence type/reference/SHA-256, Mapping Policy Owner identifier, approval timestamp, policy version, expiry and optional supersession pointer. Evidence payloads and credentials are not stored in this record.
+- SQLite store persists association submissions with collision-safe immutable IDs. PostgreSQL migration `0007_project_domain_association_registry.sql` and matching adapter persistence/read methods establish schema parity. Lifecycle storage is constrained to `PENDING`, `REVOKED`, `SUPERSEDED`; the current write path creates only `PENDING`.
+- **Critical trust boundary:** these are submissions, not verified approvals. `is_project_domain_association_active()` returns false in both adapters. No verifier receipt, official-channel authentication, project-key bootstrap, domain challenge verification, owner identity authentication, expiry policy, revocation authorization or supersession workflow is implemented. No association can unlock `OFFICIAL_PROJECT`.
+- The implementation deliberately does not choose a project signing key, key fingerprint, authentication channel, TTL, or corroboration policy. The record is a storage contract only; the approved evidence standard remains the policy basis.
+- TDD RED confirmed the record type was absent; GREEN added immutable SQLite persistence and pending-only behavior. Focused on-chain/PostgreSQL adapter/protocol tests: 108 run, 0 failures/errors, 26 skipped before the final additional hostname/evidence-type regression. Final full suite after all changes: 1,428 run, 0 failures/errors, 78 skipped (100.514s). PostgreSQL runtime tests remain skipped without disposable DSN/allowlist. `compileall` and `git diff --check` passed.
+
+## 16. Append-only association submission event ledger (28 November 2026)
+
+The storage implementation now appends a `SUBMITTED` event atomically with each newly persisted association. Exact duplicate submissions are idempotent and do not create duplicate events. SQLite enforces no-update/no-delete for association and event rows with triggers. PostgreSQL migration 0008 adds the event table and revokes UPDATE/DELETE from PUBLIC on both tables; production must still separate migration ownership from the restricted application role because table owners/superusers can bypass ordinary grants.
+
+The schema reserves event types for verification rejection, revocation, supersession and revalidation, but these workflows do not yet exist. Only `SUBMITTED` is emitted. No association is trusted or active; no event state can currently unlock `OFFICIAL_PROJECT`. Actual PostgreSQL migration and role-privilege acceptance remain untested.
+
+**Verification note:** Full repository suite after this storage slice: 1,428 tests, 0 failures/errors, 78 skipped. PostgreSQL runtime/migration application remains untested; no database was contacted.
+
+## 17. Implementation follow-up — association expiry timestamp consistency (28 November 2026)
+
+The association input record now requires timezone-aware expiry to be strictly later than the claimed approval timestamp. Both timestamps are normalized to UTC for comparison. This rejects malformed intervals (expiry <= approval) without selecting a maximum age, TTL, revalidation cadence or current-time freshness rule.
+
+**Trust boundary unchanged:** the timestamp values remain caller-submitted claims until an independently authenticated verifier and Mapping Policy Owner approval workflow exist. This change does not authenticate the approver, establish current domain control, verify project ownership, or authorize any association. OFFICIAL_PROJECT remains fail-closed. Owner decisions on TTL/revalidation, verifier identity/key custody, exact source endpoints and corroboration remain outstanding.
+
+TDD regression failed before the invariant was added and passed after the fix. Focused on-chain/PostgreSQL adapter/store-protocol suite: 112 tests, 0 failures/errors, 26 skipped. Full suite: 1,436 tests, 0 failures/errors, 78 skipped. PostgreSQL runtime tests remained skipped without a disposable DSN/allowlist; no database or migration was contacted/applied.

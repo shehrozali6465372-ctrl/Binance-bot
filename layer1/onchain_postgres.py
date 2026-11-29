@@ -10,11 +10,15 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+from dataclasses import asdict
 import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from .onchain_ingestion import NormalizedTransferEvent, OnChainIngestionStore
+from .onchain_ingestion import (
+    NormalizedTransferEvent, OnChainIngestionStore, MAX_ONCHAIN_CHECKPOINT_BYTES,
+    MAX_ONCHAIN_PAGE_MATERIAL_BYTES, _enforce_onchain_json_budget,
+)
 from .onchain_providers import (
     CapturedProviderReceiptBatch, ProviderResponseReceipt,
     _approved_endpoint_profile_sha256, _approved_endpoint_id, _solana_base58_decode,
@@ -282,6 +286,9 @@ class PostgresOnChainIngestionStore:
             raise ValueError("PostgreSQL commits require the checkpoint snapshot in expected_cursor")
         if not isinstance(allow_recanonicalized, bool):
             raise ValueError("allow_recanonicalized must be boolean")
+        _enforce_onchain_json_budget(
+            next_cursor, maximum=MAX_ONCHAIN_CHECKPOINT_BYTES, label="checkpoint"
+        )
         network_id, provider, scope = self._identity(scope_identity)
         batch, blocks, slots = tuple(events), tuple(canonical_blocks), tuple(canonical_slots)
         quarantine_records = tuple(solana_quarantine_records)
@@ -469,7 +476,11 @@ class PostgresOnChainIngestionStore:
                 )
 
             for event in batch:
-                payload = event.__dict__.copy()
+                # Recursively convert nested dataclasses (notably finality_snapshot)
+                # before binding the payload as JSONB. SQLite uses the same asdict
+                # representation; keeping both backends identical is required for
+                # worker-produced events to persist and reopen consistently.
+                payload = asdict(event)
                 payload["from_addresses"] = list(event.from_addresses)
                 result = self.conn.execute(
                     """INSERT INTO layer1_onchain_transfer_events
@@ -619,7 +630,7 @@ class PostgresOnChainIngestionStore:
                 "expected_cursor": expected_cursor,
                 "next_cursor": next_cursor,
                 "scope_identity": [network_id, provider, scope],
-                "events": [event.__dict__ for event in batch],
+                "events": [asdict(event) for event in batch],
                 "canonical_blocks": list(blocks),
                 "canonical_slots": list(slots),
             }
@@ -629,11 +640,15 @@ class PostgresOnChainIngestionStore:
                 page_material["solana_quarantine_replayed"] = list(quarantine_replayed)
             if anchor_observations:
                 page_material["provider_observations"] = list(anchor_observations)
-            page_id = hashlib.sha256(
-                OnChainIngestionStore._canonical(page_material).encode("utf-8")
-            ).hexdigest()
+            page_material_json = _enforce_onchain_json_budget(
+                page_material, maximum=MAX_ONCHAIN_PAGE_MATERIAL_BYTES,
+                label="ingestion page material",
+            )
+            page_id = hashlib.sha256(page_material_json.encode("utf-8")).hexdigest()
             receipts_payload = [item.__dict__ for item in receipts]
             receipts_json = OnChainIngestionStore._canonical(receipts_payload)
+            if len(receipts_json.encode("utf-8")) + len(page_material_json.encode("utf-8")) > MAX_ONCHAIN_PAGE_MATERIAL_BYTES:
+                raise ValueError("ingestion page material and receipts exceed configured byte limit")
             receipt_sha256 = hashlib.sha256(receipts_json.encode("utf-8")).hexdigest()
             prior_page = self.conn.execute(
                 "SELECT receipt_sha256 FROM layer1_onchain_ingestion_pages WHERE page_id=%s FOR UPDATE",
@@ -648,7 +663,7 @@ class PostgresOnChainIngestionStore:
                         receipt_sha256, receipts_json, created_at)
                        VALUES (%s, %s, %s, %s, %s, %s, %s)""",
                     (page_id, cursor_key, Jsonb([network_id, provider, scope]),
-                     Jsonb(page_material), receipt_sha256, Jsonb(receipts_payload), now),
+                     Jsonb(json.loads(page_material_json)), receipt_sha256, Jsonb(receipts_payload), now),
                 )
             for record in quarantine_records:
                 payload = record["payload"]
@@ -719,6 +734,12 @@ class PostgresOnChainIngestionStore:
         if (not isinstance(cursor_key, str) or not cursor_key.strip()
                 or not isinstance(page_id, str) or re.fullmatch(r"[a-f0-9]{64}", page_id) is None):
             raise ValueError("cursor_key and page_id are required")
+        invalidation = self.conn.execute(
+            "SELECT status FROM layer1_onchain_ingestion_page_acceptance_lifecycle WHERE page_id=%s",
+            (page_id,),
+        ).fetchone()
+        if invalidation is not None:
+            raise ValueError("ingestion page was invalidated by canonical reorg evidence")
         row = self.conn.execute(
             """SELECT cursor_key, page_material_json, receipt_sha256, receipts_json
                FROM layer1_onchain_ingestion_pages WHERE page_id=%s""",
@@ -880,6 +901,16 @@ class PostgresOnChainIngestionStore:
             if page is None or page[0] != cursor_key:
                 raise ValueError("ingestion page acceptance references an unknown page")
             page_material = page[1]
+            scope_identity = page_material.get("scope_identity")
+            if (not isinstance(scope_identity, list) or len(scope_identity) != 3
+                    or any(not isinstance(value, str) or not value.strip() for value in scope_identity)):
+                raise ValueError("ingestion page acceptance has an invalid scope identity")
+            # Serialize signing with commit_page and reorg reconciliation before
+            # acquiring evidence rows. All three operations use this scope lock.
+            self.conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                ("\x1f".join(scope_identity),),
+            )
             for event in sorted(page_material.get("events", []), key=lambda item: item["event_id"]):
                 self.conn.execute(
                     """SELECT event_id FROM layer1_onchain_transfer_events
@@ -942,7 +973,8 @@ class PostgresOnChainIngestionStore:
             """SELECT p.cursor_key, p.page_id, p.page_material_json, p.receipts_json
                FROM layer1_onchain_ingestion_pages AS p
                LEFT JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=p.page_id
-               WHERE a.page_id IS NULL ORDER BY p.created_at, p.page_id"""
+               LEFT JOIN layer1_onchain_ingestion_page_acceptance_lifecycle AS l ON l.page_id=p.page_id
+               WHERE a.page_id IS NULL AND l.page_id IS NULL ORDER BY p.created_at, p.page_id"""
         ).fetchall()
         pending = []
         for cursor_key, page_id, page_material, receipts_payload in rows:
@@ -955,12 +987,13 @@ class PostgresOnChainIngestionStore:
     def list_invalidated_page_acceptances(self) -> tuple[dict, ...]:
         """Return immutable signed envelopes with reorg invalidation evidence for operator review."""
         rows = self.conn.execute(
-            """SELECT a.cursor_key, a.page_id, l.reason_code, l.affected_evidence_json,
+            """SELECT p.cursor_key, l.page_id, l.reason_code, l.affected_evidence_json,
                       l.invalidated_at, a.key_id, a.payload_sha256, a.signature,
                       a.payload_json, a.created_at
                FROM layer1_onchain_ingestion_page_acceptance_lifecycle AS l
-               JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=l.page_id
-               WHERE l.status='INVALIDATED' ORDER BY l.invalidated_at, a.page_id"""
+               JOIN layer1_onchain_ingestion_pages AS p ON p.page_id=l.page_id
+               LEFT JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=l.page_id
+               WHERE l.status='INVALIDATED' ORDER BY l.invalidated_at, l.page_id"""
         ).fetchall()
         return tuple({
             "cursor_key": row[0], "page_id": row[1], "status": "INVALIDATED",
@@ -978,7 +1011,6 @@ class PostgresOnChainIngestionStore:
         rows = self.conn.execute(
             """SELECT p.page_id, p.page_material_json
                FROM layer1_onchain_ingestion_pages AS p
-               JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=p.page_id
                LEFT JOIN layer1_onchain_ingestion_page_acceptance_lifecycle AS l ON l.page_id=p.page_id
                WHERE p.scope_identity=%s AND l.page_id IS NULL FOR UPDATE OF p""",
             (self._jsonb([network_id, provider, scope]),),
@@ -1036,7 +1068,13 @@ class PostgresOnChainIngestionStore:
             "SELECT cursor_json FROM layer1_onchain_ingestion_checkpoints WHERE cursor_key=%s",
             (cursor_key,),
         ).fetchone()
-        return row[0] if row else None
+        if row is None:
+            return None
+        _enforce_onchain_json_budget(
+            row[0], maximum=MAX_ONCHAIN_CHECKPOINT_BYTES,
+            label="persisted checkpoint",
+        )
+        return row[0]
 
     def get_event(self, event_id: str, network_id: str, provider: Optional[str] = None,
                   scope: Optional[str] = None) -> Optional[NormalizedTransferEvent]:
@@ -1110,15 +1148,17 @@ class PostgresOnChainIngestionStore:
                  "source_page_id": row[5]} for row in rows]
 
     def reconcile_block(self, network_id: str, block_number: int, canonical_block_hash: str,
-                        provider: Optional[str] = None, scope: Optional[str] = None) -> int:
+                        provider: Optional[str] = None, scope: Optional[str] = None,
+                        expected_stored_hash: Optional[str] = None) -> int:
         if not isinstance(network_id, str) or not network_id.strip():
             raise ValueError("network_id is required")
         if isinstance(block_number, bool) or not isinstance(block_number, int) or block_number < 0:
             raise ValueError("block_number must be a non-negative integer")
         if not isinstance(canonical_block_hash, str) or not canonical_block_hash.strip():
             raise ValueError("canonical_block_hash is required")
-        if provider is None or scope is None:
-            raise ValueError("PostgreSQL reorg reconciliation requires explicit provider and scope")
+        if (provider is None or scope is None or not isinstance(expected_stored_hash, str)
+                or not expected_stored_hash.strip()):
+            raise ValueError("PostgreSQL reorg reconciliation requires provider, scope and expected_stored_hash")
         network_id, provider, scope = self._identity((network_id, provider, scope))
         clauses = ["network_id=%s", "block_number=%s", "block_hash<>%s", "canonical_status='CANONICAL'", "provider=%s", "scope=%s"]
         params: list[Any] = [network_id, block_number, canonical_block_hash, provider, scope]
@@ -1127,6 +1167,27 @@ class PostgresOnChainIngestionStore:
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 ("\x1f".join((network_id, provider, scope)),),
             )
+            if network_id == "solana-mainnet":
+                journal = self.conn.execute(
+                    "SELECT produced, block_hash FROM layer1_onchain_solana_slot_journal "
+                    "WHERE network_id=%s AND provider=%s AND scope=%s AND slot=%s FOR UPDATE",
+                    (network_id, provider, scope, block_number),
+                ).fetchone()
+                current_hash = (journal[1] if journal and journal[0]
+                                else "SKIPPED" if journal else None)
+            else:
+                journal = self.conn.execute(
+                    "SELECT block_hash FROM layer1_onchain_ingestion_blocks "
+                    "WHERE network_id=%s AND provider=%s AND scope=%s AND block_number=%s FOR UPDATE",
+                    (network_id, provider, scope, block_number),
+                ).fetchone()
+                current_hash = journal[0] if journal else None
+            same_hash = (isinstance(current_hash, str) and (
+                current_hash == expected_stored_hash if network_id == "solana-mainnet"
+                else current_hash.lower() == expected_stored_hash.lower()
+            ))
+            if not same_hash:
+                raise StaleCheckpointError("canonical block changed before reorg reconciliation")
             rows = self.conn.execute(
                 "SELECT provider, scope, event_id, payload_json FROM layer1_onchain_transfer_events WHERE "
                 + " AND ".join(clauses) + " FOR UPDATE", params
@@ -1169,6 +1230,77 @@ class PostgresOnChainStore:
     @staticmethod
     def _canonical(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    def save_project_domain_association(self, association) -> str:
+        """Persist an immutable pending association; evidence is not trusted."""
+        from .onchain import OnChainProjectDomainAssociation
+        if not isinstance(association, OnChainProjectDomainAssociation):
+            raise TypeError("a validated project-domain association record is required")
+        payload = asdict(association)
+        from psycopg.types.json import Jsonb
+        with self.conn.transaction():
+            inserted = self.conn.execute(
+                """INSERT INTO layer1_onchain_project_domain_associations
+                   (association_id, project_id, normalized_domain, network_id, asset_identifier, payload_json, lifecycle_state)
+                   VALUES (%s,%s,%s,%s,%s,%s,'PENDING') ON CONFLICT (association_id) DO NOTHING
+                   RETURNING association_id""",
+                (association.association_id, association.project_id, association.normalized_domain,
+                 association.network_id, association.asset_identifier, Jsonb(payload)),
+            ).fetchone()
+            if inserted is not None:
+                self.conn.execute(
+                    """INSERT INTO layer1_onchain_project_domain_association_events
+                       (association_id, event_type, event_payload_json)
+                       VALUES (%s, 'SUBMITTED', %s)""",
+                    (association.association_id, Jsonb({})),
+                )
+                return "PENDING"
+            prior = self.conn.execute(
+                "SELECT payload_json FROM layer1_onchain_project_domain_associations WHERE association_id=%s FOR UPDATE",
+                (association.association_id,),
+            ).fetchone()
+            if prior is None or prior[0] != payload:
+                raise ValueError("project-domain association is immutable; association ID collision")
+            return "DUPLICATE"
+
+    def get_project_domain_association(self, association_id: str):
+        from .onchain import OnChainProjectDomainAssociation
+        row = self.conn.execute(
+            """SELECT association_id, project_id, normalized_domain, network_id,
+                      asset_identifier, payload_json
+               FROM layer1_onchain_project_domain_associations WHERE association_id=%s""",
+            (association_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            record = OnChainProjectDomainAssociation(**row[5])
+        except (TypeError, ValueError, KeyError):
+            return None
+        if (
+            record.association_id != association_id
+            or record.association_id != row[0]
+            or (record.project_id, record.normalized_domain, record.network_id, record.asset_identifier)
+            != (row[1], row[2], row[3], row[4])
+        ):
+            return None
+        return record
+
+    def list_project_domain_association_events(self, association_id: str) -> tuple[dict, ...]:
+        rows = self.conn.execute(
+            "SELECT event_id, association_id, event_type, event_payload_json, occurred_at "
+            "FROM layer1_onchain_project_domain_association_events WHERE association_id=%s ORDER BY event_id",
+            (association_id,),
+        ).fetchall()
+        return tuple({
+            "event_id": row[0], "association_id": row[1], "event_type": row[2],
+            "payload": row[3], "occurred_at": row[4],
+        } for row in rows)
+
+    def is_project_domain_association_active(self, association_id: str) -> bool:
+        # Fail closed until evidence verification, owner authorization and
+        # expiry/revocation/supersession enforcement are implemented.
+        return False
 
     def save_verified(self, eligibility, mapping, observation, *, ingestion_store=None,
                       provenance=None) -> str:

@@ -102,6 +102,128 @@ class BitcoinAddressIngestionWorkerTests(unittest.TestCase):
         self.mapping_store.close()
         self.tmp.cleanup()
 
+    def test_rejects_bitcoin_checkpoint_from_a_different_mapping_identity(self):
+        cursor_key = "alchemy:bitcoin-mainnet:address:" + ADDRESS
+        scope = "address:" + ADDRESS
+        checkpoint = {"mapping_id": "different-btc-mapping", "network_id": "bitcoin-mainnet",
+                      "address": "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
+                      "next_block": 99, "from_block": 99, "to_block": 103,
+                      "page": 1, "total_pages": 2, "minimum_confirmations": 6,
+                      "observed_tip_height": 110}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("bitcoin-mainnet", "alchemy", scope),
+        )
+
+        with self.assertRaisesRegex(ValueError, "stored Bitcoin checkpoint is malformed"):
+            self.worker.run_once()
+
+        self.assertEqual(self.provider.history_calls, [])
+        self.assertEqual(self.provider.detail_calls, [])
+        self.assertEqual(self.ingestion_store.list_events("bitcoin-mainnet"), [])
+
+    def test_rejects_bitcoin_checkpoint_before_configured_start_block(self):
+        cursor_key = "alchemy:bitcoin-mainnet:address:" + ADDRESS
+        scope = "address:" + ADDRESS
+        checkpoint = {"mapping_id": self.mapping.mapping_id, "network_id": "bitcoin-mainnet",
+                      "address": ADDRESS, "next_block": 98,
+                      "from_block": 98, "to_block": 100, "page": 2,
+                      "total_pages": 2, "minimum_confirmations": 6,
+                      "observed_tip_height": 110}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("bitcoin-mainnet", "alchemy", scope),
+        )
+
+        with self.assertRaisesRegex(ValueError, "stored Bitcoin checkpoint is malformed"):
+            self.worker.run_once()
+
+        self.assertEqual(self.provider.history_calls, [])
+        self.assertEqual(self.provider.detail_calls, [])
+        self.assertEqual(self.ingestion_store.list_events("bitcoin-mainnet"), [])
+
+    def test_rejects_bitcoin_checkpoint_cursor_outside_active_fixed_range(self):
+        cursor_key = "alchemy:bitcoin-mainnet:address:" + ADDRESS
+        scope = "address:" + ADDRESS
+        checkpoint = {"mapping_id": self.mapping.mapping_id, "network_id": "bitcoin-mainnet",
+                      "address": ADDRESS, "next_block": 104,
+                      "from_block": 99, "to_block": 103, "page": 2,
+                      "total_pages": 2, "minimum_confirmations": 6,
+                      "observed_tip_height": 110}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("bitcoin-mainnet", "alchemy", scope),
+        )
+
+        with self.assertRaisesRegex(ValueError, "stored Bitcoin page checkpoint is malformed"):
+            self.worker.run_once()
+
+        self.assertEqual(self.provider.history_calls, [])
+        self.assertEqual(self.provider.detail_calls, [])
+
+    def test_rejects_bitcoin_checkpoint_created_under_different_confirmation_policy(self):
+        cursor_key = "alchemy:bitcoin-mainnet:address:" + ADDRESS
+        scope = "address:" + ADDRESS
+        checkpoint = {"mapping_id": self.mapping.mapping_id, "network_id": "bitcoin-mainnet",
+                      "address": ADDRESS, "next_block": 99,
+                      "from_block": 99, "to_block": 103, "page": 2,
+                      "total_pages": 2, "minimum_confirmations": 3,
+                      "observed_tip_height": 110}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("bitcoin-mainnet", "alchemy", scope),
+        )
+
+        with self.assertRaisesRegex(ValueError, "stored Bitcoin checkpoint is malformed"):
+            self.worker.run_once()
+
+        self.assertEqual(self.provider.history_calls, [])
+        self.assertEqual(self.provider.detail_calls, [])
+
+    def test_rejects_persisted_bitcoin_range_wider_than_current_run_budget(self):
+        cursor_key = "alchemy:bitcoin-mainnet:address:" + ADDRESS
+        scope = "address:" + ADDRESS
+        checkpoint = {"mapping_id": self.mapping.mapping_id, "network_id": "bitcoin-mainnet",
+                      "address": ADDRESS, "next_block": 99,
+                      "from_block": 99, "to_block": 104, "page": 2,
+                      "total_pages": 2, "minimum_confirmations": 6,
+                      "observed_tip_height": 110}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("bitcoin-mainnet", "alchemy", scope),
+        )
+
+        with self.assertRaisesRegex(ValueError, "stored Bitcoin page checkpoint is malformed"):
+            self.worker.run_once()
+
+        self.assertEqual(self.provider.history_calls, [])
+        self.assertEqual(self.provider.detail_calls, [])
+
+    def test_rejects_boolean_confirmation_policy_in_persisted_bitcoin_checkpoint(self):
+        cursor_key = "alchemy:bitcoin-mainnet:address:" + ADDRESS
+        scope = "address:" + ADDRESS
+        checkpoint = {"mapping_id": self.mapping.mapping_id, "network_id": "bitcoin-mainnet",
+                      "address": ADDRESS, "next_block": 99,
+                      "from_block": 99, "to_block": 103, "page": 2,
+                      "total_pages": 2, "minimum_confirmations": True,
+                      "observed_tip_height": 110}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("bitcoin-mainnet", "alchemy", scope),
+        )
+        worker = BitcoinAddressIngestionWorker(
+            self.provider, self.mapping_store, self.ingestion_store,
+            monitored_addresses={self.mapping.mapping_id: (ADDRESS,)},
+            start_blocks={self.mapping.mapping_id: 99}, minimum_confirmations=1,
+            max_blocks_per_run=5, page_size=1, reorg_lookback_blocks=2,
+            retry_attempts=1, sleep=lambda _: None, clock=lambda: NOW)
+
+        with self.assertRaisesRegex(ValueError, "stored Bitcoin checkpoint is malformed"):
+            worker.run_once()
+
+        self.assertEqual(self.provider.history_calls, [])
+        self.assertEqual(self.provider.detail_calls, [])
+
     def test_rejects_nonempty_history_page_with_zero_total_pages_before_detail_fetch(self):
         record = history()
         self.provider.pages = {1: ((record,), 0)}
@@ -311,6 +433,41 @@ class BitcoinAddressIngestionWorkerTests(unittest.TestCase):
             "alchemy:bitcoin-mainnet:address:" + ADDRESS)["next_block"], 104)
         self.assertEqual(self.ingestion_store.get_block_hash(
             "bitcoin-mainnet", "alchemy", "address:" + ADDRESS, 99), HASH)
+
+    def test_reorg_rewind_checkpoint_survives_page_fetch_failure_and_resumes(self):
+        self.provider.pages = {1: ((), 0)}
+        self.worker.run_once()
+        cursor_key = "alchemy:bitcoin-mainnet:address:" + ADDRESS
+        self.assertEqual(self.ingestion_store.get_checkpoint(cursor_key)["next_block"], 104)
+
+        self.provider.headers[102] = {
+            "number": 102, "hash": "e" * 64, "previous_block_hash": HASH,
+            "timestamp": int(NOW.timestamp()) - 8 * 60,
+        }
+        original_fetch = self.provider.fetch_bitcoin_address_transactions
+        failed = {"once": False}
+
+        def fail_once_after_reorg(*args, **kwargs):
+            if not failed["once"]:
+                failed["once"] = True
+                raise ProviderTransportError("TIMEOUT", "simulated page fetch failure after durable reorg rewind")
+            return original_fetch(*args, **kwargs)
+
+        self.provider.fetch_bitcoin_address_transactions = fail_once_after_reorg
+        with self.assertRaises(ProviderTransportError):
+            self.worker.run_once()
+
+        rewind = self.ingestion_store.get_checkpoint(cursor_key)
+        self.assertEqual(rewind["next_block"], 102)
+        self.assertEqual(rewind["mapping_id"], self.mapping.mapping_id)
+        self.assertEqual(rewind["network_id"], "bitcoin-mainnet")
+        self.assertEqual(rewind["address"], ADDRESS)
+        self.assertEqual(rewind["minimum_confirmations"], 6)
+        self.assertEqual(rewind["total_pages"], 0)
+
+        result = self.worker.run_once()
+        self.assertEqual(result["pages_committed"], 1)
+        self.assertEqual(self.ingestion_store.get_checkpoint(cursor_key)["next_block"], 106)
 
     def test_reorg_in_empty_block_is_detected_and_replayed(self):
         self.provider.pages = {1: ((), 0)}

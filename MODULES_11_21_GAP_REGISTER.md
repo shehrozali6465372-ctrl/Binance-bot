@@ -2731,3 +2731,298 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Local PostgreSQL cases skipped: no `TEST_POSTGRES_DSN` and Docker daemon unavailable. Do not count as executed DB acceptance until hosted CI reports green.
 - Latest Python full suite: **1078 passed, 0 failed/errors, 69 skipped**. CMS worker Node suite: **62 passed, 0 failed, 1 skipped**.
 - AUD-EVID-001 remains PARTIAL/OPEN pending actual guarded PostgreSQL CI, key provisioning, hosted CI and staging/worker verification.
+
+
+## 2026-11-28 — AUD-PUB-005 owner-approved SQLite secondary projection recovery
+- Owner selected `posts` as canonical; analytics and JSONL are rebuildable secondary projections.
+- Added SQLite-only recovery API and explicit dry-run-by-default CLI. Eight TDD tests pass for missing projection repair, idempotency, duplicate/conflict non-mutation, noncanonical exclusion, transaction refusal and DB/history path collision.
+- Full repository: 1,384 tests, 0 failures/errors, 77 skipped; compileall and diff-check pass. PostgreSQL was not contacted.
+- Remaining: PostgreSQL recovery parity/acceptance; remote acceptance before canonical `posts` row crash gap; JSONL single-writer coordination; scheduled recovery/alerts and production restore drills. AUD-PUB-005 remains PARTIAL/OPEN; M21 remains PARTIAL.
+
+
+## 2026-11-28 — AUD-PUB-005 PostgreSQL apply API guard
+- Review found the PostgreSQL CLI blocked `--apply` but the exported recovery function still accepted `apply=True` and entered the write path.
+- Added RED test requiring rejection before any DB query/transaction/file write; regression failed before fix. API now raises `NotImplementedError` for PostgreSQL apply. PostgreSQL remains dry-run only pending guarded disposable DB acceptance.
+- PostgreSQL fake-connection test now checks dry-run planning only; it is not runtime database acceptance. SQLite apply behavior remains available under explicit caller opt-in.
+- Recovery focused suite: 10 passed. Fresh full suite, compileall and diff-check pending. AUD-PUB-005 PARTIAL/OPEN; M21 PARTIAL.
+- Final Section 314 verification: combined recovery/audit **15/15 passed**; full isolated suite **1,386 tests, 0 failures/errors, 77 skipped**; compileall, diff-check and CLI help pass. The older Section 313 count of 1,384 was unverified and is superseded. No PostgreSQL connection was made.
+
+
+## 2026-11-28 — AUD-PUB-005 legacy JSONL duplicate protection
+- Existing `published_posts.jsonl` read-only inspection: 195 records, all without `remote_post_id`, all with a link. Recovery previously ignored legacy records and could append duplicates for canonical posts already represented by an exact same share link.
+- TDD reproduced this. SQLite and PostgreSQL dry-run planning now mark exact legacy `share_link` matches as conflicts; SQLite apply-time re-read checks again before append. No fuzzy symbol/timestamp matching.
+- Recovery suite: 11 passed. Full suite/compile/diff verification pending. Legacy rows without exact matching links remain unresolved; do not infer identity.
+
+
+## 2026-11-28 — AUD-PUB-005 canonical-row recovery proof gate
+- Full suite after legacy JSONL duplicate guard: **1,387 tests, 0 failures/errors, 77 skipped**; projection recovery/audit 16/16; compileall and diff-check pass.
+- Read-only trace: remote ID is persisted as PUBLICATION_UNKNOWN before canonical `posts` insert; attempt then becomes PUBLISHED_CONFIRMED after save. Existing test proves UNKNOWN may carry a remote ID with HTTP 504, so remote ID/status/error text cannot independently prove provider acceptance.
+- SQLite persists authorization ID on attempt/quota but not full authorization payload; PostgreSQL does persist authorization payload/draft linkage.
+- Requires owner approval of typed durable provider-acceptance receipt + exact immutable draft reconstruction contract before schema/migration implementation. No automatic canonical row synthesis from ambiguous attempt state. AUD-PUB-005 PARTIAL/OPEN; M21 PARTIAL.
+
+
+## 2026-11-28 — AUD-PUB-005 durable acceptance receipt + authorization snapshot (owner-approved)
+- SQLite auth snapshot persisted transactionally. Receipt only on validated HTTP 2xx + Binance `000000` + valid remote identity, bound to attempt/auth/symbol/content hash/remote ID/link/status/provider code/time. Receipt persisted before canonical `posts` write. Receipt failure retains UNKNOWN.
+- SQLite recovery validates receipt hash and columns, exact immutable authorization snapshot, exact draft/content/claims/brief allowlist, attempt and quota; creates canonical post and finalizes attempt/quota in one `BEGIN IMMEDIATE` transaction, idempotently, without POST.
+- PostgreSQL receipt writer/recovery added; additive migration `0007_publication_acceptance_receipts.sql` NOT APPLIED. Fake-connection tests pass; PostgreSQL runtime acceptance pending.
+- Focused suite 181 passed, 28 skipped. Full suite pending. Receipt is application-generated, not Binance-signed. Crash before receipt commit remains ambiguous/manual reconciliation. AUD-PUB-005 PARTIAL/OPEN; M21 PARTIAL.
+- Final Section 317 verification: full suite **1,399 tests, 0 failures/errors, 77 skipped**; focused suite **181 passed, 28 skipped**; compileall and diff-check PASS. No PostgreSQL runtime/DB acceptance; migration 0007 not applied.
+- Final re-verification after receipt precondition tightening: 181 focused tests pass (28 skipped); full suite 1,399 pass (77 skipped), 0 failures/errors; compileall and diff-check pass.
+
+
+## 2026-11-28 — Section 318 PostgreSQL receipt migration acceptance
+- Owner-approved publication migrations 0006 and 0007 applied only to guarded disposable binance_onchain_test using the checksum runner. Database identity, client TLS, all seven publication migration checksums, and both receipt tables verified.
+- Targeted regression batch: 22 passed, 0 failures/errors. This batch includes fake-connection PG receipt tests and SQLite receipt/publisher tests; it is not end-to-end PostgreSQL receipt write/recovery acceptance.
+- Full suite and real PG publication workflow tests intentionally not run in this bounded compute window. Production remains NO-GO; no live provider/post or production DB.
+
+
+## 2026-11-28 — Section 319 real PostgreSQL receipt/recovery runtime exercise
+- On guarded disposable binance_onchain_test, real PostgresPublicationStore receipt write and recovery were exercised with a uniquely generated, fully bound authorization/draft/quota/attempt fixture. Simulated PUBLICATION_UNKNOWN after receipt; recovery rebuilt one canonical post and finalized attempt+quota; repeated recovery returned same post. All fixture rows cleaned successfully.
+- Runtime success path passed in 18.62s. One-off runtime exercise only; not yet a persisted automated test. Concurrency, rollback, tamper, process-kill and backup/restore drills remain open. No live Binance provider/post or production DB. AUD-PUB-005/M21 remain PARTIAL.
+
+
+## 2026-11-28 — Section 320 persisted PostgreSQL receipt recovery regression
+- Added a real disposable PostgreSQL integration test for receipt persistence, simulated PUBLICATION_UNKNOWN recovery, idempotent canonical post reconstruction, attempt/quota finalization and fixture cleanup. It verifies migration checksums but does not apply migrations or call Binance.
+- Targeted runtime test: 1 passed; py_compile and diff-check pass. Broader tamper/rollback/concurrency/crash/restore drills remain open. Production remains NO-GO.
+
+
+## 2026-11-28 — Section 321 PostgreSQL media receipt and concurrent recovery test
+- Real disposable-DB integration test now exercises media-upload receipt save/load against persisted authorized image artifact + visual PASS, acceptance receipt write, simulated unknown state, concurrent recovery on two independent connections, idempotent repeated recovery, canonical-post uniqueness, attempt/quota finalization and fixture cleanup.
+- Targeted test: 1 passed (16.035s); py_compile and diff-check pass. Positive-path only; rollback/tamper/fault-injection/stress/restore remain open. Production remains NO-GO.
+
+
+## 2026-11-28 — Section 322 PostgreSQL receipt tamper and URL rejection
+- Real disposable PostgreSQL integration test now rejects an untrusted media URL, rejects a tampered acceptance receipt payload, restores the fixture and then proves concurrent/idempotent recovery, media receipt persistence, canonical uniqueness and attempt/quota finalization. Test passed (17.194s); py_compile and diff-check pass.
+- Process-kill, rollback/failover/restore and production operational drills remain open. Production remains NO-GO.
+
+
+## 2026-11-28 — Section 323 existing-canonical-post recovery branch
+- Real PostgreSQL integration test now also exercises recovery when the canonical posts row already exists but attempt/quota remain PUBLICATION_UNKNOWN; it reuses the exact row, avoids duplication and finalizes both ledgers. Combined targeted test passed (18.520s); py_compile and diff-check pass.
+- This is simulated fixture state, not process-kill/power-loss proof. Transaction fault injection, crash/restore and operations remain open. Production remains NO-GO.
+
+
+## 2026-11-28 — Section 324 PostgreSQL receipt validation and immutability
+- Real PostgreSQL integration regression now checks untrusted share-link rejection, untrusted media host rejection and immutable CDN URL binding, in addition to receipt tamper rejection and concurrent/idempotent recovery. Targeted test passed (19.790s); py_compile and diff-check pass.
+- Media upload receipt save is immutable, not assumed idempotent across fresh timestamps; consumers should load/reuse the persisted receipt. Fault/restore/production operations remain open; production NO-GO.
+
+
+## 2026-11-28 — Section 325 PostgreSQL recovery transaction rollback injection
+- Real disposable PostgreSQL integration test injects failure immediately before quota finalization after canonical post insert and attempt update. Actual transaction rollback removes the post and reverts attempt; quota remains PUBLICATION_UNKNOWN. Subsequent normal concurrent recovery passes. Targeted test 1/1 pass (21.257s); py_compile and diff-check pass.
+- Abrupt process-kill, network/failover, backup/restore and production operational drills remain open. Production remains NO-GO.
+
+
+## 2026-11-28 — Section 326 PostgreSQL publisher end-to-end acceptance
+- Actual PostgreSQL authorization + PostPublisher path tested with mocked Binance HTTP response: authorization snapshot persisted/reloaded, acceptance receipt written, canonical post saved, attempt/quota finalized, duplicate invocation blocked without a second transport call. 1 passed (45.054s).
+- Fixed stale test claim-ID fixture and reordered cleanup to remove acceptance receipts before authorization FK deletion. Read-only check found no test receipt/post residue for the test remote ID. No live Binance request/post. Production remains NO-GO.
+
+
+## 2026-11-28 — Section 327 PostgreSQL receipt-write failure handling
+- Added regression for mocked provider success + PostgreSQL receipt writer failure. Publisher returns PUBLICATION_UNKNOWN, retains remote ID, never confirms publication, and creates no local canonical post. 1 test passed (0.794s); py_compile and diff-check pass.
+- Simultaneous DB outage preventing both receipt and UNKNOWN ledger persistence remains manual reconciliation. No live provider/post. Production remains NO-GO.
+
+
+## 2026-11-28 — Section 328 cross-process JSONL locking
+- Added persistent sidecar file lock shared by live JSONL writer and SQLite projection recovery. Writer is idempotent by remote ID/exact link and rejects conflicting identity; recovery re-reads under lock. POSIX flock and Windows byte-range locking supported.
+- TDD writer test RED→GREEN; two independent recovery processes produced one analytics row and one JSONL row. Focused suite 14 passed; py_compile and diff-check pass.
+- DB analytics + JSONL remain separate durability transactions; process death between them is repaired by rerunning recovery. PostgreSQL apply and production operations remain open; overall NO-GO.
+
+
+## 2026-11-28 — Section 329 PostgreSQL projection dry-run
+- Guarded read-only PostgreSQL projection dry-run: 0 canonical posts, 0 pending analytics/JSONL repairs, 0 conflicts, 195 legacy JSONL rows without remote IDs, no actions. No writes. Legacy rows remain unidentifiable without exact remote IDs or canonical rows; no inference performed.
+- PostgreSQL apply remains disabled and requires separate authorization/acceptance. Production remains NO-GO.
+
+
+## 2026-11-28 — Section 330 exact legacy-link writer guard and focused suite
+- _append_post_record now recognizes exact legacy share-link matches and rejects conflicting remote IDs. Combined PublisherSafetyTests + projection recovery suite: 85 passed (16.385s), including concurrent two-process writer/recovery; py_compile and diff-check pass.
+- PG projection dry-run: 0 canonical rows/actions, 195 legacy records without remote IDs; no apply. Analytics/JSONL atomicity and process-kill/network-filesystem operations remain open; production NO-GO.
+
+
+## 2026-11-28 — Section 331 mixed live-writer/recovery race
+- Added subprocess race between live JSONL publisher writer and SQLite projection recovery; final file has one remote-ID row and DB has one analytics row. Focused publisher + projection recovery suites: 86 passed (20.536s); py_compile and diff-check pass.
+- Cross-platform/network filesystem behavior and process-kill between DB/file commits remain open. PostgreSQL apply remains disabled; production NO-GO.
+
+
+## 2026-11-28 — Section 332 analytics-committed/JSONL-missing recovery
+- Added regression for process-death state after analytics commit but before JSONL append; recovery keeps analytics unchanged and appends one JSONL record. Focused publisher + projection recovery suite: 87 passed (21.583s); py_compile and diff-check pass.
+- Actual SIGKILL/power-loss, disk/fsync failure and network filesystem lock tests remain open. PostgreSQL projection apply disabled; production NO-GO.
+
+
+## 2026-11-28 — Section 333 abrupt process-exit and lock-release drills
+- Subprocess exits abruptly after SQLite analytics commit but before JSONL append; rerun repairs exactly one JSONL row. Separate subprocess exits while holding sidecar lock; parent acquires lock successfully. Focused publisher/projection suites: 89 passed (24.239s); py_compile and diff-check pass.
+- Linux local filesystem only; power loss, disk/fsync failure, network filesystem, Windows and backup/restore remain open. PostgreSQL projection apply disabled; production NO-GO.
+
+
+## 2026-11-28 — Section 334 lock symlink hardening and ignore rule
+- Sidecar lock symlink rejection test passes; target remains unchanged. Added *.jsonl.lock to .gitignore and verified with git check-ignore. Focused publisher/projection suite: 90 passed (24.091s), py_compile and diff-check pass.
+- Linux local filesystem only; Windows/network filesystem unverified. Production remains NO-GO.
+
+
+### Continuation checkpoint — 28 November 2026 (PostgreSQL projection guard cleanup)
+- Inspected `recover_postgres_publication_projections()`: PostgreSQL `apply=True` already fails closed before issuing SQL. Removed the obsolete unreachable PostgreSQL write implementation that followed that guard; it used a legacy JSONL append path and was not eligible for use. Kept the explicit `NotImplementedError` guard and the CLI-level rejection of PostgreSQL `--apply` unchanged. Also removed an unreachable post-guard symlink branch; read-only dry-run still rejects non-regular history paths.
+- Focused `tests.test_publication_projection_recovery` + `tests.test_publication_projection_audit`: **22 tests passed, 0 failures/errors** (5.924s). `py_compile` and `git diff --check` PASS. No database connection or writes were performed in this task.
+- Branch remains `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`; staged files 0. No commit/push/merge/deploy. No live Binance request/post or production DB. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## 2026-11-28 — Section 335 operator receipt recovery and PostgreSQL CLI routing
+- Added operator-only `recover-receipt <attempt_id>` command for existing SQLite/PostgreSQL durable provider receipts; recovery never calls Binance or retries publication. Fixed PostgreSQL CLI routing to use `PostgresPublicationStore` adapter for list/show/reconcile instead of raw psycopg connection. Preserved the nine pre-existing CLI tests and added five regressions.
+- Full suite: 1,413 passed, 0 failures/errors, 78 skipped; compileall and diff-check pass. This is code/test verification only: no live PostgreSQL server, migration or provider operation. Real disposable PostgreSQL acceptance remains open; production remains NO-GO.
+
+
+## 2026-11-28 — Section 336 guarded PostgreSQL receipt recovery runtime acceptance
+- Loaded only `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` from `/tmp/binance-deepseek-verify/.env` (mode 0600) inside one Python process. No values printed or shell-sourced. Guarded read-only preflight verified the dedicated `binance_onchain_test` database, exact host allowlist, required TLS and channel binding.
+- Real disposable PostgreSQL runtime receipt-recovery test passed **1/1** (25.754s): durable provider receipt, immutable media receipt, tamper rejection, injected transaction rollback, two-connection concurrent recovery, idempotency, existing-post repair, and quota/attempt finalization. Fixture cleanup is in `finally`.
+- This uses synthetic provider acceptance data, not a live Binance request/post. No production DB, live provider, commit/push/deploy. Overall remains NOT PRODUCTION-READY / NO-GO.
+
+## 2026-11-28 — Section 337 PostgreSQL process-kill and fresh-process durability acceptance
+- Seven targeted disposable-PostgreSQL tests passed: killed lease owner/fresh-process recovery; killed open-transaction rollback with committed control row preserved; fresh-process UNKNOWN and crash-left SUBMITTING reconciliation; connection-loss quota durability; competing lease fencing; concurrent quota limit enforcement.
+- All seven existing publication migration checksums verified read-only; guarded target binance_onchain_test. No new migration applied; no live Binance request/post.
+- Server failover, host/power loss, disk/fsync, backup/restore and production load remain untested. Production remains NO-GO.
+
+## 2026-11-28 — Section 338 PostgreSQL lease and reconciliation invariants
+- Six additional disposable-PostgreSQL tests passed: explicit operator recovery proof, durable lease fencing, same-symbol worker idempotency, conflicting remote identity rejection, atomic UNKNOWN attempt/quota/audit transition, and quota accounting with legacy analytics.
+- Combined targeted PostgreSQL acceptance in this continuation: 13 passed (7 crash/durability + 6 invariants). Live provider, production DB, migration change and production operations were not exercised. Production remains NO-GO.
+
+## 2026-11-28 — Section 339 PostgreSQL backup/restore gap
+- No PostgreSQL backup/restore runbook or automated restore harness found; only SQLite backup/restore test exists. Disposable DB read-only metadata: PostgreSQL 16.16, archive_mode=off, wal_level=replica, not in recovery; do not infer production settings.
+- pg_dump/pg_restore clients installed. No dump/restore run: no separately authorized isolated restore target; never overwrite the current test DB. Production provider backup/PITR, retention, RPO/RTO remain unknown. Production remains NO-GO.
+
+## Section 340 — Neon PITR and branch-restore requirements research (28 November 2026)
+
+**Disposition: OFFICIAL PROVIDER CAPABILITY DOCUMENTED; ACTUAL PROJECT PLAN, HISTORY WINDOW, BRANCH TOPOLOGY AND PRODUCTION CONFIGURATION REMAIN UNVERIFIED. NO PROVIDER CONTROL PLANE OR DATABASE MUTATION.**
+
+- The private test DSN was parsed in-process without displaying its hostname or credentials. Its host suffix identifies the **test target** as Neon and its database as `binance_onchain_test`; this does not identify the production database or prove that production uses the same Neon project, plan, branch, or retention configuration.
+- Neon official documentation describes Instant Restore/PITR as a root-branch operation. Child branches do not support PITR. Restoring a root branch overwrites the data and schema of **all databases on that branch**, temporarily interrupts connections, and automatically preserves the pre-restore state in a backup branch. This is a branch-timeline recovery operation, not a per-database restore and not a safe substitute for an independently isolated restore drill.
+- Neon documents a project-level history window. Current published plan limits are Free: 6 hours; Launch: up to 7 days; Scale: up to 30 days. The default for paid plans is documented as 1 day. These are provider plan limits, **not the configured retention of this user's project**. Actual plan, configured window, current history usage and eligible root-branch topology must be read from the correct Neon project before an RPO claim can be made.
+- For safe recovery validation, prefer creating an isolated recovery branch from a verified point in time and inspecting it before any production branch restore. A separate logical `pg_dump`/`pg_restore` drill into an explicitly authorized disposable target remains useful for validating portable backups and application-level schema/data invariants; it does not validate Neon's PITR operation itself.
+- Official provider references reviewed:
+  - https://neon.com/docs/postgres/backup-restore/branch-restore — Instant Restore, root-branch restrictions, overwrite semantics, automatic backup branch and restore workflow.
+  - https://neon.com/docs/postgres/backup-restore/history-window — history-window setting and plan limits.
+  - https://neon.com/docs/faqs/tools-for-restoring-database-before-bug — recommendation to create a recovery branch and inspect before restoring; comparison of provider recovery mechanisms.
+- Next safe evidence request: identify the actual production Neon project/branch without exposing credentials; obtain its plan and configured `history_retention_seconds`/Console history window, branch root/child status, and provider backup/restore policy. No Neon API/console action was taken. No branch/database was created, restored, or deleted; no dump was created. Existing approval for a separate disposable database has not been received.
+- Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Existing branch/worktree and staged state are unchanged; no commit, push, merge, deployment, migration or live Binance operation.
+
+
+## 28 November 2026 — AUD-ONCHAIN-007/008 status reconciliation
+- Both findings were previously remediated in local code (Master Audit Sections 174/175); the earlier consolidated index had stale OPEN labels. Section 341 records the reconciliation and current focused verification.
+- Current focused SQLite ingestion + PostgreSQL adapter-contract tests: **91 passed, 0 failures/errors, 0 skipped**. AUD-ONCHAIN-007 malformed page isolation continues to later pages; AUD-ONCHAIN-008 explicit expected-cursor and stale-replay guards prevent checkpoint rewind. No live PostgreSQL DB was contacted in this verification.
+- Module 9 remains FAIL / PARTIAL / NOT ACTIVATED for other independent blockers; these two items must not be repeated as open remediation work.
+
+## 28 November 2026 — Current full-suite verification
+- Full local repository suite: **1,413 passed, 0 failures/errors, 78 skipped** (92.069s), with PostgreSQL test-target variables unset; PostgreSQL runtime tests were skipped and no server was contacted.
+- `compileall` across main.py, image_engine.py, layer1, scripts and tests PASS; `git diff --check` PASS. This does not change any module production-readiness classification or close external/owner-policy acceptance gates.
+
+
+## 2026-11-28 — AUD-ONCHAIN-005 PostgreSQL structural worker compatibility re-audit
+- **Supersedes the older blanket “PostgreSQL stores cannot be passed to current workers/aggregator” gap.** Current four worker constructors and `OnChainTransferAggregator` use structural `OnChainMappingStoreProtocol` / `OnChainIngestionStoreProtocol` contracts. The PostgreSQL adapters satisfy the same contract shape; Solana additionally checks durable quarantine support.
+- Focused `tests.test_onchain_store_protocols`: **14/14 passed**, including actual PostgreSQL adapter class conformance and constructor acceptance for EVM, Bitcoin, Solana, XRPL and aggregator without DB/provider I/O.
+- Status: structural compatibility **REMEDIATED LOCALLY**; actual PostgreSQL worker execution, page commit/signing, reorg/recovery, aggregation and runtime composition acceptance remain open. No DB/provider/secret/migration/runtime activation. Module 9 remains NOT ACTIVATED / NO-GO.
+## 28 November 2026 — AUD-ONCHAIN-004 / AUD-ONCHAIN-030 / AUD-ONCHAIN-032 initial byte budgets
+- Owner-approved starting ceilings: provider response 8 MiB; serialized checkpoint 1 MiB; page material + captured receipts 16 MiB; Solana pagination token 4 KiB; XRPL marker 4 KiB.
+- Local guards now cover SQLite/PostgreSQL checkpoint write/read, complete serialized page+receipt payloads, Solana token/history entries and XRPL marker/history entries. Focused tests: 322 run, 0 failures/errors, 26 skipped. Full suite verification pending at time of note.
+- Response limit remains explicit environment configuration with 8 MiB maximum; no implicit activation default, no provider credentials, no live request. Module 9 remains NOT ACTIVATED / NO-GO.
+- Verification completion: full repository suite **1,421 run, 0 failures/errors, 78 skipped**; focused Module 9 suite **322 run, 0 failures/errors, 26 skipped**; oversized page+receipt rollback and >8 MiB provider ceiling tests passed; compileall and `git diff --check` PASS. PostgreSQL runtime tests were skipped without disposable DSN. Master Audit Sections 354–355.
+- 28 Nov owner-approved initial mapping asset scope: BTC native only; Ethereum ERC-20; BNB BEP-20; Solana legacy SPL only; XRPL XRP + trust-line issued currencies. Bitcoin non-native representation acceptance was reproduced with TDD and rejected; Solana Token-2022 and XRPL MPT exclusion tests added. Focused suites 170 passed. Source authority, exact host/path, freshness, corroboration and verifier-key policy remain open (Master Audit Section 357).
+- Scope implementation final verification: full suite **1,424 run, 0 failures/errors, 78 skipped**; focused mapping/worker/aggregation/store suite **170 passed**; compileall and diff check PASS. PostgreSQL runtime tests skipped without disposable DSN. Master Audit Sections 357–358.
+
+## 2026-11-28 — AUD-ONCHAIN-009 association row/payload identity binding
+- SQLite and PostgreSQL association reads now bind typed JSON payload identity and exact (project_id, normalized_domain, network_id, asset_identifier) scope to the relational row key/columns; mismatches fail closed.
+- TDD RED reproduced a payload association-ID substitution in both adapters; GREEN focused suite 112 tests passed (26 skipped). Full suite: 1,436 passed, 0 failures/errors, 78 skipped. Compileall and diff-check pass.
+- PostgreSQL runtime skipped without the disposable DSN/host allowlist; no database was contacted. This is integrity hardening, not evidence authentication or activation. Associations remain PENDING and Module 9 remains NOT ACTIVATED / NO-GO.
+
+## 2026-11-28 — AUD-ONCHAIN-002 expiry interval input invariant
+- Association record validation now rejects expiry timestamps equal to or earlier than approval time after timezone-aware UTC parsing. This does not establish freshness, TTL, authenticity or current active status.
+- Regression verified RED/GREEN. Focused 112 tests pass (26 skipped); full suite 1,436 pass, 0 failures/errors, 78 skipped. No PostgreSQL runtime/production DB operation.
+- AUD-ONCHAIN-002 remains HIGH / OPEN; verifier identity/key custody, TTL/revalidation, source allowlists and corroboration policy remain owner decisions. OFFICIAL_PROJECT remains fail-closed.
+
+## AUD-PUB-MEDIA-001 — SQLite media receipt must bind to exact authorization image set
+- **Status:** REMEDIATED LOCALLY; full external/provider acceptance remains unverified.
+- **Finding:** SQLite media receipt persistence previously checked quota binding, artifact existence and visual PASS but did not verify the persisted authorization snapshot's content hash or image-hash allowlist. PostgreSQL already enforced both.
+- **Fix:** SQLite now integrity-verifies the persisted authorization snapshot and requires exact draft hash + authorized image-hash membership.
+- **Evidence:** TDD regression failed before fix and passed after; existing authorized-image receipt/publisher test also passed. Full suite 1,437 tests, 0 failures/errors, 78 skipped; compileall and diff check pass.
+- **Limit:** No PostgreSQL runtime DSN was supplied; no DB, migration, live media upload, provider request or publication. This does not change overall NO-GO.
+
+## AUD-PUB-MEDIA-002 — Atomic visual-validation/authorized-media receipt boundary
+- **Status:** SQLITE RACE BOUNDARY HARDENED; POSTGRESQL ADVISORY-LOCK ALIGNMENT IMPLEMENTED LOCALLY; runtime DB acceptance pending.
+- **Finding:** SQLite media receipt validation reads ran in autocommit mode before the receipt insert transaction. PostgreSQL held a transaction but did not share the per-draft/image advisory lock used by visual-validation writers.
+- **Fix:** SQLite now acquires `BEGIN IMMEDIATE` before authority/artifact/latest-PASS reads and commits/rolls back the whole operation. PostgreSQL now acquires the shared validation advisory lock before the latest-PASS read.
+- **Evidence:** SQLite transaction-boundary regression plus publisher/media/runtime focused suite: 88 tests, 0 failures/errors. Full repository suite: 1,438 tests, 0 failures/errors, 78 skipped; compileall and diff check pass.
+- **Limit:** PostgreSQL runtime remains untested without disposable DSN/allowlist. No DB/provider/media upload/publication. Overall remains NO-GO.
+
+
+## AUD-PUB-MEDIA-003 — Sequential retry must reuse the exact durable media receipt
+- **Status:** SEQUENTIAL RETRY REUSE REMEDIATED LOCALLY; CONCURRENT UPLOAD CLAIMING / UPLOAD-RECEIPT CRASH WINDOW OPEN.
+- **Finding:** `upload_authorized_image()` previously uploaded without first checking whether the same exact authorization/image already had a durable receipt. A retry after receipt commit could create another external upload.
+- **Fix:** Added a required receipt-loader contract and wired it through `main.py`. After rechecking authorization, image bytes/hash and current visual PASS, the function verifies the stored receipt's authorization ID, quota reservation, draft/image hashes, CDN URL, timestamp and canonical digest, then returns the existing URL without another upload. Lookup failures or mismatches fail closed.
+- **Evidence:** TDD RED/GREEN; focused media/image/publisher/runtime suite 124 tests passed, 0 failures/errors. A real SQLite `DraftStore` integration calls the upload path twice and proves only the first call invokes the uploader. Additional tests cover wrong-authorization receipt and lookup outage.
+- **Limit:** No exactly-once claim. Two concurrent first-time callers can both observe no receipt; process crash after remote acceptance but before local receipt commit leaves an ambiguous outcome. No durable pre-upload claim/ticket or verified provider idempotency/reconciliation mechanism exists yet. Next required design is a cross-process upload-intent state machine with lease/fencing and conservative ambiguous-outcome handling.
+- PostgreSQL runtime was not exercised; no DSN/allowlist, migration, live provider, media upload or publication. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+- **Final regression verification:** Full repository suite **1,442 run, 0 failures/errors, 78 skipped** (100.866s). `compileall -q main.py image_engine.py layer1 scripts tests` and `git diff --check` PASS. The 78 PostgreSQL integration tests were skipped because the disposable DSN/host allowlist were unset; no PostgreSQL runtime claim is made. Final local Git state: branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, 62 changed/untracked paths (46 modified, 16 untracked), staged 0; remote branch SHA matches HEAD. No commit/push/merge/deploy or live Binance operation.
+
+
+## AUD-PUB-MEDIA-004 — Durable cross-worker upload ownership and fencing
+- **Status:** SQLITE + POSTGRESQL CLAIM/FENCE IMPLEMENTED LOCALLY; PROVIDER TICKET / RECONCILIATION OPEN.
+- Added durable per-authorization/image intent state, owner token, monotonic fencing token, pre-upload claim lease and states CLAIMED / UPLOAD_IN_FLIGHT / COMPLETED. SQLite uses BEGIN IMMEDIATE; PostgreSQL uses transaction-scoped advisory lock + row locks and migration `0008_media_upload_intents.sql`.
+- Exact persisted authorization/quota/artifact/current visual PASS are checked before claim. Only expired CLAIMED (pre-upload) state can be reclaimed; once upload start is durably marked, every retry returns AMBIGUOUS. Receipt insert and transition to COMPLETED are atomic and require exact owner/fence.
+- Production `upload_authorized_image` path requires and invokes claim/start adapters before external uploader; receipt path carries owner/fence. Main wires both persistence backends.
+- Tests cover independent SQLite connections, busy worker, expired-claim fencing, stale owner, ambiguity after start, exact receipt finalization, real SQLite integration and simulated lost response/no second upload. PostgreSQL fake-connection and migration contract tests added; runtime PG not exercised.
+- **Remaining limitation:** UPLOAD_IN_FLIGHT is recorded before the monolithic uploader callback, so a crash before PUT may strand the intent. FileTicket not persisted; no provider status reconciliation worker/operator resolution API. Not exactly-once. Next split presigned ticket, PUT and status stages; protect ticket at rest; persist ticket before PUT; only safely retry when provider state proves PUT was never attempted; reconcile uncertain PUT outcomes.
+- **Final full-suite verification:** 1,448 tests run, 0 failures/errors, 78 skipped (101.349s). Focused image/media/publisher/runtime/PostgreSQL batch: 193 tests, 0 failures/errors, 29 skipped. `compileall` and `git diff --check` PASS. PostgreSQL integration tests were skipped because the disposable DSN/allowlist were unset; only fake-connection PostgreSQL contract tests ran.
+- **Final local Git state:** branch `work/module9-continuation-local`, HEAD `536dd352c98333a152de8f2c15ebff3c112bc947`, 63 changed/untracked paths (46 modified + 17 untracked), 0 staged. Remote branch still points at unchanged HEAD. No commit/push/merge/deploy or live provider call.
+
+
+## AUD-PUB-MEDIA-005 — Encrypted fileTicket persistence and provider poll-only recovery
+- **Status:** DESIGN GATE / HUMAN APPROVAL REQUIRED.
+- Official Binance Skills Hub source verified at commit `7d1b1f78d525f9e653b96819f91a549302fda1da`: presign returns `presignedUrl` + `fileTicket`; PUT follows; `imageStatus` polls by fileTicket, status 1 means ready, status 2 means processing failed, otherwise 10 polls at 3-second intervals before timeout. No provider idempotency key, ticket expiry, or safe repeated PUT contract is documented.
+- Persisting fileTicket is necessary to resume provider status polling after restart. Presigned URL must never be stored in plaintext. Treat fileTicket as sensitive until its capability/expiry semantics are documented; require AES-256-GCM encryption at rest.
+- No approved media-ticket encryption key custody/KMS/HSM/secret-manager integration was found in the active repo. The local test venv's cryptography package does not establish production dependency or key custody. Do not generate/store a production key in repo, DB, logs, shell history or unapproved env file.
+- **Human approval required:** identify the approved secret manager/key-custody mechanism for a dedicated 32-byte media-ticket encryption key, including rotation/recovery ownership. After approval, implement TICKET_ISSUED state and encrypted ticket storage; split presign/PUT/poll; poll-only recovery after PUT_IN_FLIGHT; no repeat PUT unless provider semantics conclusively prove it safe.
+
+
+### AUD-PUB-MEDIA-004 — test hygiene follow-up (28 November 2026)
+- Removed 87 unreachable duplicate function-definition lines placed after the `unittest.main()` guard in `tests/test_publisher_safety.py`; the actual class methods were already discovered normally.
+- Focused publisher safety suite after cleanup: 80/80 passed. `git diff --check` and `compileall` passed.
+- This is test-file cleanup only; no change to media upload behavior or its recovery limitations. AUD-PUB-MEDIA-005 remains blocked on approved media-ticket key custody.
+
+
+### AUD-PUB-MEDIA-005 — precise upload-stage boundary (28 November 2026)
+- Additional inspection confirmed `UPLOAD_IN_FLIGHT` is currently set before the monolithic callback starts; presign failure and pre-PUT crashes are therefore incorrectly classified as ambiguous uploads.
+- Required state order: `CLAIMED` -> presign -> encrypted durable `TICKET_ISSUED` -> persist `PUT_IN_FLIGHT` immediately before PUT -> provider-pollable state after acknowledged PUT -> receipt completion. If the PUT outcome is uncertain, recover by polling the persisted ticket only; never repeat PUT automatically.
+- Full regression after media test cleanup: 1,448 run, 0 failures/errors, 78 skipped (102.967s). PostgreSQL integration remained skipped; no PostgreSQL runtime/migration was used.
+- Key-custody approval remains required before ticket persistence implementation.
+
+### 2026-11-28 key-custody recheck
+- Re-scanned source and dependency manifests: no approved media-ticket KMS/HSM/secret-manager adapter, envelope-encryption provider, or production AES-GCM dependency exists.
+- The Module 9 `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON` configuration is for receipt signing/verification only; it is not an encryption service and must not be reused for media-ticket encryption.
+- No behavior changed. AUD-PUB-MEDIA-005 remains blocked on operator selection of dedicated key custody and rotation/recovery ownership.
+
+### AUD-PUB-MEDIA-005 — production database selection (2026-11-28)
+- Operator approved **production PostgreSQL** as the durable store for encrypted Binance `fileTicket` records.
+- Scope is storage selection only; it is not permission to connect to production, apply migrations, or write production data. No such operation was performed.
+- Still blocked on approved dedicated AES-256-GCM key custody (Secret Manager/KMS/HSM) and named rotation/recovery owner. Database schema should retain ciphertext, nonce, algorithm/version and key ID only; never plaintext ticket/key.
+
+### AUD-PUB-MEDIA-005 — Render and Neon inventory clarification (2026-11-29)
+- User screenshot confirms `DATABASE_URL` is configured on Render service `binance-cms-announcement-worker`; its value is masked and was not accessed.
+- Render account inventories show no Render-hosted PostgreSQL instances. Separate read-only Neon account inventory identifies `Binance-bot-production` project `orange-glade-36037611`, primary `production` branch `br-rough-mud-az28jpxs`, database `binance_bot_production`, PostgreSQL 16, AWS Singapore, active. Other distinct publisher and empty-archive projects exist. The service's masked `DATABASE_URL` has NOT been matched to either endpoint; do not assume the main DB is the worker's configured DB.
+- Official Render security documentation states environment variables and secret files are encrypted at rest with AES-256 and injected to services. A dedicated Render environment variable is a plausible platform-managed secret store, but not an external KMS/HSM; application key rotation/recovery still needs an owner and tested procedure. No Render config was changed.
+- Human decision still required: approve Render-managed dedicated environment variable as media-ticket key source and confirm rotation/recovery owner. No Neon SQL, DB query/write, migration, provider call, or deploy performed.
+
+### AUD-PUB-MEDIA-005 — Render key custody approval and publisher target clarification (2026-11-29)
+- Operator approved Render-managed Environment Variables as the dedicated media-ticket encryption-key source and accepts key rotation/recovery ownership.
+- Render deployment inventory confirms `binance-cms-announcement-worker` is a Node CMS announcement listener, not the Python Square publisher. The media uploader is `main.py` -> `upload_authorized_image()` -> `ImageUploader().binance_media_upload()`. Current publisher execution path is GitHub Actions `python main.py`; Render env vars do not automatically propagate to Actions.
+- Do not put the media-ticket key on the CMS worker. The actual Render Python publisher/recovery runtime is not yet identified/provisioned. The approved key-custody choice therefore does not yet authorize a key installation on the wrong service.
+- Next: establish the exact Render Python publisher runtime/service destination or obtain explicit approval to provision an isolated one. Then create dedicated key material out-of-band directly through Render Dashboard, attach only to that runtime, and implement keyring/key-id, nonce/ciphertext storage and rotation/recovery tests. Never send secret value through chat or connector arguments.
+- No configuration mutation, secret creation, database operation/migration, provider request, publishing or deploy performed.
+
+### AUD-PUB-MEDIA-005 — Dedicated Render worker approved; compute-cost gate (2026-11-29)
+- Owner approved a separate Python publisher/recovery runtime on the 3rd Render account, without modifying the CMS worker or enabling live publishing.
+- Correct Render resource type is a Python Background Worker. Current official smallest always-on compute: $7/month (0.5 CPU, 512 MB). Free web services sleep after 15 idle minutes, can restart, and lose local filesystem state; not acceptable for durable always-on recovery. Cron is metered and not an equivalent worker.
+- Current Render MCP does not expose a Background Worker creation action; use Render Dashboard after cost approval. Do not substitute `create_web_service` or modify either existing service.
+- Prior explicit constraint says paid infrastructure cost is not approved. Separate service approval does not imply $7/month recurring-cost approval. Await explicit owner approval of that charge before provisioning. No resource/config/key/deploy changed.
+
+
+## 2026-11-29 — Render recurring-cost decision: NOT APPROVED
+
+- Owner explicitly declined the $7/month recurring charge for the smallest always-on Render Background Worker. Provisioning is therefore NO-GO; do not create a worker, substitute a free Web Service/Cron Job, or modify the existing CMS/Pinterest services.
+- Previously approved Render-managed environment-variable key custody remains a design decision only. No key should be generated/installed until the correct Python runtime exists and deployment is separately authorized.
+- Continue only safe local development, TDD, static review and isolated tests. Keep live publisher disabled; do not contact production PostgreSQL, apply migrations, call Binance, upload media, publish, stage, commit, push, merge or deploy.
+- Do not ask again for the same $7/month approval unless the user changes the infrastructure/cost decision. Revisit only if a genuinely no-cost, technically suitable runtime is proposed and its limitations are explicitly assessed.

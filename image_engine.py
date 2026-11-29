@@ -33,6 +33,7 @@ import urllib.request
 import urllib.error
 from urllib.parse import quote
 from PIL import Image, ImageDraw, ImageFont
+from layer1.media_ticket_polling import MediaTicketPollResult
 
 LOGGER = logging.getLogger("agent.image_engine")
 MAX_DECODED_IMAGE_PIXELS = 16_777_216
@@ -992,6 +993,37 @@ class ImageUploader:
     # ──────────────────────────────────────────────
     # ──────────────────────────────────────────────
     
+    def request_media_upload_ticket(self, image_path: Path, square_api_key: str) -> Optional[dict]:
+        """Request and validate a presign response; caller must persist ticket before PUT."""
+        info = self._request_presigned_url(image_path, square_api_key)
+        if not isinstance(info, dict):
+            return None
+        url, ticket = info.get("presignedUrl"), info.get("fileTicket")
+        if not isinstance(url, str) or not self._is_allowed_presigned_upload_url(url):
+            return None
+        if not isinstance(ticket, str) or not ticket.strip() or len(ticket) > 8192:
+            return None
+        return {"presigned_url": url, "file_ticket": ticket}
+
+    def put_media_upload(self, image_path: Path, presigned_url: str) -> bool:
+        if not self._is_allowed_presigned_upload_url(presigned_url):
+            return False
+        return self._upload_to_presigned_url(image_path, presigned_url) is True
+
+    def poll_media_upload_ticket(self, square_api_key: str, file_ticket: str) -> Optional[str]:
+        if not isinstance(file_ticket, str) or not file_ticket.strip() or len(file_ticket) > 8192:
+            return None
+        return self._poll_image_status(square_api_key, file_ticket)
+
+    def poll_media_upload_ticket_for_recovery(self, square_api_key: str, file_ticket: str) -> MediaTicketPollResult:
+        """Poll a persisted ticket with a bounded budget and typed outcome."""
+
+        if not isinstance(file_ticket, str) or not file_ticket.strip() or len(file_ticket) > 8192:
+            return MediaTicketPollResult.error("INVALID_TICKET")
+        return self._poll_image_status(
+            square_api_key, file_ticket, max_retries=3, poll_interval=3, detailed=True,
+        )
+
     def binance_media_upload(self, image_path: Path, square_api_key: str) -> Optional[str]:
         """Upload image via Binance Square official media API.
         
@@ -1117,12 +1149,15 @@ class ImageUploader:
             LOGGER.warning("Image presignedUrl FAILED: %s", type(e).__name__)
             return None
     
-    def _poll_image_status(self, api_key: str, file_ticket: str, max_retries: int = 10, poll_interval: int = 3) -> Optional[str]:
-        """Poll /image/imageStatus until image is processed.
-        
-        Returns imageUrl string on success, None on failure.
+    def _poll_image_status(self, api_key: str, file_ticket: str, max_retries: int = 10,
+                           poll_interval: int = 3, *, detailed: bool = False) -> Optional[str] | MediaTicketPollResult:
+        """Poll /image/imageStatus; recovery callers may request typed outcomes.
+
+        The legacy upload path retains its Optional[str] contract. Recovery uses
+        detailed=True to distinguish provider failure, processing and poll errors.
         """
         import time as time_module
+        poll_error = False
         
         headers = {
             "X-Square-OpenAPI-Key": api_key,
@@ -1149,22 +1184,31 @@ class ImageUploader:
                     if status == 1:
                         image_url = status_data.get("imageUrl", "")
                         LOGGER.info("Image status SUCCESS (attempt %d/%d)", attempt, max_retries)
+                        if detailed:
+                            if isinstance(image_url, str) and image_url.strip():
+                                return MediaTicketPollResult.completed(image_url.strip())
+                            return MediaTicketPollResult.error("SUCCESS_RESPONSE_MISSING_IMAGE_URL")
                         return image_url
                     elif status == 2:
                         LOGGER.warning("Image status FAILED (attempt %d/%d): provider marked media failed",
                                       attempt, max_retries)
+                        if detailed:
+                            return MediaTicketPollResult.failed("PROVIDER_REPORTED_FAILURE")
                         return None
                     else:
                         LOGGER.info("Image status processing... (attempt %d/%d, status=%s)",
                                    attempt, max_retries, status)
                 else:
+                    poll_error = True
                     LOGGER.warning("Image status API error code=%s (attempt %d/%d)",
                                    data.get("code"), attempt, max_retries)
                 
             except urllib.error.HTTPError as e:
+                poll_error = True
                 LOGGER.warning("Image status HTTP ERROR %d (attempt %d/%d)",
                                e.code, attempt, max_retries)
             except Exception as e:
+                poll_error = True
                 LOGGER.warning("Image status poll error: %s (attempt %d/%d)",
                                type(e).__name__, attempt, max_retries)
             
@@ -1173,6 +1217,10 @@ class ImageUploader:
                 time_module.sleep(poll_interval)
         
         LOGGER.warning("Image status polling exhausted after %d retries", max_retries)
+        if detailed:
+            if poll_error:
+                return MediaTicketPollResult.error("POLL_REQUEST_FAILED")
+            return MediaTicketPollResult.pending("POLL_BUDGET_EXHAUSTED")
         return None
     
     def _upload_to_presigned_url(self, image_path: Path, upload_url: str) -> bool:
@@ -1226,6 +1274,17 @@ def upload_authorized_image(
     content: str,
     image_hashes,
     upload_fn,
+    visual_validation_check=None,
+    media_receipt_store=None,
+    media_receipt_loader,
+    media_intent_claim=None,
+    media_intent_start=None,
+    media_ticket_cipher=None,
+    media_ticket_store=None,
+    media_intent_put_ack=None,
+    presign_fn=None,
+    put_fn=None,
+    poll_fn=None,
     publisher_enabled: bool = False,
 ) -> str | None:
     """Perform Binance media upload only after exact immutable publication authorization."""
@@ -1251,6 +1310,12 @@ def upload_authorized_image(
         raise ValueError("Binance Square API key is unavailable")
     if not callable(upload_fn):
         raise ValueError("media upload function is unavailable")
+    if not callable(media_receipt_store):
+        raise ValueError("persisted media upload receipt store is unavailable")
+    if not callable(media_receipt_loader):
+        raise ValueError("persisted media upload receipt loader is unavailable")
+    if not callable(media_intent_claim) or not callable(media_intent_start):
+        raise ValueError("durable media upload intent ownership is unavailable")
     if not isinstance(image_hashes, (list, tuple)) or len(image_hashes) != 1:
         raise ValueError("media upload requires exactly one authorized image hash")
     try:
@@ -1263,13 +1328,118 @@ def upload_authorized_image(
     actual_image_hash = hashlib.sha256(authorized_image_bytes).hexdigest()
     if actual_image_hash != image_hashes[0]:
         raise ValueError("image file bytes do not match the authorized image hash")
-    # Upload a private immutable snapshot, not the mutable source path. This
-    # closes the validation-to-upload race where the source file is replaced
-    # after its authorized digest has been checked.
+    if not callable(visual_validation_check):
+        raise ValueError("latest persisted visual validation check is unavailable")
+    try:
+        current_visual_pass = visual_validation_check(
+            authorization.content_hash, actual_image_hash,
+        )
+    except Exception:
+        raise ValueError("latest persisted visual validation is unavailable or ambiguous") from None
+    if current_visual_pass is not True:
+        raise ValueError("latest persisted visual validation is not current PASS")
+    try:
+        existing_receipt = media_receipt_loader(
+            authorization.authorization_id, actual_image_hash,
+        )
+    except Exception:
+        raise ValueError("persisted media upload receipt recovery is unavailable or ambiguous") from None
+    if existing_receipt is not None:
+        if not isinstance(existing_receipt, dict):
+            raise ValueError("persisted media upload receipt is malformed")
+        from layer1.media_upload_receipts import validate_media_upload_receipt
+        try:
+            verified_receipt = validate_media_upload_receipt(
+                authorization_id=authorization.authorization_id,
+                quota_reservation_id=authorization.quota_reservation_id,
+                draft_hash=authorization.content_hash,
+                image_hash=actual_image_hash,
+                image_url=existing_receipt.get("image_url"),
+                uploaded_at=existing_receipt.get("uploaded_at"),
+            )
+        except (TypeError, ValueError):
+            raise ValueError("persisted media upload receipt does not match exact authorization/image identity") from None
+        if existing_receipt != verified_receipt:
+            raise ValueError("persisted media upload receipt integrity check failed")
+        LOGGER.info("Reusing persisted authorized media receipt; external upload skipped")
+        return verified_receipt["image_url"]
+    owner_token = uuid.uuid4().hex + uuid.uuid4().hex
+    try:
+        claim = media_intent_claim(
+            authorization_id=authorization.authorization_id,
+            quota_reservation_id=authorization.quota_reservation_id,
+            draft_hash=authorization.content_hash,
+            image_hash=actual_image_hash,
+            owner_token=owner_token,
+            lease_seconds=60,
+        )
+    except Exception:
+        raise ValueError("durable media upload intent claim is unavailable or ambiguous") from None
+    if not isinstance(claim, dict):
+        raise ValueError("durable media upload intent claim returned a malformed result")
+    if claim.get("status") != "CLAIMED":
+        status = claim.get("status")
+        if status == "BUSY":
+            raise ValueError("authorized media upload is owned by another active worker")
+        if status == "AMBIGUOUS":
+            raise ValueError("prior media upload outcome is ambiguous; operator/provider reconciliation is required")
+        if status == "COMPLETED":
+            raise ValueError("media upload intent is completed but its durable receipt is missing")
+        raise ValueError("durable media upload intent state is invalid")
+    fencing_token = claim.get("fencing_token")
+    if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+        raise ValueError("durable media upload intent fencing token is invalid")
+    # Upload a private immutable snapshot, never the mutable source path.
     with tempfile.TemporaryDirectory(prefix="binance-authorized-media-") as snapshot_dir:
         snapshot_path = Path(snapshot_dir) / ("authorized-image" + Path(image_path).suffix)
         snapshot_path.write_bytes(authorized_image_bytes)
-        image_url = upload_fn(snapshot_path, api_key)
+        staged = all(callable(value) for value in (media_ticket_store, media_intent_put_ack, presign_fn, put_fn, poll_fn)) and media_ticket_cipher is not None
+        if staged:
+            presign = presign_fn(snapshot_path, api_key)
+            if not isinstance(presign, dict) or not isinstance(presign.get("presigned_url"), str) or not isinstance(presign.get("file_ticket"), str):
+                raise ValueError("Binance presign response is invalid")
+            identity = {"authorization_id": authorization.authorization_id, "image_hash": actual_image_hash}
+            envelope = media_ticket_cipher.encrypt(presign["file_ticket"], identity=identity)
+            try:
+                saved = media_ticket_store(
+                    authorization_id=authorization.authorization_id, image_hash=actual_image_hash,
+                    owner_token=owner_token, fencing_token=fencing_token,
+                    encrypted_ticket=envelope, key_id=media_ticket_cipher.key_id,
+                )
+            except Exception:
+                raise ValueError("encrypted media ticket persistence failed before storage PUT") from None
+            if saved is not True:
+                raise ValueError("media upload ownership was lost before ticket persistence")
+            try:
+                started = media_intent_start(
+                    authorization_id=authorization.authorization_id, image_hash=actual_image_hash,
+                    owner_token=owner_token, fencing_token=fencing_token,
+                )
+            except Exception:
+                raise ValueError("durable media upload start transition is unavailable") from None
+            if started is not True:
+                raise ValueError("durable media upload ownership was lost before provider PUT")
+            if put_fn(snapshot_path, presign["presigned_url"]) is not True:
+                raise ValueError("Binance storage PUT was not acknowledged; upload remains non-retryable")
+            if media_intent_put_ack(
+                authorization_id=authorization.authorization_id, image_hash=actual_image_hash,
+                owner_token=owner_token, fencing_token=fencing_token,
+            ) is not True:
+                raise ValueError("storage PUT succeeded but durable acknowledgement failed; supervised recovery required")
+            image_url = poll_fn(api_key, presign["file_ticket"])
+        else:
+            # Legacy injected uploader remains for isolated compatibility tests only.
+            # The production caller supplies the staged callbacks above.
+            try:
+                started = media_intent_start(
+                    authorization_id=authorization.authorization_id, image_hash=actual_image_hash,
+                    owner_token=owner_token, fencing_token=fencing_token,
+                )
+            except Exception:
+                raise ValueError("durable media upload start transition is unavailable") from None
+            if started is not True:
+                raise ValueError("durable media upload ownership was lost before provider upload")
+            image_url = upload_fn(snapshot_path, api_key)
     try:
         parsed = urlsplit(image_url)
         host = (parsed.hostname or "").lower()
@@ -1284,4 +1454,13 @@ def upload_authorized_image(
         valid_url = False
     if not valid_url:
         raise ValueError("Binance media upload did not return an allowlisted Binance CDN URL")
+    media_receipt_store(
+        authorization_id=authorization.authorization_id,
+        quota_reservation_id=authorization.quota_reservation_id,
+        draft_hash=authorization.content_hash,
+        image_hash=actual_image_hash,
+        image_url=image_url,
+        intent_owner_token=owner_token,
+        fencing_token=fencing_token,
+    )
     return image_url

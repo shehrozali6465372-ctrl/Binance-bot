@@ -146,3 +146,27 @@ No code behavior was changed during this review. No allowlist, TTL, verifier key
 **Recommendation:** approve the scoped source matrix and compatibility exclusions in Sections 2–7 as the implementation baseline, with the explicit limitations above. If any proposed asset family or trust source is not approved, keep it unsupported and fail closed. Do not mark AUD-ONCHAIN-002 closed until the source retrieval/verifier/read-path/expiry implementation and SQLite + disposable PostgreSQL acceptance pass.
 
 **Finding status remains HIGH / OPEN. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.**
+## 10. Owner decision — initial asset-family scope approved (28 November 2026)
+
+The owner approved the scope recorded in `ONCHAIN_MAPPING_SOURCE_POLICY_PROPOSAL.md` Section 12: Bitcoin native BTC only; Ethereum ERC-20; BNB Smart Chain BEP-20; Solana legacy SPL Token only (Token-2022 excluded); XRPL XRP native and trust-line issued currencies (MPT excluded). This is an asset-family boundary only. It does not approve candidate source hosts/paths, domain associations, freshness/TTL, corroboration, verifier identity/key lifecycle or implementation of source retrieval. Existing EVM fixtures use the ERC-20-compatible `ERC-20` label for the BEP-20 Transfer-log path; this is parser compatibility, not a claim that BEP-20 and ERC-20 have identical governance or source authority.
+
+## 11. Owner decision — initial Mapping Policy Owner approved (28 November 2026)
+
+The owner approved the project owner role as the initial Mapping Policy Owner for project-domain associations. Delegation is allowed only by separately recorded explicit approval and must be scoped, revocable and auditable.
+
+This approval does not approve any concrete domain association, hostname, token/network identity, evidence item, source path, TTL, corroboration rule, verifier identity or key custody model. Domain control is not equivalent to project ownership. Every association remains subject to attributable project evidence and exact project/domain/network/asset scoping.
+
+The code now fails closed for `OFFICIAL_PROJECT` mappings because no durable verified association registry exists yet (`PROJECT_DOMAIN_ASSOCIATION_UNAVAILABLE`). This is a safety gate, not a source allowlist or completed verifier.
+
+## 12. Owner approval — project-domain evidence standard (28 November 2026)
+
+The owner approved a two-part evidence standard: (a) project-to-domain attribution through an authenticated official project channel cross-link or a statement signed by a known project-controlled cryptographic key; and (b) a DNS TXT or HTTPS challenge as a supplementary proof of current domain control. Domain control alone is explicitly insufficient to prove project ownership.
+
+Every association must be scoped to exact project ID, normalized domain, network ID and asset identifier, explicitly approved by the Mapping Policy Owner, and preserve evidence references/hashes, reviewer identity, approval time, policy version, expiry/revalidation, revocation and supersession state. Delegation remains separately approved, scoped, revocable and auditable.
+
+This approves the evidence standard only. It does not approve any actual domain/token association, source host/path, TTL, corroboration policy, verifier identity or key custody model. Runtime `OFFICIAL_PROJECT` mappings therefore remain unavailable until a durable evidence-backed association registry and verifier exist.
+
+
+## 13. Association registry implementation status — pending-only (28 November 2026)
+
+The first persistence slice now stores immutable association submissions in SQLite and PostgreSQL, including exact project/domain/network/asset scope, evidence references and digests, owner identifier, policy version, approval time, expiry and optional supersession pointer. PostgreSQL schema is migration `0007_project_domain_association_registry.sql`. All new submissions remain `PENDING`; both adapters explicitly return false for active/trusted status. This is not a verifier or owner-approval authentication implementation, and no record currently authorizes an `OFFICIAL_PROJECT` mapping.

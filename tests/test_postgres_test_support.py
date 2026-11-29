@@ -31,7 +31,7 @@ class PostgresTestTargetGuardTests(unittest.TestCase):
 
         dsn = (
             "postgresql://user:password@db.example.test/binance_onchain_test"
-            "?sslmode=require&channel_binding=require"
+            "?sslmode=verify-full&channel_binding=require"
         )
         connection = _FakeConnection()
         with patch("psycopg.connect", return_value=connection) as connect:
@@ -40,10 +40,19 @@ class PostgresTestTargetGuardTests(unittest.TestCase):
         self.assertEqual(connection.calls, ["SELECT current_database()"])
         self.assertEqual(connect.call_args.kwargs["options"], "-c default_transaction_read_only=on")
 
-    def test_remote_target_rejects_connection_without_client_tls(self):
+    def test_remote_target_rejects_require_without_certificate_and_hostname_verification(self):
         from tests.postgres_test_support import validate_postgres_test_target
 
         dsn = "postgresql://user:password@db.example.test/binance_onchain_test?sslmode=require&channel_binding=require"
+        with patch("psycopg.connect") as connect:
+            with self.assertRaisesRegex(RuntimeError, "sslmode=verify-full"):
+                validate_postgres_test_target(dsn, "db.example.test")
+        connect.assert_not_called()
+
+    def test_remote_target_rejects_connection_without_client_tls(self):
+        from tests.postgres_test_support import validate_postgres_test_target
+
+        dsn = "postgresql://user:password@db.example.test/binance_onchain_test?sslmode=verify-full&channel_binding=require"
         connection = _FakeConnection(ssl_in_use=False)
         with patch("psycopg.connect", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "client TLS"):
@@ -55,14 +64,14 @@ class PostgresTestTargetGuardTests(unittest.TestCase):
 
         dsn = "postgresql://user:password@db.example.test/binance_onchain_test?sslmode=prefer&channel_binding=require"
         with patch("psycopg.connect") as connect:
-            with self.assertRaisesRegex(RuntimeError, "must require TLS"):
+            with self.assertRaisesRegex(RuntimeError, "sslmode=verify-full"):
                 validate_postgres_test_target(dsn, "db.example.test")
         connect.assert_not_called()
 
     def test_remote_target_rejects_hostaddr_override_before_connect(self):
         from tests.postgres_test_support import validate_postgres_test_target
 
-        dsn = "postgresql://user:password@db.example.test/binance_onchain_test?sslmode=require&channel_binding=require&hostaddr=127.0.0.1"
+        dsn = "postgresql://user:password@db.example.test/binance_onchain_test?sslmode=verify-full&channel_binding=require&hostaddr=127.0.0.1"
         with patch("psycopg.connect") as connect:
             with self.assertRaisesRegex(RuntimeError, "hostaddr"):
                 validate_postgres_test_target(dsn, "db.example.test")
@@ -71,7 +80,7 @@ class PostgresTestTargetGuardTests(unittest.TestCase):
     def test_remote_target_rejects_missing_channel_binding_before_connect(self):
         from tests.postgres_test_support import validate_postgres_test_target
 
-        dsn = "postgresql://user:password@db.example.test/binance_onchain_test?sslmode=require"
+        dsn = "postgresql://user:password@db.example.test/binance_onchain_test?sslmode=verify-full"
         with patch("psycopg.connect") as connect:
             with self.assertRaisesRegex(RuntimeError, "channel_binding=require"):
                 validate_postgres_test_target(dsn, "db.example.test")
@@ -80,7 +89,7 @@ class PostgresTestTargetGuardTests(unittest.TestCase):
     def test_remote_target_rejects_wrong_database_identity(self):
         from tests.postgres_test_support import validate_postgres_test_target
 
-        dsn = "postgresql://user:password@db.example.test/binance_onchain_test?sslmode=require&channel_binding=require"
+        dsn = "postgresql://user:password@db.example.test/binance_onchain_test?sslmode=verify-full&channel_binding=require"
         connection = _FakeConnection(database="postgres")
         with patch("psycopg.connect", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "connected database"):
@@ -90,7 +99,7 @@ class PostgresTestTargetGuardTests(unittest.TestCase):
     def test_remote_target_rejects_unallowlisted_host(self):
         from tests.postgres_test_support import validate_postgres_test_target
 
-        dsn = "postgresql://user:password@other.example.test/binance_onchain_test?sslmode=require&channel_binding=require"
+        dsn = "postgresql://user:password@other.example.test/binance_onchain_test?sslmode=verify-full&channel_binding=require"
         with patch("psycopg.connect") as connect:
             with self.assertRaisesRegex(RuntimeError, "allowlist"):
                 validate_postgres_test_target(dsn, "db.example.test")

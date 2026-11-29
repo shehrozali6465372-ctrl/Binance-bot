@@ -203,6 +203,144 @@ class PostgresAdapterContractTests(unittest.TestCase):
                 provider_observations=(observation,),
             )
 
+    def test_project_domain_association_postgres_contract_is_fail_closed(self):
+        from pathlib import Path
+        from layer1.onchain_postgres import PostgresOnChainStore
+        from layer1.onchain import OnChainProjectDomainAssociation
+        migration = Path("layer1/migrations/postgresql/0007_project_domain_association_registry.sql").read_text()
+        self.assertIn("layer1_onchain_project_domain_associations", migration)
+        self.assertIn("lifecycle_state IN ('PENDING', 'REVOKED', 'SUPERSEDED')", migration)
+        event_migration = Path("layer1/migrations/postgresql/0008_project_domain_association_events.sql").read_text()
+        self.assertIn("layer1_onchain_project_domain_association_events", event_migration)
+        self.assertIn("REVOKE UPDATE, DELETE", event_migration)
+        self.assertIn("REVOKE UPDATE, DELETE ON layer1_onchain_project_domain_associations", event_migration)
+        self.assertIn("SUBMITTED", event_migration)
+        class Connection:
+            def execute(self, query, params):
+                return type("Result", (), {"fetchone": lambda self: None})()
+        store = object.__new__(PostgresOnChainStore)
+        store.conn = Connection()
+        self.assertFalse(store.is_project_domain_association_active("not-present"))
+        self.assertIsNone(store.get_project_domain_association("not-present"))
+
+        class Transaction:
+            def __init__(self, connection): self.connection = connection
+            def __enter__(self): return self
+            def __exit__(self, exc_type, exc, tb):
+                self.connection.rolled_back = exc_type is not None
+                return False
+        class InsertResult:
+            def fetchone(self): return ("assoc-pg-test",)
+        class AtomicConnection:
+            def __init__(self): self.calls = []; self.rolled_back = False
+            def transaction(self): return Transaction(self)
+            def execute(self, query, params):
+                self.calls.append((query, params))
+                if "INSERT INTO layer1_onchain_project_domain_associations" in query:
+                    return InsertResult()
+                if "INSERT INTO layer1_onchain_project_domain_association_events" in query:
+                    raise RuntimeError("synthetic event insert failure")
+                raise AssertionError("unexpected SQL")
+        from datetime import datetime, timezone
+        association = OnChainProjectDomainAssociation(
+            association_id="assoc-pg-test", project_id="project:test",
+            normalized_domain="project.example", network_id="ethereum-mainnet",
+            asset_identifier="contract:0x" + "1" * 40,
+            attribution_evidence_type="OFFICIAL_CHANNEL_CROSS_LINK",
+            attribution_evidence_ref="evidence://review/1", attribution_evidence_sha256="a" * 64,
+            domain_control_evidence_type="NOT_PROVIDED",
+            domain_control_evidence_ref="evidence://review/2", domain_control_evidence_sha256="b" * 64,
+            policy_owner_id="project-owner", approved_at=datetime.now(timezone.utc).isoformat(),
+            policy_version="project-domain-v1", expires_at="2027-01-01T00:00:00+00:00",
+        )
+        atomic_store = object.__new__(PostgresOnChainStore)
+        atomic_store.conn = AtomicConnection()
+        with self.assertRaisesRegex(RuntimeError, "synthetic event insert failure"):
+            atomic_store.save_project_domain_association(association)
+        self.assertTrue(atomic_store.conn.rolled_back)
+        self.assertEqual(len(atomic_store.conn.calls), 2)
+
+    def test_project_domain_association_postgres_jsonb_dict_reconstructs_typed_record(self):
+        from datetime import datetime, timezone
+        from layer1.onchain import OnChainProjectDomainAssociation
+        from layer1.onchain_postgres import PostgresOnChainStore
+
+        payload = {
+            "association_id": "assoc-jsonb", "project_id": "project:test",
+            "normalized_domain": "project.example", "network_id": "ethereum-mainnet",
+            "asset_identifier": "contract:0x" + "1" * 40,
+            "attribution_evidence_type": "OFFICIAL_CHANNEL_CROSS_LINK",
+            "attribution_evidence_ref": "evidence://review/1",
+            "attribution_evidence_sha256": "a" * 64,
+            "domain_control_evidence_type": "NOT_PROVIDED",
+            "domain_control_evidence_ref": "evidence://review/2",
+            "domain_control_evidence_sha256": "b" * 64,
+            "policy_owner_id": "project-owner",
+            "approved_at": datetime.now(timezone.utc).isoformat(),
+            "policy_version": "project-domain-v1",
+            "expires_at": "2027-01-01T00:00:00+00:00",
+            "supersedes_association_id": None,
+        }
+        class Connection:
+            def execute(self, query, params):
+                row = (
+                    "assoc-jsonb", "project:test", "project.example", "ethereum-mainnet",
+                    "contract:0x" + "1" * 40, payload,
+                )
+                return type("Result", (), {"fetchone": lambda self: row})()
+        store = object.__new__(PostgresOnChainStore)
+        store.conn = Connection()
+        result = store.get_project_domain_association("assoc-jsonb")
+        self.assertIsInstance(result, OnChainProjectDomainAssociation)
+        self.assertEqual(result.association_id, "assoc-jsonb")
+        self.assertEqual(result.normalized_domain, "project.example")
+
+    def test_project_domain_association_postgres_rejects_payload_row_identity_mismatch(self):
+        from datetime import datetime, timezone
+        from layer1.onchain_postgres import PostgresOnChainStore
+
+        payload = {
+            "association_id": "payload-attacker", "project_id": "project:test",
+            "normalized_domain": "project.example", "network_id": "ethereum-mainnet",
+            "asset_identifier": "contract:0x" + "1" * 40,
+            "attribution_evidence_type": "OFFICIAL_CHANNEL_CROSS_LINK",
+            "attribution_evidence_ref": "evidence://review/1",
+            "attribution_evidence_sha256": "a" * 64,
+            "domain_control_evidence_type": "NOT_PROVIDED",
+            "domain_control_evidence_ref": "evidence://review/2",
+            "domain_control_evidence_sha256": "b" * 64,
+            "policy_owner_id": "project-owner",
+            "approved_at": datetime.now(timezone.utc).isoformat(),
+            "policy_version": "project-domain-v1",
+            "expires_at": "2027-01-01T00:00:00+00:00",
+            "supersedes_association_id": None,
+        }
+        class Connection:
+            def execute(self, query, params):
+                if "SELECT payload_json FROM" in query:
+                    row = (payload,)
+                else:
+                    row = (
+                        "row-association", "project:test", "project.example",
+                        "ethereum-mainnet", "contract:0x" + "1" * 40, payload,
+                    )
+                return type("Result", (), {"fetchone": lambda self: row})()
+        store = object.__new__(PostgresOnChainStore)
+        store.conn = Connection()
+        self.assertIsNone(store.get_project_domain_association("row-association"))
+
+    def test_project_domain_association_postgres_malformed_jsonb_fails_closed(self):
+        from layer1.onchain_postgres import PostgresOnChainStore
+
+        class Connection:
+            def execute(self, query, params):
+                row = ("broken", "project:test", "project.example", "ethereum-mainnet",
+                       "contract:0x" + "1" * 40, {"association_id": "broken"})
+                return type("Result", (), {"fetchone": lambda self: row})()
+        store = object.__new__(PostgresOnChainStore)
+        store.conn = Connection()
+        self.assertIsNone(store.get_project_domain_association("broken"))
+
     def test_postgres_adapters_and_migration_runner_are_available(self):
         from layer1.onchain_postgres import (
             PostgresOnChainIngestionStore, PostgresOnChainStore,
@@ -467,6 +605,87 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             "layer1_onchain_ingestion_blocks", "layer1_onchain_solana_slot_journal",
             "layer1_onchain_ingestion_pages", "layer1_onchain_ingestion_page_acceptances",
         }.issubset(names))
+        lifecycle_fk = self.store.conn.execute(
+            """SELECT confrelid::regclass::text FROM pg_constraint
+               WHERE conrelid='layer1_onchain_ingestion_page_acceptance_lifecycle'::regclass
+                 AND conname='layer1_onchain_ingestion_page_acceptance_lifecycle_page_id_fkey'"""
+        ).fetchone()
+        self.assertEqual(lifecycle_fk[0], "layer1_onchain_ingestion_pages")
+
+    def test_migration_0006_preserves_existing_lifecycle_rows_when_retargeting_foreign_key(self):
+        from pathlib import Path
+        from uuid import uuid4
+        from layer1.onchain_postgres import _split_sql_statements
+
+        import psycopg
+        conn = psycopg.connect(TEST_DSN, autocommit=True)
+        cursor_key = "migration-0006-" + uuid4().hex
+        page_id = uuid4().hex + uuid4().hex
+        evidence = [{"kind": "CANONICAL_BLOCK", "height": 123}]
+
+        class RollbackProbe(Exception):
+            pass
+
+        try:
+            with conn.transaction():
+                conn.execute(
+                    "ALTER TABLE layer1_onchain_ingestion_page_acceptance_lifecycle "
+                    "DROP CONSTRAINT layer1_onchain_ingestion_page_acceptance_lifecycle_page_id_fkey"
+                )
+                conn.execute(
+                    "ALTER TABLE layer1_onchain_ingestion_page_acceptance_lifecycle "
+                    "ADD CONSTRAINT layer1_onchain_ingestion_page_acceptance_lifecycle_page_id_fkey "
+                    "FOREIGN KEY (page_id) REFERENCES layer1_onchain_ingestion_page_acceptances(page_id)"
+                )
+                conn.execute(
+                    """INSERT INTO layer1_onchain_ingestion_checkpoints
+                       (cursor_key, network_id, provider, scope, cursor_json)
+                       VALUES (%s, %s, %s, %s, '{}'::jsonb)""",
+                    (cursor_key, self.identity[0], self.identity[1], self.identity[2]),
+                )
+                conn.execute(
+                    """INSERT INTO layer1_onchain_ingestion_pages
+                       (page_id, cursor_key, scope_identity, page_material_json,
+                        receipt_sha256, receipts_json)
+                       VALUES (%s, %s, %s::jsonb, '{}'::jsonb, %s, '[]'::jsonb)""",
+                    (page_id, cursor_key, __import__('json').dumps(list(self.identity)), "a" * 64),
+                )
+                conn.execute(
+                    """INSERT INTO layer1_onchain_ingestion_page_acceptances
+                       (page_id, cursor_key, key_id, payload_sha256, payload_json, signature)
+                       VALUES (%s, %s, 'migration-test-v1', %s, '{}'::jsonb, %s)""",
+                    (page_id, cursor_key, "b" * 64, "c" * 64),
+                )
+                conn.execute(
+                    """INSERT INTO layer1_onchain_ingestion_page_acceptance_lifecycle
+                       (page_id, status, reason_code, affected_evidence_json)
+                       VALUES (%s, 'INVALIDATED', 'CANONICAL_EVIDENCE_REORGED', %s::jsonb)""",
+                    (page_id, __import__('json').dumps(evidence)),
+                )
+                migration = Path(
+                    "layer1/migrations/postgresql/0006_onchain_page_lifecycle_tracks_unsigned_pages.sql"
+                ).read_text(encoding="utf-8")
+                for statement in _split_sql_statements(migration):
+                    conn.execute(statement)
+                fk_target = conn.execute(
+                    """SELECT confrelid::regclass::text FROM pg_constraint
+                       WHERE conrelid='layer1_onchain_ingestion_page_acceptance_lifecycle'::regclass
+                         AND conname='layer1_onchain_ingestion_page_acceptance_lifecycle_page_id_fkey'"""
+                ).fetchone()[0]
+                self.assertEqual(fk_target, "layer1_onchain_ingestion_pages")
+                preserved = conn.execute(
+                    """SELECT status, reason_code, affected_evidence_json
+                       FROM layer1_onchain_ingestion_page_acceptance_lifecycle WHERE page_id=%s""",
+                    (page_id,),
+                ).fetchone()
+                self.assertEqual(preserved[0], "INVALIDATED")
+                self.assertEqual(preserved[1], "CANONICAL_EVIDENCE_REORGED")
+                self.assertEqual(preserved[2], evidence)
+                raise RollbackProbe()
+        except RollbackProbe:
+            pass
+        finally:
+            conn.close()
 
     def test_provider_receipts_are_atomic_and_readable_after_store_reopen(self):
         from layer1.onchain_providers import (
@@ -494,6 +713,53 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         from layer1.onchain_postgres import PostgresOnChainIngestionStore
         self.store = PostgresOnChainIngestionStore(TEST_DSN)
         self.assertEqual(self.store.list_page_receipts("alchemy:bnb:contract-1"), (receipt,))
+
+    def test_reorg_invalidates_unsigned_block_only_page_before_recovery_can_sign_it(self):
+        from layer1.onchain import OnChainIntelligenceEngine
+        from layer1.onchain_providers import (
+            ProviderResponseReceipt, _ACTIVE_PAGE_RECEIPTS,
+            _capture_provider_run_receipts, drain_provider_run_receipts,
+        )
+        key = "alchemy:bnb:unsigned-block-reorg"
+        old_hash = "b" * 64
+        block = {"network_id": self.identity[0], "provider": self.identity[1],
+                 "scope": self.identity[2], "block_number": 100,
+                 "block_hash": old_hash, "block_time": "2026-11-11T12:00:00+00:00"}
+        receipt = ProviderResponseReceipt(
+            sequence=1, provider="alchemy", network_id=self.identity[0],
+            method="eth_getBlockByNumber", request_sha256="a" * 64,
+            response_sha256="b" * 64, response_bytes=128, http_status=200,
+            received_at="2026-11-26T12:00:00+00:00",
+            endpoint_profile_sha256="ae9831d8c7fdd434108aa17b839f42f5c0ae1ce57069587a04bc0983e422252a",
+        )
+        @_capture_provider_run_receipts
+        def captured():
+            _ACTIVE_PAGE_RECEIPTS.get().append(receipt)
+            return drain_provider_run_receipts()
+        self.store.commit_page(
+            key, {"next_block": 101}, (), expected_cursor=None,
+            scope_identity=self.identity, canonical_blocks=(block,),
+            provider_receipts=captured(),
+        )
+        page_id = self.store.list_ingestion_pages()[-1][1]
+        engine = OnChainIntelligenceEngine(
+            receipt_signing_key=b"test-only-onchain-ingestion-page-key-32-bytes",
+            receipt_key_id="ingestion-test-v1",
+        )
+
+        self.store.reconcile_block(
+            self.identity[0], 100, "c" * 64, provider=self.identity[1], scope=self.identity[2],
+            expected_stored_hash=old_hash,
+        )
+
+        with self.assertRaisesRegex(ValueError, "invalidated"):
+            engine.sign_ingestion_page(self.store, key, page_id)
+        self.assertIsNone(self.store.get_page_acceptance(key, page_id))
+        self.assertNotIn((key, page_id), self.store.list_pending_page_acceptances())
+        invalidated = [item for item in self.store.list_invalidated_page_acceptances()
+                       if item["page_id"] == page_id]
+        self.assertEqual(len(invalidated), 1)
+        self.assertIsNone(invalidated[0]["signature"])
 
     def test_ingestion_page_acceptance_is_signed_and_verified_after_store_reopen(self):
         from layer1.onchain import OnChainIntelligenceEngine
@@ -616,14 +882,17 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         from tests.test_onchain_intelligence import OnChainIntelligenceTests
         fixture = OnChainIntelligenceTests()
         fixture.setUp()
-        store = PostgresOnChainStore(TEST_DSN, engine=fixture.engine)
+        store = PostgresOnChainStore(TEST_DSN, engine=fixture.engine, ingestion_store=self.store)
         try:
-            self.assertEqual(
-                store.save_verified(fixture.eligibility, fixture.mapping, fixture.observation),
-                "INSERTED",
+            from tests.onchain_test_support import seed_accepted_observation_page
+            provenance = seed_accepted_observation_page(
+                self.store, store, fixture.eligibility, fixture.mapping, fixture.observation,
             )
             self.assertEqual(
-                store.save_verified(fixture.eligibility, fixture.mapping, fixture.observation),
+                store.save_verified(
+                    fixture.eligibility, fixture.mapping, fixture.observation,
+                    ingestion_store=self.store, provenance=provenance,
+                ),
                 "DUPLICATE",
             )
             self.assertEqual(store.list_verified_mappings("bitcoin-mainnet"), [fixture.mapping])
@@ -697,10 +966,11 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             "observation_id": "fresh-process-observation-" + suffix,
             "mapping_id": fixture.mapping.mapping_id,
         })
-        store = PostgresOnChainStore(TEST_DSN, engine=fixture.engine)
-        self.assertEqual(
-            store.save_verified(fixture.eligibility, fixture.mapping, fixture.observation),
-            "INSERTED",
+        from tests.onchain_test_support import seed_accepted_observation_page
+        ingestion_store = self.store
+        store = PostgresOnChainStore(TEST_DSN, engine=fixture.engine, ingestion_store=ingestion_store)
+        provenance = seed_accepted_observation_page(
+            ingestion_store, store, fixture.eligibility, fixture.mapping, fixture.observation,
         )
         observation_id = fixture.observation.observation_id
         mapping_id = fixture.mapping.mapping_id
@@ -709,7 +979,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         child_code = "\n".join((
             "import os, sys",
             "from psycopg.conninfo import conninfo_to_dict",
-            "from layer1.onchain_postgres import PostgresOnChainStore",
+            "from layer1.onchain_postgres import PostgresOnChainStore, PostgresOnChainIngestionStore",
             "dsn = os.environ['TEST_POSTGRES_DSN']",
             "info = conninfo_to_dict(dsn)",
             "assert (info.get('dbname') or info.get('database')) == 'binance_onchain_test'",
@@ -718,7 +988,8 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             "from layer1.onchain import OnChainIntelligenceEngine",
             "receipt_key = b'test-only-onchain-receipt-key-32-bytes-minimum'",
             "engine = OnChainIntelligenceEngine(receipt_signing_key=receipt_key, receipt_key_id='test-key-v1')",
-            "store = PostgresOnChainStore(dsn, engine=engine)",
+            "ingestion = PostgresOnChainIngestionStore(dsn)",
+            "store = PostgresOnChainStore(dsn, engine=engine, ingestion_store=ingestion)",
             "try:",
             "    recovered = store.get_observation(sys.argv[1])",
             "    assert recovered is not None, 'verified on-chain observation missing after reconnect'",
@@ -728,6 +999,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             "    assert validation.status == 'ACCEPTED'",
             "finally:",
             "    store.close()",
+            "    ingestion.close()",
         ))
         result = subprocess.run(
             [sys.executable, "-c", child_code, observation_id],
@@ -760,15 +1032,14 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         self.assertEqual(self.store.get_block_hash(*self.identity, 100), "b" * 64)
         self.assertEqual(len(self.store.list_all_events()), 1)
 
-    def test_failure_after_event_insert_rolls_back_event_journal_and_checkpoint(self):
+    def test_invalid_block_timestamp_is_rejected_before_event_journal_or_checkpoint_write(self):
         block = {
             "network_id": self.identity[0], "provider": self.identity[1],
             "scope": self.identity[2], "block_number": 100,
             "block_hash": "b" * 64, "block_time": "2026-11-11T12:00:00+00:00",
         }
         bad_block = {**block, "block_time": "not-a-timestamp"}
-        from psycopg.errors import InvalidDatetimeFormat
-        with self.assertRaises(InvalidDatetimeFormat):
+        with self.assertRaisesRegex(ValueError, "canonical block time must be timezone-aware ISO-8601"):
             self.store.commit_page(
                 "alchemy:bnb:contract-1", {"next_block": 101}, [self.event()],
                 expected_cursor=None, scope_identity=self.identity,
@@ -832,6 +1103,75 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         self.assertEqual(duplicate["duplicates"], 1)
         self.assertEqual(len(self.store.list_all_events()), 1)
 
+    def test_nested_finality_snapshot_round_trips_and_duplicate_replay_is_idempotent(self):
+        from layer1.onchain_ingestion import OnChainFinalitySnapshot
+        from dataclasses import replace
+
+        event = replace(
+            self.event(),
+            finality_snapshot=OnChainFinalitySnapshot(
+                version=1, network_id="bnb-smart-chain-mainnet", status="FINALIZED",
+                reference="eth_getFinalizedHeader",
+            ),
+        )
+        first = self.commit({"next_block": 101}, event, expected=None)
+        self.assertEqual(first["inserted"], 1)
+        duplicate = self.commit(
+            {"next_block": 102}, event, expected={"next_block": 101},
+        )
+        self.assertEqual(duplicate["inserted"], 0)
+        self.assertEqual(duplicate["duplicates"], 1)
+        self.assertEqual(len(self.store.list_all_events()), 1)
+        recovered = self.store.get_event(event.event_id, *self.identity)
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered.finality_snapshot, event.finality_snapshot)
+
+    def test_page_acceptance_material_hydrates_nested_finality_snapshot(self):
+        from dataclasses import replace
+        from layer1.onchain_ingestion import OnChainFinalitySnapshot
+        from layer1.onchain_providers import (
+            ProviderResponseReceipt, _ACTIVE_PAGE_RECEIPTS,
+            _capture_provider_run_receipts, drain_provider_run_receipts,
+        )
+        event = replace(
+            self.event(),
+            finality_snapshot=OnChainFinalitySnapshot(
+                version=1, network_id="bnb-smart-chain-mainnet", status="FINALIZED",
+                reference="eth_getFinalizedHeader",
+            ),
+        )
+        block = {
+            "network_id": event.network_id, "provider": event.provider,
+            "scope": event.scope, "block_number": event.block_number,
+            "block_hash": event.block_hash, "block_time": event.block_time,
+        }
+        receipt = ProviderResponseReceipt(
+            sequence=1, provider="alchemy", network_id="bnb-smart-chain-mainnet",
+            method="eth_getLogs", request_sha256="a" * 64,
+            response_sha256="b" * 64, response_bytes=128, http_status=200,
+            received_at="2026-11-26T12:00:00+00:00",
+            endpoint_profile_sha256="ae9831d8c7fdd434108aa17b839f42f5c0ae1ce57069587a04bc0983e422252a",
+            tls_peer_certificate_sha256="c" * 64,
+        )
+        @_capture_provider_run_receipts
+        def captured():
+            _ACTIVE_PAGE_RECEIPTS.get().append(receipt)
+            return drain_provider_run_receipts()
+        cursor_key = "alchemy:bnb:finality-material"
+        committed = self.store.commit_page(
+            cursor_key, {"next_block": 101}, [event], expected_cursor=None,
+            scope_identity=self.identity, canonical_blocks=(block,),
+            provider_receipts=captured(),
+        )
+        page_id = self.store.conn.execute(
+            "SELECT page_id FROM layer1_onchain_ingestion_pages WHERE cursor_key=%s",
+            (cursor_key,),
+        ).fetchone()[0]
+        material = self.store.get_page_acceptance_material(cursor_key, page_id)
+        self.assertEqual(material["page_id"], page_id)
+        recovered = self.store._event(material["page_material"]["events"][0])
+        self.assertEqual(recovered.finality_snapshot, event.finality_snapshot)
+
     def test_canonical_block_hash_conflict_fails_closed(self):
         first = {
             "network_id": self.identity[0], "provider": self.identity[1],
@@ -846,8 +1186,27 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         self.assertEqual(self.store.get_block_hash(*self.identity, 100), "b" * 64)
 
     def test_reconcile_block_requires_provider_and_scope_lock_identity(self):
-        with self.assertRaisesRegex(ValueError, "requires explicit provider and scope"):
+        with self.assertRaisesRegex(ValueError, "requires provider, scope and expected_stored_hash"):
             self.store.reconcile_block(self.identity[0], 100, "c" * 64)
+
+    def test_stale_reorg_observation_cannot_tombstone_after_newer_canonical_commit(self):
+        event = self.event(block_hash="b" * 64)
+        block = {"network_id": self.identity[0], "provider": self.identity[1],
+                 "scope": self.identity[2], "block_number": 100,
+                 "block_hash": "b" * 64, "block_time": event.block_time}
+        self.commit({"next_block": 101}, event, expected=None, blocks=(block,))
+
+        from layer1.onchain_postgres import StaleCheckpointError
+        with self.assertRaisesRegex(StaleCheckpointError, "canonical block changed"):
+            self.store.reconcile_block(
+                self.identity[0], 100, "c" * 64,
+                provider=self.identity[1], scope=self.identity[2],
+                expected_stored_hash="a" * 64,
+            )
+
+        saved = self.store.get_event(event.event_id, event.network_id, event.provider, event.scope)
+        self.assertEqual(saved.canonical_status, "CANONICAL")
+        self.assertEqual(self.store.get_block_hash(*self.identity, 100), "b" * 64)
 
     def test_reorg_tombstone_and_recanonicalized_replay_are_atomic(self):
         first_block = {
@@ -856,7 +1215,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             "block_hash": "b" * 64, "block_time": "2026-11-11T12:00:00+00:00",
         }
         self.commit({"next_block": 101}, self.event(), expected=None, blocks=(first_block,))
-        self.store.reconcile_block(self.identity[0], 100, "c" * 64, provider=self.identity[1], scope=self.identity[2])
+        self.store.reconcile_block(self.identity[0], 100, "c" * 64, provider=self.identity[1], scope=self.identity[2], expected_stored_hash="b" * 64)
         new_event = self.event(block_hash="c" * 64)
         new_block = {**first_block, "block_hash": "c" * 64}
         self.commit({"next_block": 101}, new_event, expected={"next_block": 101},
@@ -890,13 +1249,15 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
 
         fixture = OnChainAcceptanceReceiptTests()
         fixture.setUp()
-        mapping_store = PostgresOnChainStore(TEST_DSN, engine=fixture.engine)
+        from dataclasses import replace
+        fixture.observation = replace(fixture.observation, endpoint_id="alchemy:bitcoin-mainnet", scope="anchor-observation:" + fixture.mapping.mapping_id)
+        mapping_store = PostgresOnChainStore(
+            TEST_DSN, engine=fixture.engine, ingestion_store=self.store,
+        )
         try:
-            self.assertEqual(
-                mapping_store.save_verified(
-                    fixture.eligibility, fixture.mapping, fixture.observation,
-                ),
-                "INSERTED",
+            from tests.onchain_test_support import seed_accepted_observation_page
+            seed_accepted_observation_page(
+                self.store, mapping_store, fixture.eligibility, fixture.mapping, fixture.observation,
             )
             provider = FakeBitcoinProvider()
             record = history()
@@ -973,19 +1334,23 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         observation = OnChainObservation(
             observation_id="bnb-map-proof-pg", mapping_id=verified_mapping.mapping_id,
             asset_id=verified_mapping.asset_id, network_id=verified_mapping.network_id,
-            chain_id="56", provider="alchemy", endpoint_id="bnb-mainnet-rpc",
+            chain_id="56", provider="alchemy", endpoint_id="alchemy:bnb-smart-chain-mainnet",
             observation_type="TRANSFER", block_height=100, block_hash=BLOCK_HASH,
             transaction_hash=TX_HASH, block_time=stamp, observed_at=stamp,
             finality="FINALIZED", finality_reference="eth_getFinalizedHeader",
+            scope="anchor-observation:" + verified_mapping.mapping_id,
         )
         engine = OnChainIntelligenceEngine(
             freshness_limits_seconds={"bnb-smart-chain-mainnet": 30 * 86400},
             receipt_signing_key=b"test-only-onchain-receipt-key-32-bytes-minimum",
             receipt_key_id="test-key-v1",
         )
-        mapping_store = PostgresOnChainStore(TEST_DSN, engine=engine)
+        mapping_store = PostgresOnChainStore(TEST_DSN, engine=engine, ingestion_store=self.store)
         try:
-            self.assertEqual(mapping_store.save_verified(eligibility, verified_mapping, observation), "INSERTED")
+            from tests.onchain_test_support import seed_accepted_observation_page
+            seed_accepted_observation_page(
+                self.store, mapping_store, eligibility, verified_mapping, observation,
+            )
             provider = FakeProvider()
             provider.logs = [EvmTokenTransferLog(
                 network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,
@@ -1059,17 +1424,21 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         )
         observation = OnChainObservation(
             "pg-solana-map-proof", mapping.mapping_id, mapping.asset_id, mapping.network_id,
-            "mainnet-beta", "alchemy", "solana-mainnet", "TRANSFER", 290,
+            "mainnet-beta", "alchemy", "alchemy:solana-mainnet", "TRANSFER", 290,
             BLOCKHASH, SIGNATURE, stamp, stamp, "FINALIZED", "commitment=finalized",
+            scope="anchor-observation:" + mapping.mapping_id,
         )
         engine = OnChainIntelligenceEngine(
             freshness_limits_seconds={"solana-mainnet": 30 * 86400},
             receipt_signing_key=b"test-only-onchain-receipt-key-32-bytes-minimum",
             receipt_key_id="test-key-v1",
         )
-        mapping_store = PostgresOnChainStore(TEST_DSN, engine=engine)
+        mapping_store = PostgresOnChainStore(TEST_DSN, engine=engine, ingestion_store=self.store)
         try:
-            self.assertEqual(mapping_store.save_verified(eligibility, mapping, observation), "INSERTED")
+            from tests.onchain_test_support import seed_accepted_observation_page
+            seed_accepted_observation_page(
+                self.store, mapping_store, eligibility, mapping, observation,
+            )
             provider = FakeSolanaProvider()
             provider.pages = {None: ((history(),), None)}
             worker = SolanaAddressIngestionWorker(
@@ -1141,17 +1510,21 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         )
         observation = OnChainObservation(
             "pg-xrpl-map-proof", mapping.mapping_id, mapping.asset_id, mapping.network_id,
-            "xrpl-mainnet", "chainstack", "xrpl-mainnet", "TRANSFER", 499,
+            "xrpl-mainnet", "chainstack", "chainstack:xrpl-mainnet", "TRANSFER", 499,
             BLOCK_HASH, TX_HASH, stamp, stamp, "FINALIZED", "validated_ledger=true",
+            scope="anchor-observation:" + mapping.mapping_id,
         )
         engine = OnChainIntelligenceEngine(
             freshness_limits_seconds={"xrpl-mainnet": 30 * 86400},
             receipt_signing_key=b"test-only-onchain-receipt-key-32-bytes-minimum",
             receipt_key_id="test-key-v1",
         )
-        mapping_store = PostgresOnChainStore(TEST_DSN, engine=engine)
+        mapping_store = PostgresOnChainStore(TEST_DSN, engine=engine, ingestion_store=self.store)
         try:
-            self.assertEqual(mapping_store.save_verified(eligibility, mapping, observation), "INSERTED")
+            from tests.onchain_test_support import seed_accepted_observation_page
+            seed_accepted_observation_page(
+                self.store, mapping_store, eligibility, mapping, observation,
+            )
             provider = FakeXrplProvider()
             provider.pages = {None: ((record(),), None)}
             worker = XrplIssuedCurrencyIngestionWorker(
@@ -1297,7 +1670,12 @@ class PostgresLegacyReceiptFingerprintAcceptanceTests(unittest.TestCase):
         class Result:
             def fetchone(self): return (material["cursor_key"], material, receipt_digest, receipts)
         class Connection:
-            def execute(self, query, params): return Result()
+            def execute(self, query, params):
+                if "layer1_onchain_ingestion_page_acceptance_lifecycle" in query:
+                    class Empty:
+                        def fetchone(self): return None
+                    return Empty()
+                return Result()
         store = object.__new__(PostgresOnChainIngestionStore)
         store.conn = Connection()
         with self.assertRaisesRegex(ValueError, "endpoint profile fingerprint"):

@@ -95,6 +95,19 @@ class ContentVerificationEngineTests(unittest.TestCase):
         registry = EvidenceVerificationEngine().verify((claim,), (evidence,))
         return registry, claim
 
+    def test_content_gate_rejects_more_than_five_hashtags(self):
+        claim = self.registry.claims[0]
+        content = (
+            f"[[CLAIM:{claim.claim_id}]]{claim.text}. "
+            "#ABC #Write2Earn #Binance #Crypto #Markets #Extra"
+        )
+        result = self.engine.validate(
+            content, registry=self.registry, editorial_brief=self.brief,
+            symbol="ABC", asset_id=self.asset_id, numeric_validator=lambda _: True,
+        )
+        self.assertEqual(result.status, "REJECT")
+        self.assertIn("HASHTAG_COUNT_EXCEEDS_PUBLICATION_LIMIT", result.reasons)
+
     def test_source_assertion_without_named_publisher_attribution_is_rejected(self):
         registry, claim = self._source_assertion_registry()
         brief = self.make_brief((claim.claim_id,))

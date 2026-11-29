@@ -131,6 +131,22 @@ class PublisherSafetyTests(unittest.TestCase):
                 draft_hash=draft_hash, image_hash=image_hash,
                 status="PASS", reasons=(), validation_version="visual-quality-v3",
             )
+            artifact_metadata = {
+                "provider": "cloudflare_workers_ai",
+                "model": "@cf/black-forest-labs/flux-2-klein-4b",
+                "generated_at": "2026-11-28T00:00:00Z",
+                "prompt_hash": main.hashlib.sha256(("prompt:" + image_hash).encode()).hexdigest(),
+                "generation_parameters": {"width": 1024, "height": 1024, "output_format": "PNG"},
+                "source_image_hash": main.hashlib.sha256(("source:" + image_hash).encode()).hexdigest(),
+                "final_image_hash": image_hash,
+                "draft_hash": draft_hash,
+                "asset_id": coin["asset_id"],
+                "symbol": symbol,
+                "dimensions": [1024, 1024],
+            }
+            draft_store.save_image_artifact(
+                artifact_metadata, image_path="/tmp/publisher-test-image.png",
+            )
         auth = engine.authorize(
             symbol=symbol, asset_id=coin["asset_id"], content=content,
             image_hashes=hashes, eligibility_snapshot_at=main.utc_now(),
@@ -151,6 +167,389 @@ class PublisherSafetyTests(unittest.TestCase):
             coin, content, image_list=image_list,
             authorization=auth, image_hashes=hashes,
         )
+
+    def test_publisher_rejects_image_url_without_matching_persisted_upload_receipt(self):
+        image_hash = "d" * 64
+        content = "Authorized image receipt boundary test"
+        coin, authorization, hashes = self._authorization(
+            {"symbol": "ABC"}, content, image_hashes=[image_hash],
+        )
+        with patch("main._open_binance_publish_no_redirect") as opener:
+            result = self.publisher.publish(
+                coin, content, image_list=["https://bin.bnbstatic.com/unbound-image"],
+                authorization=authorization, image_hashes=hashes,
+            )
+        self.assertEqual(result.status, "FAILED_CONFIRMED")
+        self.assertIn("upload receipt", result.error.lower())
+        opener.assert_not_called()
+
+    def test_publisher_accepts_only_exact_persisted_authorized_media_receipt(self):
+        from layer1.content_generation import DraftStore
+        image_hash = "e" * 64
+        content = "Authorized image receipt success fixture"
+        coin, authorization, hashes = self._authorization(
+            {"symbol": "ABC"}, content, image_hashes=[image_hash],
+        )
+        draft_store = DraftStore(self.publisher.db.conn)
+        image_url = "https://bin.bnbstatic.com/authorized-image"
+        receipt_id = draft_store.save_media_upload_receipt(
+            authorization_id=authorization.authorization_id,
+            quota_reservation_id=authorization.quota_reservation_id,
+            draft_hash=authorization.content_hash,
+            image_hash=image_hash,
+            image_url=image_url,
+        )
+        self.assertTrue(receipt_id)
+        with patch("main._open_binance_publish_no_redirect") as substituted_opener:
+            substituted = self.publisher.publish(
+                coin, content, image_list=["https://bin.bnbstatic.com/substituted-image"],
+                authorization=authorization, image_hashes=hashes,
+            )
+        self.assertEqual(substituted.status, "FAILED_CONFIRMED")
+        self.assertIn("upload receipt", substituted.error.lower())
+        substituted_opener.assert_not_called()
+        response = FakeResponse({"code": "000000", "data": {"id": "mock-receipt-post"}})
+        with patch("main._open_binance_publish_no_redirect", return_value=response) as opener:
+            result = self.publisher.publish(
+                coin, content, image_list=[image_url],
+                authorization=authorization, image_hashes=hashes,
+            )
+        self.assertEqual(result.status, "PUBLISHED_CONFIRMED")
+        self.assertEqual(json.loads(opener.call_args.args[0].data.decode())["imageList"], [image_url])
+
+    def test_authorized_media_retry_reuses_real_sqlite_receipt_without_second_upload(self):
+        import hashlib
+        from image_engine import upload_authorized_image
+        from layer1.content_generation import DraftStore
+
+        image_bytes = b"persisted media retry exact image bytes"
+        image_hash = hashlib.sha256(image_bytes).hexdigest()
+        content = "Retry must reuse a durable exact media receipt"
+        coin, authorization, hashes = self._authorization(
+            {"symbol": "ABC"}, content, image_hashes=[image_hash],
+        )
+        self.assertEqual(tuple(hashes), (image_hash,))
+        store = DraftStore(self.publisher.db.conn)
+        with tempfile.TemporaryDirectory() as directory:
+            image_path = Path(directory) / "authorized.png"
+            image_path.write_bytes(image_bytes)
+            upload_calls = []
+            common = dict(
+                authorization=authorization, dry_run=False, publisher_enabled=True,
+                image_path=str(image_path), api_key="test-key-not-real",
+                symbol="ABC", asset_id=coin["asset_id"], content=content,
+                image_hashes=hashes,
+                visual_validation_check=store.visual_validation_is_current_pass,
+                media_receipt_store=store.save_media_upload_receipt,
+                media_receipt_loader=store.load_media_upload_receipt,
+                media_intent_claim=store.claim_media_upload_intent,
+                media_intent_start=store.mark_media_upload_started,
+            )
+            first_url = upload_authorized_image(
+                **common,
+                upload_fn=lambda path, key: upload_calls.append(Path(path).read_bytes())
+                or "https://bin.bnbstatic.com/media/retry-safe.png",
+            )
+            second_url = upload_authorized_image(
+                **common,
+                upload_fn=lambda path, key: self.fail("persisted receipt must prevent another external upload"),
+            )
+        self.assertEqual(first_url, "https://bin.bnbstatic.com/media/retry-safe.png")
+        self.assertEqual(second_url, first_url)
+        self.assertEqual(upload_calls, [image_bytes])
+        receipt = store.load_media_upload_receipt(authorization.authorization_id, image_hash)
+        self.assertEqual(receipt["image_url"], first_url)
+        intent = self.publisher.db.conn.execute(
+            "SELECT state,fencing_token FROM authorized_media_upload_intents WHERE authorization_id=? AND image_hash=?",
+            (authorization.authorization_id,image_hash),
+        ).fetchone()
+        self.assertEqual(intent[0], "COMPLETED")
+        self.assertEqual(intent[1], 1)
+
+    def test_sqlite_media_receipt_validation_and_insert_are_one_atomic_boundary(self):
+        from layer1.content_generation import DraftStore
+        image_hash = "8" * 64
+        content = "Media receipt validation reads must run under the write transaction"
+        coin, authorization, _ = self._authorization(
+            {"symbol": "ABC"}, content, image_hashes=[image_hash],
+        )
+        store = DraftStore(self.publisher.db.conn)
+        original_check = store.visual_validation_is_current_pass
+        transaction_states = []
+
+        def observe_transaction(draft_hash, checked_image_hash):
+            transaction_states.append(self.publisher.db.conn.in_transaction)
+            return original_check(draft_hash, checked_image_hash)
+
+        with patch.object(store, "visual_validation_is_current_pass", side_effect=observe_transaction):
+            receipt_id = store.save_media_upload_receipt(
+                authorization_id=authorization.authorization_id,
+                quota_reservation_id=authorization.quota_reservation_id,
+                draft_hash=authorization.content_hash, image_hash=image_hash,
+                image_url="https://bin.bnbstatic.com/atomic-image",
+            )
+        self.assertTrue(receipt_id)
+        self.assertEqual(transaction_states, [True])
+        self.assertFalse(self.publisher.db.conn.in_transaction)
+        self.assertEqual(
+            store.load_media_upload_receipt(authorization.authorization_id, image_hash)["receipt_id"],
+            receipt_id,
+        )
+
+    def test_sqlite_media_receipt_rejects_persisted_image_not_in_authorization_snapshot(self):
+        from layer1.content_generation import DraftStore
+        authorized_hash = "f" * 64
+        unauthorized_hash = "9" * 64
+        content = "SQLite media receipt must bind the exact authorization image set"
+        coin, authorization, _ = self._authorization(
+            {"symbol": "ABC"}, content, image_hashes=[authorized_hash],
+        )
+        store = DraftStore(self.publisher.db.conn)
+        draft_hash = authorization.content_hash
+        store.save_visual_validation(
+            draft_hash=draft_hash, image_hash=unauthorized_hash,
+            status="PASS", reasons=(), validation_version="visual-quality-v3",
+        )
+        artifact_metadata = {
+            "provider": "cloudflare_workers_ai",
+            "model": "@cf/black-forest-labs/flux-2-klein-4b",
+            "generated_at": "2026-11-28T00:00:00Z",
+            "prompt_hash": main.hashlib.sha256(b"unauthorized-prompt").hexdigest(),
+            "generation_parameters": {"width": 1024, "height": 1024, "output_format": "PNG"},
+            "source_image_hash": main.hashlib.sha256(b"unauthorized-source").hexdigest(),
+            "final_image_hash": unauthorized_hash,
+            "draft_hash": draft_hash,
+            "asset_id": coin["asset_id"],
+            "symbol": "ABC",
+            "dimensions": [1024, 1024],
+        }
+        store.save_image_artifact(artifact_metadata, image_path="/tmp/unapproved-image.png")
+        with self.assertRaisesRegex(ValueError, "authorization"):
+            store.save_media_upload_receipt(
+                authorization_id=authorization.authorization_id,
+                quota_reservation_id=authorization.quota_reservation_id,
+                draft_hash=draft_hash, image_hash=unauthorized_hash,
+                image_url="https://bin.bnbstatic.com/unapproved-image",
+            )
+
+    def _submitting_attempt_for_authorization(self, coin, content, authorization):
+        from layer1.publication_authorization import PublicationAuthorizationEngine
+        key = self.publisher._idempotency_key(coin["symbol"], content, [])
+        content_hash = main.hashlib.sha256(content.encode("utf-8")).hexdigest()
+        self.assertIsNone(self.publisher._begin_attempt(key, coin["symbol"], content_hash))
+        attempt = self.publisher.db.conn.execute(
+            "SELECT id FROM publication_attempts WHERE idempotency_key=?", (key,),
+        ).fetchone()
+        engine = PublicationAuthorizationEngine(self.publisher.db.conn)
+        engine.bind_attempt(authorization.quota_reservation_id, int(attempt["id"]))
+        engine.mark_quota_status(authorization.quota_reservation_id, "SUBMITTING")
+        return int(attempt["id"])
+
+    def test_provider_acceptance_receipt_recovers_canonical_post_and_finalizes_atomically(self):
+        from layer1.publication_acceptance import (
+            record_sqlite_provider_acceptance, recover_sqlite_publication_from_receipt,
+        )
+        content = "Exact accepted draft is reconstructed only from a durable receipt"
+        coin, authorization, _ = self._authorization({"symbol": "ABC"}, content)
+        attempt_id = self._submitting_attempt_for_authorization(coin, content, authorization)
+        receipt = record_sqlite_provider_acceptance(
+            self.publisher.db.conn, attempt_id=attempt_id,
+            authorization_id=authorization.authorization_id, symbol="ABC",
+            content_hash=authorization.content_hash, remote_post_id="receipt-post-abc",
+            share_link="https://www.binance.com/square/post/receipt-post-abc",
+            http_status=200, provider_code="000000",
+            observed_at="2026-11-28T12:00:00+00:00",
+        )
+        result = recover_sqlite_publication_from_receipt(
+            self.publisher.db.conn, attempt_id=attempt_id,
+        )
+        self.assertEqual(result["status"], "PUBLISHED_CONFIRMED")
+        self.assertEqual(result["receipt_id"], receipt["receipt_id"])
+        post = self.publisher.db.conn.execute(
+            "SELECT content,coin_symbol,metadata FROM posts WHERE id=?", (result["post_id"],),
+        ).fetchone()
+        metadata = json.loads(post["metadata"])
+        self.assertEqual(post["content"], content)
+        self.assertEqual(post["coin_symbol"], "ABC")
+        self.assertEqual(metadata["authorization_id"], authorization.authorization_id)
+        self.assertEqual(metadata["acceptance_receipt_id"], receipt["receipt_id"])
+        attempt = self.publisher.db.conn.execute(
+            "SELECT status,remote_post_id FROM publication_attempts WHERE id=?", (attempt_id,),
+        ).fetchone()
+        quota = self.publisher.db.conn.execute(
+            "SELECT status FROM publication_quota_reservations WHERE reservation_id=?",
+            (authorization.quota_reservation_id,),
+        ).fetchone()
+        self.assertEqual(tuple(attempt), ("PUBLISHED_CONFIRMED", "receipt-post-abc"))
+        self.assertEqual(quota["status"], "PUBLISHED_CONFIRMED")
+        again = recover_sqlite_publication_from_receipt(self.publisher.db.conn, attempt_id=attempt_id)
+        self.assertEqual(again["post_id"], result["post_id"])
+        self.assertEqual(self.publisher.db.conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0], 1)
+
+    def test_provider_acceptance_receipt_rejects_ambiguous_or_mismatched_provider_response(self):
+        from layer1.publication_acceptance import record_sqlite_provider_acceptance
+        content = "Do not turn an ambiguous response into acceptance proof"
+        coin, authorization, _ = self._authorization({"symbol": "ABC"}, content)
+        attempt_id = self._submitting_attempt_for_authorization(coin, content, authorization)
+        for code, status, remote_id in (("-1", 200, "receipt-post"), ("000000", 504, "receipt-post"),
+                                        ("000000", 200, "bad id with spaces")):
+            with self.subTest(code=code, status=status, remote_id=remote_id):
+                with self.assertRaises(ValueError):
+                    record_sqlite_provider_acceptance(
+                        self.publisher.db.conn, attempt_id=attempt_id,
+                        authorization_id=authorization.authorization_id, symbol="ABC",
+                        content_hash=authorization.content_hash, remote_post_id=remote_id,
+                        share_link="", http_status=status, provider_code=code,
+                        observed_at="2026-11-28T12:00:00+00:00",
+                    )
+        self.assertEqual(self.publisher.db.conn.execute(
+            "SELECT COUNT(*) FROM publication_acceptance_receipts"
+        ).fetchone()[0], 0)
+
+    def test_canonical_recovery_refuses_conflicting_remote_identity_already_on_attempt(self):
+        from layer1.publication_acceptance import record_sqlite_provider_acceptance, recover_sqlite_publication_from_receipt
+        content = "Do not overwrite a conflicting remote identity"
+        coin, authorization, _ = self._authorization({"symbol": "ABC"}, content)
+        attempt_id = self._submitting_attempt_for_authorization(coin, content, authorization)
+        record_sqlite_provider_acceptance(
+            self.publisher.db.conn, attempt_id=attempt_id,
+            authorization_id=authorization.authorization_id, symbol="ABC",
+            content_hash=authorization.content_hash, remote_post_id="receipt-canonical-id",
+            share_link="", http_status=200, provider_code="000000",
+            observed_at="2026-11-28T12:00:00+00:00",
+        )
+        self.publisher.db.conn.execute(
+            "UPDATE publication_attempts SET remote_post_id='different-remote-id' WHERE id=?",
+            (attempt_id,),
+        )
+        self.publisher.db.conn.commit()
+        with self.assertRaisesRegex(ValueError, "recoverable publication attempt"):
+            recover_sqlite_publication_from_receipt(self.publisher.db.conn, attempt_id=attempt_id)
+        self.assertEqual(self.publisher.db.conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0], 0)
+
+    def test_canonical_recovery_rejects_tampered_authorization_snapshot(self):
+        from layer1.publication_acceptance import record_sqlite_provider_acceptance, recover_sqlite_publication_from_receipt
+        content = "Recovery must reject tampered authorization snapshot"
+        coin, authorization, _ = self._authorization({"symbol": "ABC"}, content)
+        attempt_id = self._submitting_attempt_for_authorization(coin, content, authorization)
+        record_sqlite_provider_acceptance(
+            self.publisher.db.conn, attempt_id=attempt_id,
+            authorization_id=authorization.authorization_id, symbol="ABC",
+            content_hash=authorization.content_hash, remote_post_id="tamper-proof-post",
+            share_link="", http_status=200, provider_code="000000",
+            observed_at="2026-11-28T12:00:00+00:00",
+        )
+        self.publisher.db.conn.execute(
+            "UPDATE publication_authorizations SET payload_json=json_set(payload_json,'$.symbol','EVIL') WHERE authorization_id=?",
+            (authorization.authorization_id,),
+        )
+        self.publisher.db.conn.commit()
+        with self.assertRaisesRegex(ValueError, "snapshot integrity"):
+            recover_sqlite_publication_from_receipt(self.publisher.db.conn, attempt_id=attempt_id)
+        self.assertEqual(self.publisher.db.conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0], 0)
+
+    def test_canonical_recovery_refuses_missing_receipt(self):
+        from layer1.publication_acceptance import recover_sqlite_publication_from_receipt
+        from layer1.publication_authorization import PublicationAuthorizationEngine
+        PublicationAuthorizationEngine(self.publisher.db.conn)
+        with self.assertRaisesRegex(ValueError, "receipt is missing"):
+            recover_sqlite_publication_from_receipt(self.publisher.db.conn, attempt_id=1)
+
+    def test_authorization_snapshot_is_durably_persisted_before_publication(self):
+        content = "Persist exact authorization snapshot before any publication"
+        coin, authorization, _ = self._authorization({"symbol": "ABC"}, content)
+        row = self.publisher.db.conn.execute(
+            "SELECT authorization_id,payload_json FROM publication_authorizations WHERE authorization_id=?",
+            (authorization.authorization_id,),
+        ).fetchone()
+        self.assertIsNotNone(row)
+        payload = json.loads(row["payload_json"])
+        self.assertEqual(row["authorization_id"], authorization.authorization_id)
+        self.assertEqual(payload["draft_id"], authorization.draft_id)
+        self.assertEqual(payload["content_hash"], authorization.content_hash)
+        self.assertEqual(payload["quota_reservation_id"], authorization.quota_reservation_id)
+        self.assertEqual(payload["approved_claim_ids"], list(authorization.approved_claim_ids))
+
+    def test_publisher_persists_acceptance_receipt_before_canonical_post_write(self):
+        content = "Acceptance receipt must precede canonical post persistence"
+        coin, authorization, hashes = self._authorization({"symbol": "ABC"}, content)
+        response = FakeResponse({"code": "000000", "data": {"id": "receipt-publisher-post"}})
+        with patch("main._open_binance_publish_no_redirect", return_value=response):
+            result = self.publisher.publish(coin, content, authorization=authorization, image_hashes=hashes)
+        self.assertEqual(result.status, "PUBLISHED_CONFIRMED")
+        receipt = self.publisher.db.conn.execute(
+            "SELECT * FROM publication_acceptance_receipts WHERE remote_post_id=?",
+            ("receipt-publisher-post",),
+        ).fetchone()
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt["authorization_id"], authorization.authorization_id)
+        self.assertEqual(receipt["content_hash"], authorization.content_hash)
+        self.assertEqual(receipt["provider_code"], "000000")
+        post = self.publisher.db.conn.execute(
+            "SELECT metadata FROM posts WHERE id=?", (result.local_post_id,),
+        ).fetchone()
+        metadata = json.loads(post["metadata"])
+        self.assertEqual(metadata["acceptance_receipt_id"], receipt["receipt_id"])
+
+    def test_receipt_persistence_failure_keeps_provider_outcome_unknown(self):
+        content = "Do not finalize when durable receipt persistence fails"
+        coin, authorization, hashes = self._authorization({"symbol": "ABC"}, content)
+        response = FakeResponse({"code": "000000", "data": {"id": "receipt-write-failure"}})
+        with patch("main._open_binance_publish_no_redirect", return_value=response), \
+             patch("layer1.publication_acceptance.record_sqlite_provider_acceptance", side_effect=sqlite3.OperationalError("receipt ledger unavailable")):
+            result = self.publisher.publish(coin, content, authorization=authorization, image_hashes=hashes)
+        self.assertEqual(result.status, "PUBLICATION_UNKNOWN")
+        attempt = self.publisher.db.conn.execute(
+            "SELECT status,remote_post_id FROM publication_attempts WHERE coin_symbol='ABC'"
+        ).fetchone()
+        self.assertEqual(tuple(attempt), ("PUBLICATION_UNKNOWN", "receipt-write-failure"))
+        self.assertEqual(self.publisher.db.conn.execute(
+            "SELECT COUNT(*) FROM posts"
+        ).fetchone()[0], 0)
+        self.assertEqual(self.publisher.db.conn.execute(
+            "SELECT COUNT(*) FROM publication_acceptance_receipts"
+        ).fetchone()[0], 0)
+
+    def test_post_write_failure_leaves_receipt_for_safe_recovery_without_resubmission(self):
+        from layer1.publication_acceptance import recover_sqlite_publication_from_receipt
+        content = "A local post write failure is recoverable from receipt only"
+        coin, authorization, hashes = self._authorization({"symbol": "ABC"}, content)
+        response = FakeResponse({"code": "000000", "data": {"id": "receipt-crash-post"}})
+        with patch("main._open_binance_publish_no_redirect", return_value=response), \
+             patch.object(self.publisher.db, "save_post", side_effect=sqlite3.OperationalError("simulated crash boundary")):
+            result = self.publisher.publish(coin, content, authorization=authorization, image_hashes=hashes)
+        self.assertEqual(result.status, "PUBLICATION_UNKNOWN")
+        self.assertEqual(self.publisher.db.conn.execute(
+            "SELECT COUNT(*) FROM publication_acceptance_receipts WHERE remote_post_id='receipt-crash-post'"
+        ).fetchone()[0], 1)
+        before_attempts = self.publisher.db.conn.execute("SELECT COUNT(*) FROM publication_attempts").fetchone()[0]
+        recovered = recover_sqlite_publication_from_receipt(
+            self.publisher.db.conn,
+            attempt_id=self.publisher.db.conn.execute(
+                "SELECT id FROM publication_attempts WHERE remote_post_id='receipt-crash-post'"
+            ).fetchone()[0],
+        )
+        self.assertEqual(recovered["status"], "PUBLISHED_CONFIRMED")
+        self.assertEqual(self.publisher.db.conn.execute("SELECT COUNT(*) FROM publication_attempts").fetchone()[0], before_attempts)
+        self.assertEqual(self.publisher.db.conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0], 1)
+
+    def test_outbound_text_is_exactly_the_authorized_content_without_rewriting(self):
+        from tests.evidence_fixtures import verifier_issued_content_result
+        claim_id = "a" * 64
+        content = (
+            f"[[CLAIM:{claim_id}]]$ABC market context is verified. "
+            "#ABC #Write2Earn #Binance #Crypto #Markets #Extra"
+        )
+        coin, authorization, hashes = self._authorization({"symbol": "ABC"}, content)
+        response = FakeResponse({"code": "000000", "data": {"id": "mock-post-id"}})
+        with patch("main._open_binance_publish_no_redirect", return_value=response) as opener:
+            result = self.publisher.publish(
+                coin, content, authorization=authorization, image_hashes=hashes,
+            )
+        self.assertEqual(result.status, "PUBLISHED_CONFIRMED")
+        request = opener.call_args.args[0]
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(payload["bodyTextOnly"], content)
 
     def test_oversized_binance_response_remains_unknown_and_non_retryable(self):
         class OversizedResponse:
@@ -388,6 +787,11 @@ class PublisherSafetyTests(unittest.TestCase):
                 finally:
                     self.in_submission_guard = False
 
+            def record_provider_acceptance_receipt(self, key, **kwargs):
+                self.calls.append(("receipt", key, kwargs))
+                return {"receipt_id": "f" * 64, "attempt_id": 1,
+                        "observed_at": "2026-11-28T12:00:00+00:00"}
+
             def finish_authorized_attempt(self, key, status, **kwargs):
                 self.calls.append(("finish", key, status, kwargs))
 
@@ -395,7 +799,7 @@ class PublisherSafetyTests(unittest.TestCase):
         publisher = main.PostPublisher(self.config, postgres_store=store)
         response = FakeResponse({
             "code": "000000",
-            "data": {"id": "pg-remote-1", "shareLink": "https://example.invalid/pg-remote-1"},
+            "data": {"id": "pg-remote-1", "shareLink": "https://www.binance.com/square/post/pg-remote-1"},
         })
         try:
             def guarded_open(*args, **kwargs):
@@ -409,9 +813,17 @@ class PublisherSafetyTests(unittest.TestCase):
             self.assertEqual(result.status, "PUBLISHED_CONFIRMED")
             self.assertEqual(result.post_id, "pg-remote-1")
             self.assertEqual(urlopen.call_count, 1)
+            request = urlopen.call_args.args[0]
+            outbound_payload = json.loads(request.data.decode("utf-8"))
+            self.assertEqual(outbound_payload, {
+                "contentType": 1,
+                "bodyTextOnly": "postgres opt-in publisher content",
+            })
+            self.assertEqual(request.get_header("X-square-openapi-key"), "test-key-not-real")
+            self.assertEqual(request.get_header("Clienttype"), "binanceSkill")
             self.assertFalse(store.in_submission_guard)
             self.assertEqual([call[0] for call in store.calls],
-                             ["begin", "preflight", "finish", "finish"])
+                             ["begin", "preflight", "receipt", "finish", "finish"])
             self.assertEqual(store.calls[-2][2], "PUBLICATION_UNKNOWN")
             self.assertEqual(store.calls[-1][2], "PUBLISHED_CONFIRMED")
             self.assertEqual(publisher.db.conn.execute(
@@ -442,6 +854,11 @@ class PublisherSafetyTests(unittest.TestCase):
                 finally:
                     self.in_submission_guard = False
 
+            def record_provider_acceptance_receipt(self, key, **kwargs):
+                self.calls.append(("receipt", key, kwargs))
+                return {"receipt_id": "f" * 64, "attempt_id": 1,
+                        "observed_at": "2026-11-28T12:00:00+00:00"}
+
             def finish_authorized_attempt(self, key, status, **kwargs):
                 self.calls.append(("finish", key, status, kwargs))
 
@@ -452,7 +869,7 @@ class PublisherSafetyTests(unittest.TestCase):
         )
         response = FakeResponse({
             "code": "000000",
-            "data": {"id": "pg-remote-history-1", "shareLink": "https://example.invalid/pg-remote-history-1"},
+            "data": {"id": "pg-remote-history-1", "shareLink": "https://www.binance.com/square/post/pg-remote-history-1"},
         })
         try:
             with patch("main._open_binance_publish_no_redirect", return_value=response) as urlopen:
@@ -576,7 +993,7 @@ class PublisherSafetyTests(unittest.TestCase):
     def test_confirmed_post_is_submitted_once_and_duplicate_is_blocked(self):
         response = FakeResponse({
             "code": "000000",
-            "data": {"id": "remote-123", "shareLink": "https://example.invalid/post/remote-123"},
+            "data": {"id": "remote-123", "shareLink": "https://www.binance.com/square/post/remote-123"},
         })
         with patch("main._open_binance_publish_no_redirect", return_value=response) as urlopen:
             first = self._publish({"symbol": "BTC"}, "same educational content")
@@ -634,6 +1051,9 @@ class PublisherSafetyTests(unittest.TestCase):
         self.assertEqual(second.status, "FAILED_CONFIRMED")
         self.assertIn("UNRESOLVED_PUBLICATION_ATTEMPT", second.error)
         self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(self.publisher.db.conn.execute(
+            "SELECT COUNT(*) FROM publication_acceptance_receipts"
+        ).fetchone()[0], 0)
 
     def test_definitive_client_rejection_is_not_retried(self):
         response = FakeResponse({"code": "400001", "message": "Rejected"})
@@ -657,7 +1077,7 @@ class PublisherSafetyTests(unittest.TestCase):
         )
         response = FakeResponse({
             "code": "000000",
-            "data": {"id": "sqlite-remote-history-1", "shareLink": "https://example.invalid/sqlite-remote-history-1"},
+            "data": {"id": "sqlite-remote-history-1", "shareLink": "https://www.binance.com/square/post/sqlite-remote-history-1"},
         })
         with patch("main._open_binance_publish_no_redirect", return_value=response) as urlopen:
             result = self.publisher.publish(
@@ -691,7 +1111,7 @@ class PublisherSafetyTests(unittest.TestCase):
 
         response = FakeResponse({
             "code": "000000",
-            "data": {"id": "sqlite-remote-quota-1", "shareLink": "https://example.invalid/sqlite-remote-quota-1"},
+            "data": {"id": "sqlite-remote-quota-1", "shareLink": "https://www.binance.com/square/post/sqlite-remote-quota-1"},
         })
         with patch.object(
             PublicationAuthorizationEngine, "mark_quota_status",
@@ -719,7 +1139,7 @@ class PublisherSafetyTests(unittest.TestCase):
     def test_remote_acceptance_followed_by_local_persistence_failure_is_not_retried(self):
         response = FakeResponse({
             "code": "000000",
-            "data": {"id": "remote-after-db-error", "shareLink": "https://example.invalid/post/remote-after-db-error"},
+            "data": {"id": "remote-after-db-error", "shareLink": "https://www.binance.com/square/post/remote-after-db-error"},
         })
         with patch("main._open_binance_publish_no_redirect", return_value=response) as urlopen:
             with patch.object(self.publisher.db, "save_post", side_effect=sqlite3.OperationalError("disk full")):
@@ -735,7 +1155,66 @@ class PublisherSafetyTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(row["status"], "PUBLICATION_UNKNOWN")
         self.assertEqual(row["remote_post_id"], "remote-after-db-error")
-        self.assertEqual(row["share_link"], "https://example.invalid/post/remote-after-db-error")
+        self.assertEqual(row["share_link"], "https://www.binance.com/square/post/remote-after-db-error")
+
+    def test_sqlite_valid_remote_id_without_share_link_can_be_confirmed_without_inventing_link(self):
+        response = FakeResponse({"code": "000000", "data": {"id": "remote-no-link-1"}})
+        with patch("main._open_binance_publish_no_redirect", return_value=response) as opener:
+            result = self._publish({"symbol": "ALGO"}, "valid remote identity without link")
+        self.assertEqual(result.status, "PUBLISHED_CONFIRMED")
+        self.assertEqual(result.post_id, "remote-no-link-1")
+        self.assertEqual(result.share_link, "")
+        row = self.publisher.db.conn.execute(
+            "SELECT status,remote_post_id,share_link FROM publication_attempts WHERE coin_symbol='ALGO'"
+        ).fetchone()
+        self.assertEqual(row["status"], "PUBLISHED_CONFIRMED")
+        self.assertEqual(row["remote_post_id"], "remote-no-link-1")
+        self.assertIsNone(row["share_link"])
+        opener.assert_called_once()
+
+    def test_sqlite_success_shaped_response_with_invalid_remote_id_is_unknown_and_not_persisted(self):
+        response = FakeResponse({
+            "code": "000000",
+            "data": {"id": "remote id with spaces", "shareLink": "https://www.binance.com/square/post/remote-id"},
+        })
+        with patch("main._open_binance_publish_no_redirect", return_value=response) as opener:
+            first = self._publish({"symbol": "DOT"}, "malformed remote identity")
+            second = self._publish({"symbol": "DOT"}, "malformed remote identity")
+        self.assertEqual(first.status, "PUBLICATION_UNKNOWN")
+        self.assertEqual(second.status, "FAILED_CONFIRMED")
+        self.assertEqual(opener.call_count, 1)
+        row = self.publisher.db.conn.execute(
+            "SELECT status,remote_post_id,share_link FROM publication_attempts WHERE coin_symbol='DOT'"
+        ).fetchone()
+        self.assertEqual(row["status"], "PUBLICATION_UNKNOWN")
+        self.assertIsNone(row["remote_post_id"])
+        self.assertIsNone(row["share_link"])
+        posts = self.publisher.db.conn.execute("SELECT COUNT(*) FROM posts WHERE coin_symbol='DOT'").fetchone()[0]
+        self.assertEqual(posts, 0)
+        self.assertEqual(self.publisher.db.conn.execute(
+            "SELECT COUNT(*) FROM publication_acceptance_receipts"
+        ).fetchone()[0], 0)
+
+    def test_sqlite_success_shaped_response_with_untrusted_share_link_keeps_only_valid_id_unknown(self):
+        response = FakeResponse({
+            "code": "000000",
+            "data": {"id": "remote-safe-1", "shareLink": "https://evil.example/phishing"},
+        })
+        with patch("main._open_binance_publish_no_redirect", return_value=response) as opener:
+            first = self._publish({"symbol": "NEAR"}, "untrusted share link")
+            second = self._publish({"symbol": "NEAR"}, "untrusted share link")
+        self.assertEqual(first.status, "PUBLICATION_UNKNOWN")
+        self.assertEqual(first.post_id, "remote-safe-1")
+        self.assertEqual(second.status, "FAILED_CONFIRMED")
+        self.assertEqual(opener.call_count, 1)
+        row = self.publisher.db.conn.execute(
+            "SELECT status,remote_post_id,share_link FROM publication_attempts WHERE coin_symbol='NEAR'"
+        ).fetchone()
+        self.assertEqual(row["status"], "PUBLICATION_UNKNOWN")
+        self.assertEqual(row["remote_post_id"], "remote-safe-1")
+        self.assertIsNone(row["share_link"])
+        posts = self.publisher.db.conn.execute("SELECT COUNT(*) FROM posts WHERE coin_symbol='NEAR'").fetchone()[0]
+        self.assertEqual(posts, 0)
 
     def test_success_response_without_remote_id_is_unknown_and_not_retried(self):
         response = FakeResponse({"code": "000000", "data": {"shareLink": "https://example.invalid/no-id"}})
@@ -752,7 +1231,7 @@ class PublisherSafetyTests(unittest.TestCase):
         analyzer = main.PerformanceAnalyzer(self.publisher.db)
         analyzer.record_publish(
             {"symbol": "DOGE"}, "educational post #DOGE",
-            square_link="https://example.invalid/post/remote-doge",
+            square_link="https://www.binance.com/square/post/remote-doge",
             remote_post_id="remote-doge",
         )
         self.assertFalse(analyzer.update_metrics("DOGE", views=100, remote_post_id="wrong-id"))
@@ -860,7 +1339,7 @@ class PublisherSafetyTests(unittest.TestCase):
         self.assertIsNone(self.publisher._begin_attempt(key, "AVAX", content_hash))
         self.publisher._finish_attempt(
             key, "PUBLICATION_UNKNOWN", post_id="remote-backup-1",
-            share_link="https://example.invalid/remote-backup-1", http_status=504,
+            share_link="https://www.binance.com/square/post/remote-backup-1", http_status=504,
             error="ambiguous gateway timeout",
         )
         backup_path = str(Path(self.tmp.name) / "backup.db")
@@ -887,7 +1366,7 @@ class PublisherSafetyTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(row["status"], "PUBLICATION_UNKNOWN")
             self.assertEqual(row["remote_post_id"], "remote-backup-1")
-            self.assertEqual(row["share_link"], "https://example.invalid/remote-backup-1")
+            self.assertEqual(row["share_link"], "https://www.binance.com/square/post/remote-backup-1")
             self.assertEqual(row["http_status"], 504)
         finally:
             check.close()
@@ -1357,7 +1836,7 @@ class PublisherSafetyTests(unittest.TestCase):
                 second.rollback()
             return FakeResponse({
                 "code": "000000",
-                "data": {"id": "synthetic-fenced-post", "shareLink": "https://example.invalid/synthetic-fenced-post"},
+                "data": {"id": "synthetic-fenced-post", "shareLink": "https://www.binance.com/square/post/synthetic-fenced-post"},
             })
 
         try:
@@ -1408,7 +1887,7 @@ class PublisherSafetyTests(unittest.TestCase):
             observed_timeouts.append(timeout)
             return FakeResponse({
                 "code": "000000",
-                "data": {"id": "synthetic-timeout-cap", "shareLink": "https://example.invalid/synthetic-timeout-cap"},
+                "data": {"id": "synthetic-timeout-cap", "shareLink": "https://www.binance.com/square/post/synthetic-timeout-cap"},
             })
 
         try:
@@ -1443,7 +1922,7 @@ class PublisherSafetyTests(unittest.TestCase):
         try:
             response = UpdatingResponse({
                 "code": "000000",
-                "data": {"id": "synthetic-body-read-post", "shareLink": "https://example.invalid/synthetic-body-read-post"},
+                "data": {"id": "synthetic-body-read-post", "shareLink": "https://www.binance.com/square/post/synthetic-body-read-post"},
             })
             with patch("main._open_binance_publish_no_redirect", return_value=response) as transport:
                 result = self.publisher.publish(
@@ -1472,6 +1951,308 @@ class PublisherSafetyTests(unittest.TestCase):
 
     def test_sqlite_submission_guard_serializes_competing_quota_reservation_through_transport(self):
         self._publish_with_second_connection_write_at_transport(mutation="competing_reservation")
+
+    def test_postgres_receipt_persistence_failure_keeps_provider_outcome_unknown(self):
+        coin, authorization, hashes = self._authorization(
+            {"symbol": "BTC"}, "postgres durable receipt failure content",
+        )
+
+        class FailingReceiptStore:
+            def __init__(self):
+                self.calls = []
+                self.in_submission_guard = False
+
+            def begin_authorized_attempt(self, **kwargs):
+                self.calls.append(("begin", kwargs))
+                return None
+
+            @contextmanager
+            def authorized_submission_guard(self, **kwargs):
+                self.calls.append(("preflight", kwargs))
+                self.in_submission_guard = True
+                try:
+                    yield
+                finally:
+                    self.in_submission_guard = False
+
+            def record_provider_acceptance_receipt(self, key, **kwargs):
+                self.calls.append(("receipt", key, kwargs))
+                raise RuntimeError("disposable receipt store unavailable")
+
+            def finish_authorized_attempt(self, key, status, **kwargs):
+                self.calls.append(("finish", key, status, kwargs))
+
+        store = FailingReceiptStore()
+        publisher = main.PostPublisher(self.config, postgres_store=store)
+        response = FakeResponse({
+            "code": "000000",
+            "data": {
+                "id": "pg-receipt-failure-post",
+                "shareLink": "https://www.binance.com/square/post/pg-receipt-failure-post",
+            },
+        })
+        try:
+            with patch("main._open_binance_publish_no_redirect", return_value=response) as transport:
+                result = publisher.publish(
+                    coin, "postgres durable receipt failure content",
+                    authorization=authorization, image_hashes=hashes,
+                )
+            self.assertEqual(result.status, "PUBLICATION_UNKNOWN")
+            self.assertEqual(result.post_id, "pg-receipt-failure-post")
+            self.assertIn("manual reconciliation", result.error.lower())
+            transport.assert_called_once()
+            finish_calls = [call for call in store.calls if call[0] == "finish"]
+            self.assertEqual(len(finish_calls), 1)
+            self.assertEqual(finish_calls[0][2], "PUBLICATION_UNKNOWN")
+            self.assertFalse(any(
+                call[0] == "finish" and call[2] == "PUBLISHED_CONFIRMED"
+                for call in store.calls
+            ))
+            self.assertEqual(
+                publisher.db.conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0],
+                0,
+            )
+        finally:
+            publisher.db.close()
+
+
+    def test_jsonl_append_is_idempotent_and_serialized_across_processes(self):
+        import subprocess
+        import sys
+
+        original = main._POST_HISTORY_FILE
+        history = Path(self.tmp.name) / "published_posts.jsonl"
+        try:
+            main._POST_HISTORY_FILE = str(history)
+            self.assertTrue(main._append_post_record(
+                "BTC", "market_move", "https://square.example/post/remote-lock-1",
+                remote_post_id="remote-lock-1",
+            ))
+            self.assertTrue(main._append_post_record(
+                "BTC", "market_move", "https://square.example/post/remote-lock-1",
+                remote_post_id="remote-lock-1",
+            ))
+            self.assertFalse(main._append_post_record(
+                "BTC", "market_move", "https://square.example/post/remote-lock-1",
+                remote_post_id="different-remote-id",
+            ))
+            rows = [json.loads(line) for line in history.read_text().splitlines()]
+            self.assertEqual(
+                sum(row.get("remote_post_id") == "remote-lock-1" for row in rows),
+                1,
+            )
+            legacy_link = "https://square.example/post/legacy-lock"
+            with history.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"symbol": "SOL", "link": legacy_link}) + "\n")
+            before_legacy = len(history.read_text().splitlines())
+            self.assertTrue(main._append_post_record(
+                "SOL", "market_move", legacy_link, remote_post_id="remote-legacy-lock",
+            ))
+            rows = [json.loads(line) for line in history.read_text().splitlines()]
+            self.assertEqual(len(rows), before_legacy)
+            self.assertFalse(any(row.get("remote_post_id") == "remote-legacy-lock" for row in rows))
+
+            child = (
+                "import sys, main; "
+                "main._POST_HISTORY_FILE=sys.argv[1]; "
+                "ok=main._append_post_record('ETH','market_move',"
+                "'https://square.example/post/remote-lock-race',"
+                "remote_post_id='remote-lock-race'); "
+                "raise SystemExit(0 if ok else 2)"
+            )
+            repo = str(Path(__file__).resolve().parents[1])
+            workers = [
+                subprocess.Popen(
+                    [sys.executable, "-c", child, str(history)],
+                    cwd=repo, env=os.environ.copy(),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                for _ in range(2)
+            ]
+            outputs = [worker.communicate(timeout=20) for worker in workers]
+            self.assertEqual(
+                [worker.returncode for worker in workers], [0, 0],
+                [output for output in outputs],
+            )
+            rows = [json.loads(line) for line in history.read_text().splitlines()]
+            self.assertEqual(
+                sum(row.get("remote_post_id") == "remote-lock-race" for row in rows),
+                1,
+            )
+        finally:
+            main._POST_HISTORY_FILE = original
+
+
+
+    def test_media_upload_intent_serializes_workers_and_fences_expired_claim_owner(self):
+        import hashlib
+        from layer1.content_generation import DraftStore
+
+        image_bytes = b"durable upload intent ownership fixture"
+        image_hash = hashlib.sha256(image_bytes).hexdigest()
+        content = "A durable upload intent must serialize concurrent publishers"
+        coin, authorization, _ = self._authorization(
+            {"symbol": "ABC"}, content, image_hashes=[image_hash],
+        )
+        store_a = DraftStore(self.publisher.db.conn)
+        second_connection = sqlite3.connect(self.db_path, isolation_level=None, timeout=1)
+        try:
+            store_b = DraftStore(second_connection)
+            identity = dict(
+                authorization_id=authorization.authorization_id,
+                quota_reservation_id=authorization.quota_reservation_id,
+                draft_hash=authorization.content_hash, image_hash=image_hash,
+                lease_seconds=30,
+            )
+            first = store_a.claim_media_upload_intent(
+                **identity, owner_token="a" * 64, now="2026-11-28T12:00:00+00:00",
+            )
+            self.assertEqual(first["status"], "CLAIMED")
+            self.assertEqual(first["fencing_token"], 1)
+            concurrent = store_b.claim_media_upload_intent(
+                **identity, owner_token="b" * 64, now="2026-11-28T12:00:01+00:00",
+            )
+            self.assertEqual(concurrent["status"], "BUSY")
+            reclaimed = store_b.claim_media_upload_intent(
+                **identity, owner_token="c" * 64, now="2026-11-28T12:01:00+00:00",
+            )
+            self.assertEqual(reclaimed["status"], "CLAIMED")
+            self.assertEqual(reclaimed["fencing_token"], 2)
+            self.assertFalse(store_a.mark_media_upload_started(
+                authorization_id=authorization.authorization_id, image_hash=image_hash,
+                owner_token="a" * 64, fencing_token=1,
+                now="2026-11-28T12:01:01+00:00",
+            ))
+            self.assertTrue(store_b.mark_media_upload_started(
+                authorization_id=authorization.authorization_id, image_hash=image_hash,
+                owner_token="c" * 64, fencing_token=2,
+                now="2026-11-28T12:01:01+00:00",
+            ))
+            ambiguous = store_a.claim_media_upload_intent(
+                **identity, owner_token="d" * 64, now="2026-11-28T12:10:00+00:00",
+            )
+            self.assertEqual(ambiguous["status"], "AMBIGUOUS")
+            self.assertEqual(ambiguous["fencing_token"], 2)
+        finally:
+            second_connection.close()
+
+    def test_interrupted_media_upload_is_fenced_as_ambiguous_and_never_retried_automatically(self):
+        import hashlib
+        from image_engine import upload_authorized_image
+        from layer1.content_generation import DraftStore
+
+        image_bytes=b"simulated lost provider response after upload began"
+        image_hash=hashlib.sha256(image_bytes).hexdigest()
+        content="A lost provider response must not trigger a duplicate media upload"
+        coin,authorization,hashes=self._authorization(
+            {"symbol":"LOST"},content,image_hashes=[image_hash],
+        )
+        store=DraftStore(self.publisher.db.conn)
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"authorized.png"; path.write_bytes(image_bytes)
+            common=dict(
+                authorization=authorization,dry_run=False,publisher_enabled=True,
+                image_path=str(path),api_key="test-key-not-real",symbol="LOST",
+                asset_id=coin["asset_id"],content=content,image_hashes=hashes,
+                visual_validation_check=store.visual_validation_is_current_pass,
+                media_receipt_store=store.save_media_upload_receipt,
+                media_receipt_loader=store.load_media_upload_receipt,
+                media_intent_claim=store.claim_media_upload_intent,
+                media_intent_start=store.mark_media_upload_started,
+            )
+            with self.assertRaisesRegex(RuntimeError,"simulated lost provider response"):
+                upload_authorized_image(
+                    **common,
+                    upload_fn=lambda snapshot,key: (_ for _ in ()).throw(RuntimeError("simulated lost provider response")),
+                )
+            state=self.publisher.db.conn.execute(
+                "SELECT state FROM authorized_media_upload_intents WHERE authorization_id=? AND image_hash=?",
+                (authorization.authorization_id,image_hash),
+            ).fetchone()[0]
+            self.assertEqual(state,"UPLOAD_IN_FLIGHT")
+            second_calls=[]
+            with self.assertRaisesRegex(ValueError,"operator/provider reconciliation"):
+                upload_authorized_image(
+                    **common,
+                    upload_fn=lambda snapshot,key: second_calls.append(snapshot),
+                )
+        self.assertEqual(second_calls,[])
+
+    def test_media_receipt_completion_requires_exact_upload_intent_fencing_owner(self):
+        import hashlib
+        from layer1.content_generation import DraftStore
+
+        image_hash = hashlib.sha256(b"fenced receipt completion image").hexdigest()
+        content = "Receipt completion must be bound to the exact worker fence"
+        _, authorization, _ = self._authorization(
+            {"symbol":"FENCE"},content,image_hashes=[image_hash],
+        )
+        store=DraftStore(self.publisher.db.conn)
+        claim=store.claim_media_upload_intent(
+            authorization_id=authorization.authorization_id,
+            quota_reservation_id=authorization.quota_reservation_id,
+            draft_hash=authorization.content_hash,image_hash=image_hash,
+            owner_token="1"*64,now="2026-11-28T12:00:00+00:00",
+        )
+        self.assertTrue(store.mark_media_upload_started(
+            authorization_id=authorization.authorization_id,image_hash=image_hash,
+            owner_token="1"*64,fencing_token=claim["fencing_token"],
+            now="2026-11-28T12:00:01+00:00",
+        ))
+        values=dict(
+            authorization_id=authorization.authorization_id,
+            quota_reservation_id=authorization.quota_reservation_id,
+            draft_hash=authorization.content_hash,image_hash=image_hash,
+            image_url="https://bin.bnbstatic.com/fenced-receipt.png",
+        )
+        with self.assertRaisesRegex(ValueError,"another fencing token"):
+            store.save_media_upload_receipt(
+                **values,intent_owner_token="2"*64,fencing_token=claim["fencing_token"],
+            )
+        receipt_id=store.save_media_upload_receipt(
+            **values,intent_owner_token="1"*64,fencing_token=claim["fencing_token"],
+        )
+        self.assertTrue(receipt_id)
+        state=self.publisher.db.conn.execute(
+            "SELECT state FROM authorized_media_upload_intents WHERE authorization_id=? AND image_hash=?",
+            (authorization.authorization_id,image_hash),
+        ).fetchone()[0]
+        self.assertEqual(state,"COMPLETED")
+
+    def test_media_upload_intent_rejects_stale_owner_and_never_reclaims_after_upload_start(self):
+        import hashlib
+        from layer1.content_generation import DraftStore
+
+        image_bytes = b"upload start is the no-automatic-retry boundary"
+        image_hash = hashlib.sha256(image_bytes).hexdigest()
+        content = "An uncertain provider upload must not be repeated"
+        _, authorization, _ = self._authorization(
+            {"symbol": "XYZ"}, content, image_hashes=[image_hash],
+        )
+        store = DraftStore(self.publisher.db.conn)
+        identity = dict(
+            authorization_id=authorization.authorization_id,
+            quota_reservation_id=authorization.quota_reservation_id,
+            draft_hash=authorization.content_hash, image_hash=image_hash,
+            lease_seconds=5,
+        )
+        claim = store.claim_media_upload_intent(
+            **identity, owner_token="e" * 64, now="2026-11-28T12:00:00+00:00",
+        )
+        self.assertTrue(store.mark_media_upload_started(
+            authorization_id=authorization.authorization_id, image_hash=image_hash,
+            owner_token="e" * 64, fencing_token=claim["fencing_token"],
+            now="2026-11-28T12:00:01+00:00",
+        ))
+        self.assertFalse(store.mark_media_upload_started(
+            authorization_id=authorization.authorization_id, image_hash=image_hash,
+            owner_token="f" * 64, fencing_token=claim["fencing_token"],
+            now="2026-11-28T12:00:02+00:00",
+        ))
+        later = store.claim_media_upload_intent(
+            **identity, owner_token="f" * 64, now="2026-11-28T12:05:00+00:00",
+        )
+        self.assertEqual(later["status"], "AMBIGUOUS")
 
 
 if __name__ == "__main__":

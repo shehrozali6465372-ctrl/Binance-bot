@@ -102,6 +102,17 @@ class XrplIssuedCurrencyIngestionWorkerTests(unittest.TestCase):
         self.mapping_store.close()
         self.tmp.cleanup()
 
+    def test_rejects_oversized_marker_before_checkpoint_advances(self):
+        self.provider.pages = {None: ((record(),), "x" * (4 * 1024 + 1))}
+        with self.assertRaises(ProviderTransportError) as error:
+            self.worker.run_once()
+        self.assertEqual(error.exception.reason_code, "INVALID_PROVIDER_DATA")
+        checkpoint = self.ingestion_store.get_checkpoint(
+            f"chainstack:xrpl-mainnet:{ACCOUNT}:mapping:{MAPPING_ID}")
+        self.assertEqual(checkpoint["next_ledger"], 500)
+        self.assertIsNone(checkpoint["marker"])
+        self.assertEqual(self.ingestion_store.list_events("xrpl-mainnet"), [])
+
     def test_rejects_monitored_account_with_invalid_classic_address_checksum(self):
         with self.assertRaisesRegex(ValueError, "checksum-valid classic XRPL account seeds"):
             XrplIssuedCurrencyIngestionWorker(

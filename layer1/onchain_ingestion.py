@@ -29,6 +29,15 @@ _UNSET = object()
 BITCOIN_MAX_MONEY_SATOSHIS = 2_100_000_000_000_000
 BITCOIN_MAX_MONEY_SATOSHIS_TEXT = str(BITCOIN_MAX_MONEY_SATOSHIS)
 UINT256_MAX_TEXT = str((1 << 256) - 1)
+MAX_ONCHAIN_CHECKPOINT_BYTES = 1 * 1024 * 1024
+MAX_ONCHAIN_PAGE_MATERIAL_BYTES = 16 * 1024 * 1024
+MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES = 4 * 1024
+
+def _enforce_onchain_json_budget(value: Any, *, maximum: int, label: str) -> str:
+    encoded = OnChainIngestionStore._canonical(value)
+    if len(encoded.encode("utf-8")) > maximum:
+        raise ValueError(f"{label} exceeds configured byte limit ({maximum} bytes)")
+    return encoded
 
 
 def _is_uint256_decimal(value: Any) -> bool:
@@ -169,7 +178,7 @@ class OnChainIngestionStore:
             created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS layer1_onchain_ingestion_page_acceptance_lifecycle (
-            page_id TEXT PRIMARY KEY REFERENCES layer1_onchain_ingestion_page_acceptances(page_id),
+            page_id TEXT PRIMARY KEY REFERENCES layer1_onchain_ingestion_pages(page_id),
             status TEXT NOT NULL CHECK (status = 'INVALIDATED'),
             reason_code TEXT NOT NULL CHECK (reason_code = 'CANONICAL_EVIDENCE_REORGED'),
             affected_evidence_json TEXT NOT NULL,
@@ -200,6 +209,45 @@ class OnChainIngestionStore:
         CREATE INDEX IF NOT EXISTS idx_solana_quarantine_pending
             ON layer1_onchain_solana_quarantine(network_id, provider, scope, status, slot, signature);
         """)
+        self._migrate_page_acceptance_lifecycle_foreign_key()
+
+    def _migrate_page_acceptance_lifecycle_foreign_key(self) -> None:
+        foreign_keys = self.conn.execute(
+            "PRAGMA foreign_key_list(layer1_onchain_ingestion_page_acceptance_lifecycle)"
+        ).fetchall()
+        if not any(row[2] == "layer1_onchain_ingestion_page_acceptances" for row in foreign_keys):
+            return
+        self.conn.execute("PRAGMA foreign_keys=OFF")
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute(
+                "ALTER TABLE layer1_onchain_ingestion_page_acceptance_lifecycle "
+                "RENAME TO layer1_onchain_ingestion_page_acceptance_lifecycle_legacy"
+            )
+            self.conn.execute("""CREATE TABLE layer1_onchain_ingestion_page_acceptance_lifecycle (
+                page_id TEXT PRIMARY KEY REFERENCES layer1_onchain_ingestion_pages(page_id),
+                status TEXT NOT NULL CHECK (status = 'INVALIDATED'),
+                reason_code TEXT NOT NULL CHECK (reason_code = 'CANONICAL_EVIDENCE_REORGED'),
+                affected_evidence_json TEXT NOT NULL,
+                invalidated_at TEXT NOT NULL
+            )""")
+            self.conn.execute(
+                """INSERT INTO layer1_onchain_ingestion_page_acceptance_lifecycle
+                   (page_id, status, reason_code, affected_evidence_json, invalidated_at)
+                   SELECT page_id, status, reason_code, affected_evidence_json, invalidated_at
+                   FROM layer1_onchain_ingestion_page_acceptance_lifecycle_legacy"""
+            )
+            self.conn.execute("DROP TABLE layer1_onchain_ingestion_page_acceptance_lifecycle_legacy")
+            self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_onchain_page_acceptance_lifecycle_status "
+                "ON layer1_onchain_ingestion_page_acceptance_lifecycle(status, invalidated_at, page_id)"
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        finally:
+            self.conn.execute("PRAGMA foreign_keys=ON")
 
     @staticmethod
     def _canonical(value: Any) -> str:
@@ -301,7 +349,9 @@ class OnChainIngestionStore:
             raise ValueError("SQLite commits require the checkpoint snapshot in expected_cursor")
         if not isinstance(allow_recanonicalized, bool):
             raise ValueError("allow_recanonicalized must be boolean")
-        cursor_json = self._canonical(next_cursor)
+        cursor_json = _enforce_onchain_json_budget(
+            next_cursor, maximum=MAX_ONCHAIN_CHECKPOINT_BYTES, label="checkpoint"
+        )
         batch = tuple(events)
         blocks = tuple(canonical_blocks)
         slots = tuple(canonical_slots)
@@ -639,9 +689,14 @@ class OnChainIngestionStore:
                 page_material["solana_quarantine_replayed"] = list(quarantine_replayed)
             if anchor_observations:
                 page_material["provider_observations"] = list(anchor_observations)
-            page_id = hashlib.sha256(self._canonical(page_material).encode("utf-8")).hexdigest()
+            page_material_json = _enforce_onchain_json_budget(
+                page_material, maximum=MAX_ONCHAIN_PAGE_MATERIAL_BYTES, label="ingestion page material"
+            )
+            page_id = hashlib.sha256(page_material_json.encode("utf-8")).hexdigest()
             receipts_payload = [asdict(item) for item in receipts]
             receipts_json = self._canonical(receipts_payload)
+            if len(receipts_json.encode("utf-8")) + len(page_material_json.encode("utf-8")) > MAX_ONCHAIN_PAGE_MATERIAL_BYTES:
+                raise ValueError("ingestion page material and receipts exceed configured byte limit")
             receipt_sha256 = hashlib.sha256(receipts_json.encode("utf-8")).hexdigest()
             prior_page = self.conn.execute(
                 "SELECT receipt_sha256 FROM layer1_onchain_ingestion_pages WHERE page_id=?",
@@ -657,7 +712,7 @@ class OnChainIngestionStore:
                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
                     (page_id, cursor_key,
                      self._canonical(list(scope_identity)) if scope_identity is not None else None,
-                     self._canonical(page_material), receipt_sha256, receipts_json, now),
+                     page_material_json, receipt_sha256, receipts_json, now),
                 )
             for record in quarantine_records:
                 payload_json = self._canonical(record["payload"])
@@ -737,6 +792,12 @@ class OnChainIngestionStore:
         """Re-read and validate the committed page, its receipts and canonical evidence."""
         if not isinstance(cursor_key, str) or not cursor_key.strip() or not isinstance(page_id, str) or re.fullmatch(r"[a-f0-9]{64}", page_id) is None:
             raise ValueError("cursor_key and page_id are required")
+        invalidation = self.conn.execute(
+            "SELECT status FROM layer1_onchain_ingestion_page_acceptance_lifecycle WHERE page_id=?",
+            (page_id,),
+        ).fetchone()
+        if invalidation is not None:
+            raise ValueError("ingestion page was invalidated by canonical reorg evidence")
         row = self.conn.execute(
             """SELECT cursor_key, page_material_json, receipt_sha256, receipts_json
                FROM layer1_onchain_ingestion_pages WHERE page_id=?""",
@@ -940,7 +1001,8 @@ class OnChainIngestionStore:
             """SELECT p.cursor_key, p.page_id, p.page_material_json, p.receipts_json
                FROM layer1_onchain_ingestion_pages AS p
                LEFT JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=p.page_id
-               WHERE a.page_id IS NULL ORDER BY p.created_at, p.page_id"""
+               LEFT JOIN layer1_onchain_ingestion_page_acceptance_lifecycle AS l ON l.page_id=p.page_id
+               WHERE a.page_id IS NULL AND l.page_id IS NULL ORDER BY p.created_at, p.page_id"""
         ).fetchall()
         pending = []
         for cursor_key, page_id, page_material_json, receipts_json in rows:
@@ -962,19 +1024,21 @@ class OnChainIngestionStore:
     def list_invalidated_page_acceptances(self) -> tuple[dict, ...]:
         """Return immutable signed envelopes with reorg invalidation evidence for operator review."""
         rows = self.conn.execute(
-            """SELECT a.cursor_key, a.page_id, l.reason_code, l.affected_evidence_json,
+            """SELECT p.cursor_key, l.page_id, l.reason_code, l.affected_evidence_json,
                       l.invalidated_at, a.key_id, a.payload_sha256, a.signature,
                       a.payload_json, a.created_at
                FROM layer1_onchain_ingestion_page_acceptance_lifecycle AS l
-               JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=l.page_id
-               WHERE l.status='INVALIDATED' ORDER BY l.invalidated_at, a.page_id"""
+               JOIN layer1_onchain_ingestion_pages AS p ON p.page_id=l.page_id
+               LEFT JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=l.page_id
+               WHERE l.status='INVALIDATED' ORDER BY l.invalidated_at, l.page_id"""
         ).fetchall()
         return tuple({
             "cursor_key": row[0], "page_id": row[1], "status": "INVALIDATED",
             "reason_code": row[2], "affected_evidence": json.loads(row[3]),
             "invalidated_at": row[4], "key_id": row[5],
             "payload_sha256": row[6], "signature": row[7],
-            "payload_json": json.loads(row[8]), "accepted_at": row[9],
+            "payload_json": json.loads(row[8]) if row[8] is not None else None,
+            "accepted_at": row[9],
         } for row in rows)
 
     def _invalidate_page_acceptances_for_reorg(
@@ -984,7 +1048,6 @@ class OnChainIngestionStore:
         rows = self.conn.execute(
             """SELECT p.page_id, p.page_material_json
                FROM layer1_onchain_ingestion_pages AS p
-               JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=p.page_id
                LEFT JOIN layer1_onchain_ingestion_page_acceptance_lifecycle AS l ON l.page_id=p.page_id
                WHERE (CASE WHEN json_valid(p.scope_identity_json)
                             THEN json_extract(p.scope_identity_json, '$[0]') END)=?
@@ -1054,7 +1117,11 @@ class OnChainIngestionStore:
             "SELECT cursor_json FROM layer1_onchain_ingestion_checkpoints WHERE cursor_key=?",
             (cursor_key,),
         ).fetchone()
-        return json.loads(row[0]) if row else None
+        if row is None:
+            return None
+        if not isinstance(row[0], str) or len(row[0].encode("utf-8")) > MAX_ONCHAIN_CHECKPOINT_BYTES:
+            raise ValueError("persisted checkpoint exceeds configured byte limit")
+        return json.loads(row[0])
 
     def get_event(self, event_id: str, network_id: str, provider: Optional[str] = None,
                   scope: Optional[str] = None) -> Optional[NormalizedTransferEvent]:
@@ -1137,7 +1204,8 @@ class OnChainIngestionStore:
 
     def reconcile_block(self, network_id: str, block_number: int,
                         canonical_block_hash: str, provider: Optional[str] = None,
-                        scope: Optional[str] = None) -> int:
+                        scope: Optional[str] = None,
+                        expected_stored_hash: Optional[str] = None) -> int:
         """Tombstone events whose block hash disagrees with a verified canonical header.
 
         This method must only be called with a provider-verified canonical hash
@@ -1149,17 +1217,40 @@ class OnChainIngestionStore:
             raise ValueError("block_number must be a non-negative integer")
         if not isinstance(canonical_block_hash, str) or not canonical_block_hash.strip():
             raise ValueError("canonical_block_hash is required")
+        if (not isinstance(provider, str) or not provider.strip()
+                or not isinstance(scope, str) or not scope.strip()
+                or not isinstance(expected_stored_hash, str) or not expected_stored_hash.strip()):
+            raise ValueError("reorg reconciliation requires provider, scope and expected_stored_hash")
         now = datetime.now(timezone.utc).isoformat()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            if network_id == "solana-mainnet":
+                journal = self.conn.execute(
+                    "SELECT produced, block_hash FROM layer1_onchain_solana_slot_journal "
+                    "WHERE network_id=? AND provider=? AND scope=? AND slot=?",
+                    (network_id, provider, scope, block_number),
+                ).fetchone()
+                current_hash = (journal[1] if journal and journal[0]
+                                else "SKIPPED" if journal else None)
+            else:
+                journal = self.conn.execute(
+                    "SELECT block_hash FROM layer1_onchain_ingestion_blocks "
+                    "WHERE network_id=? AND provider=? AND scope=? AND block_number=?",
+                    (network_id, provider, scope, block_number),
+                ).fetchone()
+                current_hash = journal[0] if journal else None
+            same_hash = (isinstance(current_hash, str) and (
+                current_hash == expected_stored_hash if network_id == "solana-mainnet"
+                else current_hash.lower() == expected_stored_hash.lower()
+            ))
+            if not same_hash:
+                raise RuntimeError("canonical block changed before reorg reconciliation")
             clauses = ["network_id=?", "block_number=?", "block_hash<>?", "canonical_status='CANONICAL'"]
             params = [network_id, block_number, canonical_block_hash]
-            if provider is not None:
-                clauses.append("provider=?")
-                params.append(provider)
-            if scope is not None:
-                clauses.append("scope=?")
-                params.append(scope)
+            clauses.append("provider=?")
+            params.append(provider)
+            clauses.append("scope=?")
+            params.append(scope)
             rows = self.conn.execute(
                 """SELECT network_id, provider, scope, event_id, payload_json
                    FROM layer1_onchain_transfer_events WHERE """ + " AND ".join(clauses),

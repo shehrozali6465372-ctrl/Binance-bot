@@ -91,7 +91,7 @@ class OnChainIngestionStoreProtocol(Protocol):
 
     def reconcile_block(
         self, network_id: str, block_number: int, canonical_block_hash: str,
-        *, provider: str, scope: str,
+        *, provider: str, scope: str, expected_stored_hash: str,
     ) -> int: ...
 
     def get_solana_slot_journal(

@@ -1424,3 +1424,156 @@ No provider response-size telemetry or representative production payload corpus 
 - EVM checkpoint reader previously validated only integer shape for `next_block`, ignoring writer-persisted `mapping_id`, `network_id` and `scope`, and allowing cursors before the configured start block. TDD RED reproduced a checkpoint copied from another mapping on the same network/contract key and a cursor at block 99 against configured start 100. GREEN enforces exact mapping/network/scope identity and `next_block >= initial_block` before reorg/provider work (`layer1/onchain_evm_worker.py:185`).
 - Focused EVM worker suite: **26 tests passed**. Full repository suite: **1,340 tests, 0 failures/errors, 72 skipped** (81.826 seconds). Focused worker + provider and static checks are recorded in the current checkpoint.
 - No EVM block-height upper bound was invented; this finding does not establish seed authority or live provider acceptance. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 289 — AUD-ONCHAIN-101/102: Bitcoin persisted checkpoint invariants (28 November 2026)
+
+- AUD-ONCHAIN-101: Bitcoin checkpoint reload previously did not bind cursor to mapping ID/network/address or enforce the configured start-block lower bound. TDD RED reproduced a foreign mapping ID accepted under the address cursor key and a cursor below configured start. GREEN enforces identity, active confirmation policy, observed-tip/page metadata, `next_block >= initial`, and coherent active range/page cursor state before reorg/provider work (`layer1/onchain_bitcoin_worker.py:173`). Reorg rewind cursors now retain the metadata needed for safe restart.
+- AUD-ONCHAIN-102: persisted fixed range width was not checked against the current `max_blocks_per_run`; TDD RED reproduced a six-block range accepted under a five-block budget. A boolean confirmation policy could also pass equality because `True == 1`; RED reproduced this. GREEN rejects oversized active ranges and boolean/non-integer confirmation policy values (`layer1/onchain_bitcoin_worker.py:202`).
+- Focused Bitcoin worker suite: **32 tests passed**. Full repository suite: **1,346 tests, 0 failures/errors, 72 skipped** (83.846 seconds). `python -m compileall -q layer1 tests` and `git diff --check` PASS after documentation update.
+- This is local code/test verification only; no live Alchemy provider acceptance or production persistence acceptance. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 290 — Bitcoin reorg rewind crash/restart verification (28 November 2026)
+
+- Added `test_reorg_rewind_checkpoint_survives_page_fetch_failure_and_resumes`: after a canonical block hash change, the worker commits its rewind checkpoint; a simulated provider page-fetch failure then interrupts the run. The test verifies that the rewind cursor retains its mapping/network/address identity, confirmation policy and page sentinel, and that the next invocation resumes and commits successfully.
+- Focused Bitcoin worker suite: **33 tests passed**. Full repository suite last ran after Section 289: **1,346 tests, 0 failures/errors, 72 skipped**. This section adds a test only; `python -m compileall -q layer1 tests` and `git diff --check` PASS.
+- Test uses only an in-memory fake provider and isolated SQLite. No live provider or production persistence acceptance. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## Sections 291–292 — Reorg reconciliation compare-and-set and hash identity (28 November 2026)
+
+- AUD-ONCHAIN-103: a delayed Bitcoin/EVM/Solana/XRPL worker could reconcile against a stale provider header after a newer canonical hash had already been committed, tombstoning events on the newer fork. TDD RED reproduced the incorrect CANONICAL → REORGED transition. Reconciliation now requires the worker's exact `expected_stored_hash`; SQLite verifies it under `BEGIN IMMEDIATE`, PostgreSQL under the shared per-scope advisory lock and journal-row lock. All four workers pass their previously read journal value. SQLite no longer permits unscoped global reorg mutation.
+- Added PostgreSQL integration regression for stale reconciliation; it is skipped here because `TEST_POSTGRES_DSN` is unset.
+- AUD-ONCHAIN-104: Solana base58 hashes are case-sensitive, unlike hexadecimal chain hashes. TDD RED reproduced false equality for two valid base58 hashes differing only by case. SQLite and PostgreSQL now use exact comparison for Solana and case-insensitive comparison for hexadecimal hashes.
+- Final full suite: **1,350 tests, 0 failures/errors, 73 skipped** (81.477 seconds). Compileall and `git diff --check` PASS.
+- No live providers or production persistence were used. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 293 — AUD-ONCHAIN-105: unsigned page reorg invalidation (28 November 2026)
+
+- TDD RED reproduced a block-only page committed without a signature, followed by a reorg, then successfully signed after the reorg because invalidation previously selected only pages with existing acceptance rows.
+- GREEN: invalidation now covers all affected evidence pages. The lifecycle table is keyed to the ingestion page, `get_page_acceptance_material` rejects invalidated pages, pending recovery filters them out, and the invalidation queue includes unsigned pages. SQLite migrates the old lifecycle FK in place; PostgreSQL migration `0006_onchain_page_lifecycle_tracks_unsigned_pages.sql` changes the FK target.
+- PostgreSQL signing now acquires the same per-scope advisory lock as page commits and reorg reconciliation before evidence locks, then revalidates material under the lock. This serializes acceptance creation with reorg invalidation.
+- Focused ingestion/PostgreSQL/protocol tests: **132 tests, 0 failures/errors, 23 skipped**. Full repository suite: **1,353 tests, 0 failures/errors, 74 skipped** (84.953 seconds). Compileall and `git diff --check` PASS. PostgreSQL runtime/migration acceptance not performed (`TEST_POSTGRES_DSN` UNSET). Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+### Section 294 — PostgreSQL migration and acceptance/reorg concurrency audit (28 November 2026)
+- Audited migration discovery, lexical ordering, checksum enforcement, transaction-scoped migration lock, and SQL splitting. Migration 0006 resolves to two statements and follows the page/acceptance/lifecycle schema dependencies. Existing lifecycle rows are transitively guaranteed to reference an ingestion page through the old lifecycle → acceptance → page FK chain. SQLite migration code copies lifecycle rows transactionally and recreates its index; the regression currently checks the migrated FK target.
+- Audited the shared transaction-scoped advisory lock for `commit_page`, `save_page_acceptance`, and `reconcile_block`: each uses the exact scope tuple `(network_id, provider, scope)` joined by `\x1f`. Acceptance revalidates immutable page material after acquiring the lock; reorg reconciliation serializes before journal/event/lifecycle mutation. No additional code-level race or migration-order defect was confirmed by static inspection.
+- Focused suite: **132 tests, 0 failures/errors, 23 skipped** using `/tmp/binance-module11-test-venv/bin/python`. `TEST_POSTGRES_DSN` is UNSET; PostgreSQL migration execution, FK runtime validation, and multi-connection concurrency remain unverified. No DB was contacted and no migration was applied. Module 9 remains NO-GO.
+
+
+### Section 295 — SQLite lifecycle migration data-preservation regression (28 November 2026)
+- Expanded the legacy lifecycle-FK migration regression to start with real persisted acceptance and invalidation rows, then prove that migration preserves the lifecycle status, reason, affected-evidence JSON and timestamp. The test also inserts an invalidation for a newly created unsigned page after migration, exercising the intended FK expansion.
+- Focused suite: **132 tests, 0 failures/errors, 23 skipped** (7.386s). Full repository suite: **1,353 tests, 0 failures/errors, 74 skipped** (82.390s). This adds test coverage only; no production logic changed. PostgreSQL runtime remains unverified (`TEST_POSTGRES_DSN` UNSET).
+
+
+### Section 296 — Guarded PostgreSQL runtime acceptance and nested finality serialization fix (28 November 2026)
+- Guarded PostgreSQL runtime tests exposed a real backend bug: worker events with nested `OnChainFinalitySnapshot` failed in `PostgresOnChainIngestionStore.commit_page` because event payload and immutable page-material JSON used `event.__dict__`. PostgreSQL JSONB and canonical JSON rejected the nested dataclass. SQLite already used recursive `asdict` serialization.
+- Remediation: PostgreSQL now uses `dataclasses.asdict(event)` for both JSONB event payload and immutable page-material events, matching SQLite. Bitcoin, EVM, Solana and XRPL real-PostgreSQL adapter integration regressions all pass. Test fixtures now seed signed anchor-observation pages with approved endpoint IDs and separate anchor scope identities; provenance checks remain enforced.
+- Located private `/tmp/binance-deepseek-verify/.env` (mode 0600). Parsed only `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` in-process, validated exact host allowlist, dedicated `binance_onchain_test`, `sslmode=require`, `channel_binding=require`; no credential values printed or persisted.
+- Real PostgreSQL module: **43 tests passed, 0 failures/errors** (173.298s), including migration 0006 application/repeatability, lifecycle FK target, signing/reorg concurrency and four-chain workers. Targeted four-chain integration tests: **4 passed**. Local SQLite ingestion/protocol suite: **89 passed**. Full repository suite without DSN: **1,353 tests, 0 failures/errors, 74 skipped** (80.662s). No production database or live provider/publisher was used. Module 9 remains NO-GO.
+
+
+### Section 297 — PostgreSQL finality snapshot round-trip and replay
+- Added a real-PostgreSQL regression proving a worker event with nested `OnChainFinalitySnapshot` persists, hydrates back into the typed snapshot, and can be replayed on the advanced checkpoint as one duplicate with zero new inserts. Focused guarded PostgreSQL test: **1 passed, 0 failures/errors** (8.281s). No additional production logic change; Module 9 remains NO-GO.
+
+
+### Section 298 — PostgreSQL page-acceptance material finality-snapshot integrity regression
+- Reviewed the nested finality-snapshot hydration path used by `get_page_acceptance_material()`. The direct `NormalizedTransferEvent(**payload)` reconstruction is safe because `NormalizedTransferEvent.__post_init__()` converts a mapping-valued `finality_snapshot` into `OnChainFinalitySnapshot`; the suspected issue was not a defect and no production code change was made.
+- Added a guarded real-PostgreSQL regression that commits a finality-bearing event with canonical block evidence and a captured approved-endpoint receipt, then validates page-acceptance material and typed snapshot recovery. Focused test: **1 passed, 0 failures/errors** (7.489s). No new audit finding; Module 9 remains NO-GO.
+
+- Full repository suite after this test addition, with PostgreSQL test DSN removed from the environment: **1,355 tests, 0 failures/errors, 76 skipped** (87.344s). `compileall` and `git diff --check` passed. Guarded PostgreSQL integration regression passed separately against the disposable test database.
+
+
+### Section 299 — PostgreSQL lifecycle-FK migration data-preservation acceptance
+- Added guarded PostgreSQL integration regression that reconstructs the legacy lifecycle FK, inserts populated lifecycle evidence, applies the exact migration 0006 SQL, and verifies the FK target changes to ingestion pages while the existing invalidation row's status/reason/evidence remain unchanged. The fixture transaction is deliberately rolled back after assertions.
+- Dedicated disposable PostgreSQL test: **1 passed, 0 failures/errors** (7.465s). No production DB or migration touched; no code behavior change.
+- Full repository suite after this addition: **1,356 tests, 0 failures/errors, 77 skipped** (77.789s) with PostgreSQL DSN removed from the suite process. Compileall and `git diff --check` passed.
+
+
+## Section 300 — Reject removed EVM logs at the finalized-page boundary (28 November 2026)
+
+**Finding: CONFIRMED / TDD RED / REMEDIATED LOCALLY.** `EvmTransferIngestionWorker.run_once()` validated that `EvmTokenTransferLog.removed` was a boolean but did not reject `removed=True`. A removed log supplied inside an otherwise well-formed finalized provider page could therefore be normalized as a canonical ERC-20 transfer and committed with the page checkpoint. That violates the worker's finalized canonical-event invariant and can introduce a false financial event into downstream intelligence. This is a provider-boundary validation defect; it does not assert that the current Alchemy historical `getLogs` adapter routinely emits removed logs.
+
+### TDD and remediation
+- Added `test_rejects_removed_evm_log_without_ingesting_or_advancing_checkpoint`. RED was observed before the fix: `ProviderTransportError` was not raised and the worker accepted the page.
+- The worker now fails closed with reason code `EVM_REMOVED_LOG` when a record has `removed=True`, before normalization or `commit_page`. The regression asserts that neither a durable checkpoint nor an event is written.
+- Focused EVM worker suite after the fix: **27 tests passed, 0 failures/errors** (3.143 seconds).
+- Full repository suite with `TEST_POSTGRES_DSN` and `TEST_POSTGRES_ALLOWED_HOST` removed from the process environment: **1,357 tests, 0 failures/errors, 77 skipped** (79.467 seconds). `python -m compileall -q layer1 tests` and `git diff --check` passed.
+
+No live EVM provider, production database, Binance publisher, staging, commit, push, merge or deployment was used. This local remediation does not close remaining EVM removed-log policy decisions about canonical tombstone retention (AUD-ONCHAIN-031). Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 301 — Cross-chain provider-boundary and pagination consistency review (28 November 2026)
+
+**Result: REVIEW COMPLETED / NO ADDITIONAL DEFECT CONFIRMED.** Continued the Module 9 audit across Bitcoin address-history pagination and transaction-detail binding, EVM canonical transaction/log identity, Solana finalized-slot transaction ordering and opaque-cursor continuity, and XRPL validated-ledger range/marker handling. The review specifically followed the Section 300 EVM `removed=True` rejection through provider adapters and worker normalization to ensure the new boundary check does not weaken canonical reorg reconciliation.
+
+### Verified invariants
+- Bitcoin: fixed confirmation-safe block ranges, persisted page-count/range binding, bounded per-run block range, canonical parent-header anchoring, history record hash/time matching, transaction-detail identity matching, and bounded page-size enforcement.
+- EVM: fixed finalized block ranges, canonical parent-hash/timestamp continuity, block transaction-hash list validation, transaction-index-to-hash binding, block-global log-index uniqueness, mapped contract/range checks, and fail-closed rejection of removed logs.
+- Solana: finalized commitment, produced/skipped slot journal continuity, parent-hash binding, signature-to-canonical transaction-position binding, descending transaction-position order, duplicate position rejection, opaque cursor loop detection, and bounded cursor history.
+- XRPL: validated head and ledger range, independent ledger-header parent/hash/time continuity, transaction ledger-hash and close-time binding, exact delivered-amount semantics, opaque marker loop detection, and bounded pages per run.
+
+### Verification
+- Cross-chain worker/provider suite: **256 tests passed, 0 failures/errors** (15.591 seconds), covering `test_onchain_bitcoin_worker`, `test_onchain_evm_worker`, `test_onchain_solana_worker`, `test_onchain_xrpl_worker`, and `test_onchain_providers`.
+- This section is an audit/verification record only; no further production code change was justified by this review. The absence of a reproduced defect is not proof of live-provider correctness or production readiness.
+- Owner-defined response-byte, marker, removed-log tombstone, and quarantine budgets remain unresolved where recorded in the audit register.
+
+No live chain provider, production database, Binance publisher, staging, commit, push, merge or deployment was used. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 302 — Page-commit rollback and cross-store recovery parity review (28 November 2026)
+
+**Result: REVIEW COMPLETED / SQLITE FAILURE-INJECTION REGRESSION PASSED / NO NEW DEFECT CONFIRMED.** Reviewed SQLite `BEGIN IMMEDIATE` checkpoint compare-and-set, atomic event/canonical-journal/page/receipt/quarantine/checkpoint writes, PostgreSQL scope advisory-lock plus checkpoint-row compare-and-set, and the page-acceptance recovery path. Both backends persist evidence pages before exposing the checkpoint only within a single database transaction; acceptance signing re-reads immutable page material and canonical evidence and rejects reorg-invalidated pages. Existing restart/idempotency and stale-signer race tests were traced rather than duplicated.
+
+### Fault injection
+- Added `test_page_commit_rolls_back_event_page_and_block_when_checkpoint_write_fails` to `tests/test_onchain_ingestion.py`. A SQLite trigger aborts the final checkpoint insert after the transaction has already attempted event, canonical-block, and page writes. The test verifies rollback leaves no checkpoint, event, page row, or canonical block journal entry.
+- Regression passed on first execution; this is additional fault-injection coverage, not a production code change. Existing SQLite tests already cover receipt rollback, batch identity conflict rollback, reorg invalidation rollback, page acceptance restart verification, and pending-signature recovery.
+- Focused ingestion/protocol/PostgreSQL-adapter suite: **136 tests run, 0 failures/errors, 26 skipped** (7.238 seconds). The skipped cases are guarded PostgreSQL runtime tests because `TEST_POSTGRES_DSN` was intentionally absent from the process environment.
+
+No PostgreSQL runtime or database was contacted in this section; therefore true PostgreSQL fault-injection rollback was not newly re-executed here. Prior guarded PostgreSQL runtime acceptance results remain recorded in Sections 296–299. No live chain provider, production database, Binance publisher, staging, commit, push, merge or deployment was used. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 303 — Worker-level unsigned-page recovery invocation review (28 November 2026)
+
+**Result: REVIEW COMPLETED / NO ADDITIONAL DEFECT CONFIRMED.** Traced the durable acceptance-recovery call sites in all four chain workers and the shared `sign_pending_ingestion_pages()` implementation. Bitcoin, EVM, Solana and XRPL workers all invoke pending-page finalization at the end of a successful run; XRPL also invokes it on the explicit no-mapping early-return path. Recovery enumerates durable evidence pages, signs each independently, isolates malformed persisted material, and leaves rejected/unsigned pages visible for a later retry/operator review. Store-level signing revalidates page identity, receipt lineage, approved endpoint profile, canonical journal evidence and reorg invalidation inside the store's concurrency boundary.
+
+### Verification
+- Four chain-worker suites: **122 tests passed, 0 failures/errors** (12.225 seconds).
+- No worker implementation change was justified. If a worker run aborts before its end-of-run finalization call, already committed pages remain durable and unsigned; the next successful worker invocation retries the pending queue. This is recoverable deferred acceptance, not an atomicity violation, but operational backlog/alert thresholds remain an owner policy decision (AUD-ONCHAIN-035).
+- This section did not contact PostgreSQL or live providers and does not claim process-kill testing of the full worker runtime. No production DB, Binance publication, staging, commit, push, merge or deployment. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 304 — Module 9 runtime activation and deployment-wiring revalidation (28 November 2026)
+
+**Result: CONFIRMED PRODUCTION-ACTIVATION BLOCKER / NO SAFE CONFIG-ONLY FIX.** Rechecked the current non-test runtime and tracked GitHub Actions workflows rather than relying on prior checkpoint notes. No non-test call site constructs `AlchemyReadOnlyAdapter.from_env()` or `ChainstackXrplReadOnlyAdapter.from_env()`, and no non-test call site instantiates the Bitcoin, EVM, Solana or XRPL ingestion workers. `main.py` accepts an optional caller-supplied `onchain_aggregation_by_asset` mapping for downstream content enrichment, but does not create the Module 9 providers, stores, workers, signer, or recovery lifecycle.
+
+### Deployment evidence
+- Presence-only inspection of the active RDC process environment found all six Module 9 settings **UNSET**: `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES`, `ALCHEMY_API_KEY`, `CHAINSTACK_XRPL_ENDPOINT`, `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON`, `ONCHAIN_RECEIPT_ACTIVE_KEY_ID`, and `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS`. No values, `.env` files, or secret stores were read.
+- `.github/workflows/run_bot.yml` provisions the existing publishing/CMS/database settings but no Module 9 provider endpoint/key, response-byte ceiling, or Module 9 receipt keyring/trust settings. It invokes `python main.py`; the runtime path does not activate Module 9 workers.
+- `.github/workflows/phase1-safety-tests.yml` runs mocked safety tests and isolated PostgreSQL integration tests, not live Module 9 provider activation. `.github/workflows/provider-verification.yml` is explicitly a DeepSeek + Cloudflare check and checks out `layer-1/module9-onchain-continuation`; it is not a Module 9 provider acceptance workflow.
+- The provider constructors intentionally fail closed without an explicit positive `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES`; no operational value has been selected. Receipt key configuration intentionally has no trusted/default key and remains fail-closed when absent.
+- Focused provider/config suite: **141 tests passed, 0 failures/errors** (2.924 seconds). These tests validate local deterministic transports and configuration behavior; they are not evidence of provider connectivity or production wiring.
+
+### Disposition
+Module 9 is implemented as isolated components and testable adapters, but it is not activated by the scheduled application entrypoint or the current deployment workflow. Activating it requires a separately reviewed runtime integration design (durable store selection, worker scheduling/lifecycle, signer/key rotation, operator-approved response/checkpoint budgets, recovery/alert handling, and no-publish separation), followed by explicit provider secret/config provisioning and acceptance. Do not inject secrets, choose numeric budgets, add live providers, or alter scheduled workflows without explicit owner authorization. This revalidation adds deployment evidence; it does not change code or claim provider/live acceptance. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+### Section 305 — Durable page enumeration scalability review (28 November 2026)
+- Confirmed AUD-ONCHAIN-107: SQLite/PostgreSQL `list_ingestion_pages()` and `list_pending_page_acceptances()` materialize complete result sets; pending enumeration additionally loads full page material/receipt payloads. Recovery loads and processes the entire pending tuple and re-enumerates it; aggregation traverses all historical pages, accumulates all accepted event identities, then loads all canonical events. These paths have no bounded batch/cursor or retention contract in the reviewed API.
+- This is a confirmed medium resource-scalability risk as durable history/backlog grows, not a reproduced integrity defect. A safe fix requires a protocol-compatible bounded iterator/batch design with deterministic snapshot/order semantics across both stores and recovery/aggregation/reorg paths. Owner-approved retention, backlog and alert budgets remain necessary (AUD-ONCHAIN-035); no numeric limits were invented and no behavior change was made.
+- No live provider, production DB, migration, Binance publication, staging, commit, push, merge or deployment. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+## 28 November 2026 — Approved initial Module 9 byte budgets (local implementation)
+- Initial owner-approved limits: HTTP response 8 MiB; checkpoint/cursor 1 MiB; serialized page material plus receipts 16 MiB; individual Solana pagination token 4 KiB; individual XRPL marker 4 KiB.
+- SQLite and PostgreSQL adapters bound serialized checkpoint writes; read-side validation rejects oversized persisted checkpoints. Common checkpoint cap bounds the complete Solana/XRPL cursor state. Page material and captured receipts share one 16 MiB ceiling, with atomic transaction rollback on rejection.
+- Solana opaque token and token-history entries and XRPL marker/history entries are individually capped at 4 KiB using UTF-8 byte counts. Oversized incoming provider cursor is rejected before advancing the durable cursor.
+- Provider adapters continue to require explicit `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES` and reject values above 8 MiB; absent config is not implicitly defaulted. Module 9 is still not activated and no live provider/database acceptance is implied.
+- Verification completion (28 Nov 2026): full suite **1,421 run, 0 failures/errors, 78 skipped**; focused store/provider/worker suites **322 run, 0 failures/errors, 26 skipped**; oversized page+receipt rollback and >8 MiB provider config tests passed; compileall and diff check PASS. PostgreSQL runtime tests remained DSN-gated/skipped.
+## 28 November 2026 — AUD-ONCHAIN-002 source-authority re-audit
+- Revalidated the existing policy proposal and source-matrix review. Prior owner approvals cover source-class semantics and the five-network authority boundary only, not exact sources, TTL, corroboration, domain association, verifier identity/key lifecycle or implementation.
+- Current `OnChainAssetMapping` lacks source-content hash, verifier/policy identity, expiry/revalidation and supersession metadata. `_validate_mapping()` enforces basic identity/URL/chain syntax and future-time rejection only; it does not authenticate source content/host/path or enforce mapping age. SQLite/PostgreSQL reuse the same validator but this does not provide source authenticity/freshness.
+- Master Audit Section 356 records this. No code behavior changed. Next owner decision: approve/amend the initial supported asset-family scope before exact source host/path policy work. AUD-ONCHAIN-002 remains HIGH / OPEN.
+## 28 November 2026 — Owner-approved initial asset scope
+- Approved: BTC native only; Ethereum ERC-20; BNB BEP-20; Solana legacy SPL only (Token-2022 excluded); XRPL XRP native + trust-line issued currencies (MPT excluded).
+- Bitcoin validator previously accepted token-like representations with arbitrary non-empty contract/standard; TDD RED reproduced this. It now rejects Bitcoin non-native representations with `BITCOIN_ASSET_SCOPE_UNSUPPORTED`. Added regression checks for all non-native representation labels. Solana exact `SPL_TOKEN` and XRPL exact `XRPL_ISSUED_CURRENCY` + issuer/currency validation already reject Token-2022/MPT.
+- Focused chain/mapping/aggregation/store protocol suites: 170 passed, 0 failures/errors. Master Audit Section 357. Exact source trust and mapping freshness still unapproved; no source host/path allowlist created.
+- Final scope verification (28 Nov): full repository suite **1,424 run, 0 failures/errors, 78 skipped**; focused on-chain mapping/worker/aggregation/store protocol suite **170 passed**; compileall and diff check PASS. PostgreSQL runtime tests skipped (no disposable DSN). Master Audit Sections 357–358.

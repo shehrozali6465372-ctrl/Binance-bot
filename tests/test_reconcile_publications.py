@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import unittest
 from unittest.mock import patch
@@ -129,3 +131,86 @@ class ReconcilePublicationBackendTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakePostgresCliStore:
+    def __init__(self):
+        self.conn = object()
+        self.closed = False
+        self.recovered = []
+
+    def close(self):
+        self.closed = True
+
+    def list_pending_attempts(self):
+        return []
+
+    def get_attempt(self, attempt_id):
+        return {"id": attempt_id, "status": "PUBLICATION_UNKNOWN"}
+
+    def reconcile_attempt(self, **kwargs):
+        return None
+
+    def recover_publication_from_receipt(self, *, attempt_id):
+        self.recovered.append(attempt_id)
+        return {"status": "PUBLISHED_CONFIRMED", "post_id": 7, "receipt_id": "a" * 64}
+
+
+class ReconcilePublicationsCliDispatchTests(unittest.TestCase):
+    def test_postgres_list_receives_store_adapter_not_raw_connection(self):
+        from scripts import reconcile_publications as cli
+        store = FakePostgresCliStore()
+        argv = ["reconcile_publications.py", "--backend", "postgresql",
+                "--postgres-dsn", "postgresql://disposable.invalid/db", "list"]
+        with patch("sys.argv", argv), patch.object(cli, "_connect", return_value=store), \
+                patch.object(cli, "list_unresolved") as list_unresolved:
+            cli.main_cli()
+        self.assertIs(list_unresolved.call_args.args[0], store)
+        self.assertTrue(store.closed)
+
+    def test_postgres_show_receives_store_adapter_not_raw_connection(self):
+        from scripts import reconcile_publications as cli
+        store = FakePostgresCliStore()
+        argv = ["reconcile_publications.py", "--backend", "postgresql",
+                "--postgres-dsn", "postgresql://disposable.invalid/db", "show", "17"]
+        with patch("sys.argv", argv), patch.object(cli, "_connect", return_value=store), \
+                patch.object(cli, "show_attempt") as show_attempt:
+            cli.main_cli()
+        self.assertIs(show_attempt.call_args.args[0], store)
+        self.assertTrue(store.closed)
+
+    def test_postgres_reconcile_receives_store_adapter_not_raw_connection(self):
+        from scripts import reconcile_publications as cli
+        store = FakePostgresCliStore()
+        argv = ["reconcile_publications.py", "--backend", "postgresql",
+                "--postgres-dsn", "postgresql://disposable.invalid/db", "confirm-published", "17",
+                "--operator", "test", "--note", "verified", "--evidence", "fixture",
+                "--remote-post-id", "remote-17"]
+        with patch("sys.argv", argv), patch.object(cli, "_connect", return_value=store), \
+                patch.object(cli, "reconcile") as reconcile:
+            cli.main_cli()
+        self.assertIs(reconcile.call_args.args[0], store)
+        self.assertTrue(store.closed)
+
+    def test_postgres_recover_receipt_command_uses_store_recovery(self):
+        from scripts import reconcile_publications as cli
+        store = FakePostgresCliStore()
+        argv = ["reconcile_publications.py", "--backend", "postgresql",
+                "--postgres-dsn", "postgresql://disposable.invalid/db", "recover-receipt", "17"]
+        with patch("sys.argv", argv), patch.object(cli, "_connect", return_value=store), \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.main_cli()
+        self.assertEqual(store.recovered, [17])
+        self.assertTrue(store.closed)
+
+    def test_sqlite_recover_receipt_command_uses_sqlite_recovery_function(self):
+        from scripts import reconcile_publications as cli
+        database = type("FakeDatabase", (), {"conn": object(), "close": lambda self: None})()
+        argv = ["reconcile_publications.py", "--backend", "sqlite", "recover-receipt", "23"]
+        with patch("sys.argv", argv), patch.object(cli, "_connect", return_value=database), \
+                patch("layer1.publication_acceptance.recover_sqlite_publication_from_receipt",
+                      return_value={"status": "PUBLISHED_CONFIRMED", "post_id": 9}) as recover, \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.main_cli()
+        self.assertIs(recover.call_args.args[0], database.conn)
+        self.assertEqual(recover.call_args.kwargs, {"attempt_id": 23})

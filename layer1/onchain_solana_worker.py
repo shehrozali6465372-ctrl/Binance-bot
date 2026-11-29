@@ -8,7 +8,8 @@ from typing import Callable
 
 from .onchain import OnChainAssetMapping
 from .onchain_ingestion import (
-    OnChainFinalitySnapshot, normalize_solana_token_transfer_instructions,
+    MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES, OnChainFinalitySnapshot,
+    normalize_solana_token_transfer_instructions,
 )
 from .onchain_providers import (
     MAX_DATETIME_UNIX_TIMESTAMP,
@@ -215,7 +216,8 @@ class SolanaAddressIngestionWorker:
             changed += 1
             canonical_hash = fresh["block_hash"] if fresh["produced"] else "SKIPPED"
             tombstoned += self.ingestion_store.reconcile_block(
-                "solana-mainnet", slot, canonical_hash, provider="alchemy", scope=scope)
+                "solana-mainnet", slot, canonical_hash, provider="alchemy", scope=scope,
+                expected_stored_hash=(prior.get("block_hash") if prior.get("produced") else "SKIPPED"))
             earliest = slot if earliest is None else min(earliest, slot)
         return tombstoned, earliest, changed, current
 
@@ -338,12 +340,16 @@ class SolanaAddressIngestionWorker:
                         raise ValueError("stored Solana exhaustion marker is malformed")
                     range_start, range_end = cursor.get("from_slot"), cursor.get("to_slot")
                     pagination_token = cursor.get("pagination_token")
+                    if (pagination_token is not None and isinstance(pagination_token, str)
+                            and len(pagination_token.encode("utf-8")) > MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES):
+                        raise ValueError("stored Solana pagination token exceeds 4 KiB")
                     seen_tokens = cursor.get("seen_tokens", [])
                     last_position = cursor.get("last_position")
                     if (not isinstance(seen_tokens, list)
                             or any(not isinstance(token, str) or not token for token in seen_tokens)
+                            or any(len(token.encode("utf-8")) > MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES for token in seen_tokens)
                             or len(set(seen_tokens)) != len(seen_tokens)):
-                        raise ValueError("stored Solana pagination-token history is malformed")
+                        raise ValueError("stored Solana pagination-token history is malformed or exceeds 4 KiB")
                     if last_position is not None and (
                         not isinstance(last_position, list) or len(last_position) != 2
                         or any(isinstance(value, bool) or not isinstance(value, int) or value < 0
@@ -419,10 +425,12 @@ class SolanaAddressIngestionWorker:
                     if changed_slots:
                         for slot in changed_slots:
                             state = active[slot]
+                            prior_state = journal[slot]
                             canonical_hash = state["block_hash"] if state["produced"] else "SKIPPED"
                             summary["reorg_events_tombstoned"] += self.ingestion_store.reconcile_block(
                                 "solana-mainnet", slot, canonical_hash,
-                                provider="alchemy", scope=scope)
+                                provider="alchemy", scope=scope,
+                                expected_stored_hash=(prior_state.get("block_hash") if prior_state.get("produced") else "SKIPPED"))
                         summary["reorg_slots_detected"] += len(changed_slots)
                         next_slot = min(changed_slots)
                         range_start, range_end, pagination_token = None, None, None
@@ -551,6 +559,9 @@ class SolanaAddressIngestionWorker:
                 has_more = page.next_cursor is not None
                 next_seen_tokens = list(seen_tokens)
                 if has_more:
+                    if (not isinstance(page.next_cursor, str) or not page.next_cursor
+                            or len(page.next_cursor.encode("utf-8")) > MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES):
+                        raise ProviderTransportError("SOLANA_CURSOR_TOO_LARGE", "Solana pagination token must be a non-empty string no larger than 4 KiB")
                     if (page.next_cursor == pagination_token or page.next_cursor in next_seen_tokens
                             or len(next_seen_tokens) >= 10000):
                         raise ProviderTransportError("INVALID_PROVIDER_DATA", "Solana provider repeated or exceeded the bounded opaque pagination cursor history")

@@ -131,6 +131,31 @@ class PublicationAuthorizationEngine:
             raise TypeError("publication authorization requires the existing SQLite connection")
         self.connection = connection
         self.connection.execute("""
+        CREATE TABLE IF NOT EXISTS publication_authorizations (
+            authorization_id TEXT PRIMARY KEY,
+            quota_reservation_id TEXT NOT NULL UNIQUE,
+            draft_id TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """)
+        self.connection.execute("""
+        CREATE TABLE IF NOT EXISTS publication_acceptance_receipts (
+            receipt_id TEXT PRIMARY KEY,
+            attempt_id INTEGER NOT NULL UNIQUE REFERENCES publication_attempts(id),
+            authorization_id TEXT NOT NULL REFERENCES publication_authorizations(authorization_id),
+            symbol TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            remote_post_id TEXT NOT NULL UNIQUE,
+            share_link TEXT NOT NULL DEFAULT '',
+            http_status INTEGER NOT NULL,
+            provider_code TEXT NOT NULL CHECK(provider_code='000000'),
+            observed_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        )
+        """)
+        self.connection.execute("""
         CREATE TABLE IF NOT EXISTS publication_quota_reservations (
             reservation_id TEXT PRIMARY KEY,
             day_utc TEXT NOT NULL,
@@ -386,6 +411,15 @@ class PublicationAuthorizationEngine:
             )
             if cursor.rowcount != 1:
                 raise ValueError("quota reservation is missing or no longer available")
+            snapshot = asdict(authorized)
+            snapshot_json = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            self.connection.execute(
+                "INSERT INTO publication_authorizations "
+                "(authorization_id,quota_reservation_id,draft_id,content_hash,payload_json,created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (authorization_id, quota_reservation_id, authorized.draft_id,
+                 authorized.content_hash, snapshot_json, authorized.created_at),
+            )
         return authorized
 
 

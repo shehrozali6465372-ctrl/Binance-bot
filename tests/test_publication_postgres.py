@@ -1,6 +1,6 @@
 import unittest
 from pathlib import Path
-from unittest.mock import call
+from unittest.mock import call, patch
 
 
 class PublicationPostgresStateMachineTests(unittest.TestCase):
@@ -75,6 +75,20 @@ class PublicationPostgresStateMachineTests(unittest.TestCase):
 
 
 class PublicationPostgresMigrationTests(unittest.TestCase):
+    def test_media_upload_terminal_failure_migration_is_fenced_and_preserves_put_ack(self):
+        path = (Path(__file__).resolve().parents[1] / "layer1" / "migrations"
+                / "publication_postgresql" / "0010_media_upload_terminal_failure.sql")
+        source = path.read_text(encoding="utf-8").upper()
+        self.assertIn("STATE IN ('CLAIMED','TICKET_ISSUED','UPLOAD_IN_FLIGHT','COMPLETED','FAILED')", source)
+        self.assertIn("ADD COLUMN IF NOT EXISTS FAILURE_CODE TEXT", source)
+        self.assertIn("ADD COLUMN IF NOT EXISTS FAILED_AT TIMESTAMPTZ", source)
+        self.assertIn("STATE = 'FAILED'", source)
+        self.assertIn("ENCRYPTED_TICKET IS NULL", source)
+        self.assertIn("PUT_ACKNOWLEDGED_AT IS NULL OR STATE IN ('UPLOAD_IN_FLIGHT','COMPLETED','FAILED')", source)
+        self.assertNotRegex(source, r"DROP\s+(TABLE|COLUMN|INDEX)")
+        self.assertNotIn("DELETE FROM", source)
+        self.assertNotIn("TRUNCATE", source)
+
     def test_runtime_store_verifies_migrations_without_applying_them(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -142,6 +156,499 @@ class PublicationPostgresMigrationTests(unittest.TestCase):
                     verify_postgres_migrations("postgresql://app:secret@example.invalid/db", tmp)
                 self.assertEqual(connection.execute.call_count, 1)
                 self.assertTrue(connection.execute.call_args.args[0].startswith("SELECT"))
+
+    def test_media_upload_receipt_migration_is_additive_and_binds_authorization_to_image(self):
+        path = (Path(__file__).resolve().parents[1] / "layer1" / "migrations"
+                / "publication_postgresql" / "0006_media_upload_receipts.sql")
+        source = path.read_text(encoding="utf-8").upper()
+        self.assertIn("CREATE TABLE IF NOT EXISTS PUBLICATION_MEDIA_UPLOAD_RECEIPTS", source)
+        self.assertIn("REFERENCES PUBLICATION_AUTHORIZATIONS(AUTHORIZATION_ID)", source)
+        self.assertIn("UNIQUE(AUTHORIZATION_ID,IMAGE_HASH)", source)
+        self.assertIn("IMAGE_URL TEXT NOT NULL", source)
+        self.assertIn("UNIQUE(AUTHORIZATION_ID,IMAGE_URL)", source)
+        self.assertNotRegex(source, r"DROP\s+(TABLE|COLUMN|INDEX)")
+        self.assertNotIn("DELETE FROM", source)
+        self.assertNotIn("TRUNCATE", source)
+
+    def test_media_upload_intent_migration_is_additive_and_fenced(self):
+        path = (Path(__file__).resolve().parents[1] / "layer1" / "migrations"
+                / "publication_postgresql" / "0008_media_upload_intents.sql")
+        source = path.read_text(encoding="utf-8").upper()
+        self.assertIn("CREATE TABLE IF NOT EXISTS PUBLICATION_MEDIA_UPLOAD_INTENTS", source)
+        self.assertIn("PRIMARY KEY(AUTHORIZATION_ID,IMAGE_HASH)", source)
+        self.assertIn("FENCING_TOKEN BIGINT NOT NULL CHECK(FENCING_TOKEN > 0)", source)
+        self.assertIn("STATE IN ('CLAIMED','UPLOAD_IN_FLIGHT','COMPLETED')", source)
+        self.assertIn("REFERENCES PUBLICATION_AUTHORIZATIONS(AUTHORIZATION_ID)", source)
+        self.assertIn("REFERENCES PUBLICATION_QUOTA_RESERVATIONS(RESERVATION_ID)", source)
+        self.assertNotRegex(source, r"DROP\s+(TABLE|COLUMN|INDEX)")
+        self.assertNotIn("DELETE FROM", source)
+        self.assertNotIn("TRUNCATE", source)
+
+    def test_mark_media_upload_failed_is_owner_fenced_and_clears_ticket_envelope(self):
+        from contextlib import contextmanager
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        authorization_id = "a" * 64
+        image_hash = "c" * 64
+        owner_token = "d" * 64
+        class Cursor:
+            def __init__(self, row=None): self.row = row
+            def fetchone(self): return self.row
+        class Connection:
+            def __init__(self): self.statements = []
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql, params))
+                if "UPDATE publication_media_upload_intents SET state='FAILED'" in sql:
+                    return Cursor({"authorization_id": authorization_id})
+                raise AssertionError("unexpected SQL: " + sql)
+        connection = Connection()
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = connection
+
+        changed = store.mark_media_upload_failed(
+            authorization_id=authorization_id, image_hash=image_hash,
+            owner_token=owner_token, fencing_token=9,
+            failure_code="PROVIDER_REPORTED_FAILURE", now="2026-11-29T12:00:00+00:00",
+        )
+        self.assertTrue(changed)
+        sql, params = connection.statements[0]
+        self.assertIn("state='UPLOAD_IN_FLIGHT'", sql)
+        self.assertIn("owner_token=%s", sql)
+        self.assertIn("fencing_token=%s", sql)
+        self.assertIn("encrypted_ticket=NULL", sql)
+        self.assertIn("ticket_key_id=NULL", sql)
+        self.assertIn("ticket_issued_at=NULL", sql)
+        self.assertIn("failure_code=%s", sql)
+        self.assertIn("failed_at=%s", sql)
+        self.assertEqual(params[0], "PROVIDER_REPORTED_FAILURE")
+        self.assertIn(owner_token, params)
+        self.assertIn(9, params)
+
+    def test_mark_media_upload_failed_rejects_invalid_reason_and_fence(self):
+        from layer1.publication_postgres import PostgresPublicationStore
+        store = object.__new__(PostgresPublicationStore)
+        class Connection:
+            def __init__(self): self.calls = 0
+            def execute(self, *args, **kwargs): self.calls += 1
+        connection = Connection()
+        store.conn = connection
+        common = dict(authorization_id="a"*64, image_hash="b"*64,
+                      owner_token="c"*64, fencing_token=1,
+                      failure_code="PROVIDER_REPORTED_FAILURE")
+        for overrides in ({"failure_code":"provider failure"}, {"failure_code":""},
+                          {"fencing_token":True}, {"owner_token":"bad"}):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(ValueError):
+                    store.mark_media_upload_failed(**(common | overrides))
+        self.assertEqual(connection.calls, 0)
+
+    def test_failed_media_upload_intent_is_terminal_and_never_reclaimed(self):
+        from contextlib import contextmanager
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from layer1.publication_postgres import PostgresPublicationStore
+        authorization_id, draft_hash, image_hash = "a"*64, "b"*64, "c"*64
+        quota_id = "quota:terminal-failure"
+        row = {"quota_reservation_id":quota_id,"draft_hash":draft_hash,"state":"FAILED",
+               "owner_token":"d"*64,"fencing_token":12,
+               "lease_expires_at":datetime(2026,11,29,11,0,tzinfo=timezone.utc)}
+        class Cursor:
+            def __init__(self, value=None): self.value=value
+            def fetchone(self): return self.value
+        class Connection:
+            def __init__(self): self.statements=[]
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql,params))
+                if "pg_advisory_xact_lock" in sql: return Cursor()
+                if "SELECT authorization_id FROM publication_quota_reservations" in sql:
+                    return Cursor({"authorization_id":authorization_id})
+                if "SELECT quota_reservation_id,payload_json FROM publication_authorizations" in sql:
+                    return Cursor({"quota_reservation_id":quota_id,"payload_json":{"content_hash":draft_hash,"image_hashes":[image_hash]}})
+                if "SELECT 1 FROM image_generation_artifacts" in sql: return Cursor({"present":1})
+                if "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at" in sql:
+                    return Cursor(row)
+                raise AssertionError("unexpected SQL: "+sql)
+        connection=Connection(); store=object.__new__(PostgresPublicationStore); store.conn=connection
+        store.load_latest_visual_validation=lambda *_:{"status":"PASS","validation_version":"visual-quality-v3"}
+        with patch("layer1.publication_acceptance._verify_authorization_snapshot"):
+            result=store.claim_media_upload_intent(
+                authorization_id=authorization_id,quota_reservation_id=quota_id,draft_hash=draft_hash,
+                image_hash=image_hash,owner_token="e"*64,now="2026-11-29T12:00:00+00:00",lease_seconds=60,
+            )
+        self.assertEqual(result["status"],"FAILED")
+        self.assertEqual(result["fencing_token"],12)
+        self.assertFalse(any("UPDATE publication_media_upload_intents SET state='CLAIMED'" in sql for sql,_ in connection.statements))
+
+    def test_postgres_media_upload_intent_claim_and_start_use_advisory_lock_and_fencing(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        authorization_id = "a" * 64
+        draft_hash = "b" * 64
+        image_hash = "c" * 64
+        quota_id = "quota:pg-media-intent"
+        class Cursor:
+            def __init__(self, row=None): self.row = row
+            def fetchone(self): return self.row
+        class Connection:
+            def __init__(self): self.statements=[]
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql,params))
+                if "pg_advisory_xact_lock" in sql:
+                    return Cursor(None)
+                if "SELECT authorization_id FROM publication_quota_reservations" in sql:
+                    return Cursor({"authorization_id":authorization_id})
+                if "SELECT quota_reservation_id,payload_json FROM publication_authorizations" in sql:
+                    return Cursor({"quota_reservation_id":quota_id,"payload_json":{"content_hash":draft_hash,"image_hashes":[image_hash]}})
+                if "SELECT 1 FROM image_generation_artifacts" in sql:
+                    return Cursor({"present":1})
+                if "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at" in sql:
+                    return Cursor(None)
+                if "INSERT INTO publication_media_upload_intents" in sql:
+                    return Cursor(None)
+                if "UPDATE publication_media_upload_intents SET state='UPLOAD_IN_FLIGHT'" in sql:
+                    return Cursor({"authorization_id":authorization_id})
+                raise AssertionError("unexpected SQL: " + sql)
+        connection=Connection()
+        store=object.__new__(PostgresPublicationStore); store.conn=connection
+        store.load_latest_visual_validation=lambda *args: {"status":"PASS","validation_version":"visual-quality-v3"}
+        with patch("layer1.publication_acceptance._verify_authorization_snapshot"):
+            claim=store.claim_media_upload_intent(
+                authorization_id=authorization_id,quota_reservation_id=quota_id,
+                draft_hash=draft_hash,image_hash=image_hash,owner_token="d"*64,
+                now="2026-11-28T12:00:00+00:00",lease_seconds=30,
+            )
+        self.assertEqual(claim["status"],"CLAIMED")
+        self.assertEqual(claim["fencing_token"],1)
+        self.assertTrue(any("pg_advisory_xact_lock" in sql for sql,_ in connection.statements))
+        self.assertTrue(any("INSERT INTO publication_media_upload_intents" in sql for sql,_ in connection.statements))
+        started=store.mark_media_upload_started(
+            authorization_id=authorization_id,image_hash=image_hash,owner_token="d"*64,
+            fencing_token=1,now="2026-11-28T12:00:01+00:00",
+        )
+        self.assertTrue(started)
+        start_sql=next(sql for sql,_ in connection.statements if "UPDATE publication_media_upload_intents SET state='UPLOAD_IN_FLIGHT'" in sql)
+        self.assertIn("fencing_token=%s",start_sql)
+        self.assertIn("lease_expires_at>%s",start_sql)
+
+    def test_expired_ticket_issued_intent_is_reclaimed_with_new_fence_and_ticket_cleared(self):
+        from contextlib import contextmanager
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        authorization_id = "a" * 64
+        draft_hash = "b" * 64
+        image_hash = "c" * 64
+        quota_id = "quota:expired-ticket"
+        row = {
+            "quota_reservation_id": quota_id, "draft_hash": draft_hash,
+            "state": "TICKET_ISSUED", "owner_token": "d" * 64,
+            "fencing_token": 7, "lease_expires_at": datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc),
+        }
+
+        class Cursor:
+            def __init__(self, value=None): self.value = value
+            def fetchone(self): return self.value
+
+        class Connection:
+            def __init__(self): self.statements = []
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql, params))
+                if "pg_advisory_xact_lock" in sql: return Cursor()
+                if "SELECT authorization_id FROM publication_quota_reservations" in sql:
+                    return Cursor({"authorization_id": authorization_id})
+                if "SELECT quota_reservation_id,payload_json FROM publication_authorizations" in sql:
+                    return Cursor({"quota_reservation_id": quota_id, "payload_json": {
+                        "content_hash": draft_hash, "image_hashes": [image_hash],
+                    }})
+                if "SELECT 1 FROM image_generation_artifacts" in sql: return Cursor({"present": 1})
+                if "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at" in sql:
+                    return Cursor(row)
+                if "UPDATE publication_media_upload_intents SET state='CLAIMED'" in sql:
+                    return Cursor({"authorization_id": authorization_id})
+                raise AssertionError("unexpected SQL: " + sql)
+
+        connection = Connection()
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = connection
+        store.load_latest_visual_validation = lambda *args: {
+            "status": "PASS", "validation_version": "visual-quality-v3",
+        }
+        with patch("layer1.publication_acceptance._verify_authorization_snapshot"):
+            claim = store.claim_media_upload_intent(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=draft_hash, image_hash=image_hash, owner_token="e" * 64,
+                now="2026-11-29T12:02:00+00:00", lease_seconds=60,
+            )
+
+        self.assertEqual(claim["status"], "CLAIMED")
+        self.assertEqual(claim["fencing_token"], 8)
+        reclaim_sql, reclaim_params = next(
+            (sql, params) for sql, params in connection.statements
+            if "UPDATE publication_media_upload_intents SET state='CLAIMED'" in sql
+        )
+        self.assertIn("state='TICKET_ISSUED'", reclaim_sql)
+        self.assertIn("lease_expires_at<=%s", reclaim_sql)
+        self.assertIn("encrypted_ticket=NULL", reclaim_sql)
+        self.assertIn("ticket_key_id=NULL", reclaim_sql)
+        self.assertIn("ticket_issued_at=NULL", reclaim_sql)
+        self.assertIn("e" * 64, reclaim_params)
+        self.assertIn(8, reclaim_params)
+
+    def test_active_ticket_issued_intent_is_not_reclaimed(self):
+        from contextlib import contextmanager
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        authorization_id = "a" * 64
+        draft_hash = "b" * 64
+        image_hash = "c" * 64
+        quota_id = "quota:active-ticket"
+        row = {
+            "quota_reservation_id": quota_id, "draft_hash": draft_hash,
+            "state": "TICKET_ISSUED", "owner_token": "d" * 64,
+            "fencing_token": 7, "lease_expires_at": datetime(2026, 11, 29, 12, 5, tzinfo=timezone.utc),
+        }
+
+        class Cursor:
+            def __init__(self, value=None): self.value = value
+            def fetchone(self): return self.value
+
+        class Connection:
+            def __init__(self): self.statements = []
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, sql, params=None):
+                self.statements.append((sql, params))
+                if "pg_advisory_xact_lock" in sql: return Cursor()
+                if "SELECT authorization_id FROM publication_quota_reservations" in sql:
+                    return Cursor({"authorization_id": authorization_id})
+                if "SELECT quota_reservation_id,payload_json FROM publication_authorizations" in sql:
+                    return Cursor({"quota_reservation_id": quota_id, "payload_json": {
+                        "content_hash": draft_hash, "image_hashes": [image_hash],
+                    }})
+                if "SELECT 1 FROM image_generation_artifacts" in sql: return Cursor({"present": 1})
+                if "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at" in sql:
+                    return Cursor(row)
+                raise AssertionError("unexpected SQL: " + sql)
+
+        connection = Connection()
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = connection
+        store.load_latest_visual_validation = lambda *args: {
+            "status": "PASS", "validation_version": "visual-quality-v3",
+        }
+        with patch("layer1.publication_acceptance._verify_authorization_snapshot"):
+            claim = store.claim_media_upload_intent(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=draft_hash, image_hash=image_hash, owner_token="e" * 64,
+                now="2026-11-29T12:02:00+00:00", lease_seconds=60,
+            )
+
+        self.assertEqual(claim["status"], "BUSY")
+        self.assertEqual(claim["fencing_token"], 7)
+        self.assertFalse(any("UPDATE publication_media_upload_intents SET state='CLAIMED'" in sql
+                             for sql, _ in connection.statements))
+
+    def test_postgres_acceptance_receipt_binds_attempt_authorization_draft_and_quota(self):
+        import hashlib
+        import json
+        from contextlib import contextmanager
+        from dataclasses import asdict, replace
+        from layer1.publication_authorization import PublicationAuthorization, _draft_provenance_digest
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        content = "exact persisted PostgreSQL draft"
+        content_hash = hashlib.sha256(content.encode()).hexdigest()
+        now = "2026-11-28T12:00:00+00:00"
+        candidate = PublicationAuthorization(
+            authorization_id="", symbol="BTC", asset_id="coingecko:bitcoin",
+            draft_id="draft:btc:1", research_package_id="research:btc:1",
+            editorial_brief_id="brief:btc:1", event_id="event:btc:1",
+            approved_claim_ids=("a" * 64,),
+            draft_provenance_hash=_draft_provenance_digest(
+                "draft:btc:1", "coingecko:bitcoin", content_hash,
+                "research:btc:1", "brief:btc:1", ("a" * 64,),
+            ),
+            content_hash=content_hash, image_hashes=(),
+            eligibility_snapshot_at=now, eligibility_max_age_seconds=300,
+            event_state="NO_EVENT", evidence_status="VERIFIED",
+            text_validation_status="PASS", visual_validation_status="NOT_REQUIRED",
+            quota_reservation_id="quota:btc:1", repetition_hard_hours=12,
+            duplicate_policy_passed=True, created_at=now,
+            expires_at="2026-11-28T12:01:00+00:00",
+        )
+        material = asdict(candidate)
+        material.pop("authorization_id")
+        authorization_id = hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        authorization = replace(candidate, authorization_id=authorization_id)
+        auth_payload = asdict(authorization)
+
+        class FakeConnection:
+            def __init__(self):
+                self.inserted = None
+            @contextmanager
+            def transaction(self):
+                yield
+            def execute(self, query, params=None):
+                if "SELECT id,status,coin_symbol,content_hash,remote_post_id,share_link FROM publication_attempts" in query:
+                    return FakeCursor({"id": 41, "status": "SUBMITTING", "coin_symbol": "BTC", "content_hash": content_hash, "remote_post_id": None, "share_link": None})
+                if "SELECT payload_json,quota_reservation_id,draft_id FROM publication_authorizations" in query:
+                    return FakeCursor({"payload_json": auth_payload, "quota_reservation_id": "quota:btc:1", "draft_id": "draft:btc:1"})
+                if "SELECT content,asset_id,content_hash,research_package_id,editorial_brief_id,approved_claim_ids_json FROM content_draft_versions" in query:
+                    return FakeCursor({"content": content, "asset_id": "coingecko:bitcoin", "content_hash": content_hash, "research_package_id": "research:btc:1", "editorial_brief_id": "brief:btc:1", "approved_claim_ids_json": ["a" * 64]})
+                if "SELECT event_id,research_package_id,payload_json FROM editorial_brief_versions" in query:
+                    return FakeCursor({"event_id": "event:btc:1", "research_package_id": "research:btc:1", "payload_json": {"approved_claim_ids": ["a" * 64]}})
+                if "SELECT reservation_id,status,authorization_id,attempt_id,symbol FROM publication_quota_reservations" in query:
+                    return FakeCursor({"reservation_id": "quota:btc:1", "status": "SUBMITTING", "authorization_id": authorization_id, "attempt_id": 41, "symbol": "BTC"})
+                if "INSERT INTO publication_acceptance_receipts" in query:
+                    self.inserted = params
+                    return FakeCursor(None)
+                if "SELECT receipt_id,payload_json FROM publication_acceptance_receipts" in query:
+                    return FakeCursor({"receipt_id": self.inserted[0], "payload_json": json.loads(self.inserted[-1])})
+                raise AssertionError("unexpected SQL: " + query)
+        class FakeCursor:
+            def __init__(self, row): self.row = row
+            def fetchone(self): return self.row
+
+        connection = FakeConnection()
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = connection
+        with patch("layer1.editorial_strategy.editorial_brief_approved_claim_ids", return_value=("a" * 64,)):
+            receipt = store.record_provider_acceptance_receipt(
+                hashlib.sha256(b"idempotency:btc:1").hexdigest(), authorization_id=authorization_id,
+                symbol="BTC", content_hash=content_hash, remote_post_id="remote-btc-1",
+                share_link="https://www.binance.com/square/post/remote-btc-1",
+                http_status=200, provider_code="000000", observed_at=now,
+            )
+        self.assertEqual(receipt["attempt_id"], 41)
+        self.assertEqual(receipt["authorization_id"], authorization_id)
+        self.assertEqual(receipt["remote_post_id"], "remote-btc-1")
+        self.assertEqual(receipt["provider_code"], "000000")
+
+    def test_postgres_receipt_recovery_rebuilds_post_and_finalizes_attempt_and_quota(self):
+        import hashlib
+        import json
+        from contextlib import contextmanager
+        from dataclasses import asdict, replace
+        from datetime import datetime, timezone
+        from layer1.publication_authorization import PublicationAuthorization, _draft_provenance_digest
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        content = "exact persisted PostgreSQL recovery draft"
+        content_hash = hashlib.sha256(content.encode()).hexdigest()
+        observed_at = "2026-11-28T12:00:00+00:00"
+        idempotency_key = hashlib.sha256(b"pg-recovery-key").hexdigest()
+        candidate = PublicationAuthorization(
+            authorization_id="", symbol="BTC", asset_id="coingecko:bitcoin",
+            draft_id="draft:btc:recovery", research_package_id="research:btc:recovery",
+            editorial_brief_id="brief:btc:recovery", event_id="event:btc:recovery",
+            approved_claim_ids=("a" * 64,),
+            draft_provenance_hash=_draft_provenance_digest(
+                "draft:btc:recovery", "coingecko:bitcoin", content_hash,
+                "research:btc:recovery", "brief:btc:recovery", ("a" * 64,),
+            ),
+            content_hash=content_hash, image_hashes=(),
+            eligibility_snapshot_at=observed_at, eligibility_max_age_seconds=300,
+            event_state="NO_EVENT", evidence_status="VERIFIED",
+            text_validation_status="PASS", visual_validation_status="NOT_REQUIRED",
+            quota_reservation_id="quota:btc:recovery", repetition_hard_hours=12,
+            duplicate_policy_passed=True, created_at=observed_at,
+            expires_at="2026-11-28T12:01:00+00:00",
+        )
+        material = asdict(candidate); material.pop("authorization_id")
+        authorization_id = hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        authorization = replace(candidate, authorization_id=authorization_id)
+        auth_payload = asdict(authorization)
+        receipt_payload = {
+            "idempotency_key": idempotency_key, "attempt_id": 41,
+            "authorization_id": authorization_id, "symbol": "BTC",
+            "content_hash": content_hash, "remote_post_id": "pg-recovery-post",
+            "share_link": "https://www.binance.com/square/post/pg-recovery-post",
+            "http_status": 200, "provider_code": "000000", "observed_at": observed_at,
+        }
+        receipt_id = hashlib.sha256(json.dumps(receipt_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        class FakeCursor:
+            def __init__(self, row=None, rows=None): self.row, self.rows = row, rows or []
+            def fetchone(self): return self.row
+            def fetchall(self): return self.rows
+        class FakeConnection:
+            def __init__(self): self.statements=[]
+            @contextmanager
+            def transaction(self): yield
+            def execute(self, query, params=None):
+                self.statements.append(query)
+                if "SELECT * FROM publication_acceptance_receipts" in query:
+                    return FakeCursor({
+                        "receipt_id": receipt_id, "attempt_id": 41,
+                        "authorization_id": authorization_id, "symbol": "BTC",
+                        "content_hash": content_hash, "remote_post_id": "pg-recovery-post",
+                        "share_link": receipt_payload["share_link"], "http_status": 200,
+                        "provider_code": "000000", "observed_at": datetime.fromisoformat(observed_at),
+                        "payload_json": receipt_payload,
+                    })
+                if "SELECT * FROM publication_attempts" in query:
+                    return FakeCursor({"id": 41, "idempotency_key": idempotency_key,
+                        "status": "PUBLICATION_UNKNOWN", "coin_symbol": "BTC",
+                        "content_hash": content_hash, "remote_post_id": None, "share_link": None})
+                if "SELECT payload_json,draft_id,quota_reservation_id FROM publication_authorizations" in query:
+                    return FakeCursor({"payload_json": auth_payload, "draft_id": "draft:btc:recovery",
+                        "quota_reservation_id": "quota:btc:recovery"})
+                if "SELECT content,asset_id,content_hash,research_package_id,editorial_brief_id,approved_claim_ids_json FROM content_draft_versions" in query:
+                    return FakeCursor({"content": content, "asset_id": "coingecko:bitcoin",
+                        "content_hash": content_hash, "research_package_id": "research:btc:recovery",
+                        "editorial_brief_id": "brief:btc:recovery", "approved_claim_ids_json": ["a" * 64]})
+                if "SELECT event_id,research_package_id,payload_json FROM editorial_brief_versions" in query:
+                    return FakeCursor({"event_id": "event:btc:recovery", "research_package_id": "research:btc:recovery",
+                        "payload_json": {"approved_claim_ids": ["a" * 64]}})
+                if "SELECT reservation_id,status,authorization_id,attempt_id,symbol FROM publication_quota_reservations" in query:
+                    return FakeCursor({"reservation_id": "quota:btc:recovery", "status": "PUBLICATION_UNKNOWN",
+                        "authorization_id": authorization_id, "attempt_id": 41, "symbol": "BTC"})
+                if "SELECT id,content,coin_symbol,metadata FROM posts" in query:
+                    return FakeCursor(rows=[])
+                if "INSERT INTO posts" in query:
+                    return FakeCursor({"id": 99})
+                if "UPDATE publication_attempts SET status='PUBLISHED_CONFIRMED'" in query:
+                    return FakeCursor({"id": 41})
+                if "UPDATE publication_quota_reservations SET status='PUBLISHED_CONFIRMED'" in query:
+                    return FakeCursor({"reservation_id": "quota:btc:recovery"})
+                raise AssertionError("unexpected SQL: " + query)
+
+        connection = FakeConnection()
+        store = object.__new__(PostgresPublicationStore); store.conn = connection
+        with patch("layer1.editorial_strategy.editorial_brief_approved_claim_ids", return_value=("a" * 64,)):
+            result = store.recover_publication_from_receipt(attempt_id=41)
+        self.assertEqual(result["status"], "PUBLISHED_CONFIRMED")
+        self.assertEqual(result["post_id"], 99)
+        self.assertEqual(result["receipt_id"], receipt_id)
+        self.assertTrue(any("UPDATE publication_attempts SET status='PUBLISHED_CONFIRMED'" in sql for sql in connection.statements))
+        self.assertTrue(any("UPDATE publication_quota_reservations SET status='PUBLISHED_CONFIRMED'" in sql for sql in connection.statements))
+
+    def test_publication_acceptance_receipt_migration_binds_exact_attempt_and_authorization(self):
+        path = (Path(__file__).resolve().parents[1] / "layer1" / "migrations"
+                / "publication_postgresql" / "0007_publication_acceptance_receipts.sql")
+        source = path.read_text(encoding="utf-8").upper()
+        self.assertIn("CREATE TABLE IF NOT EXISTS PUBLICATION_ACCEPTANCE_RECEIPTS", source)
+        self.assertIn("ATTEMPT_ID BIGINT NOT NULL UNIQUE REFERENCES PUBLICATION_ATTEMPTS(ID)", source)
+        self.assertIn("AUTHORIZATION_ID TEXT NOT NULL REFERENCES PUBLICATION_AUTHORIZATIONS(AUTHORIZATION_ID)", source)
+        self.assertIn("PROVIDER_CODE = '000000'", source)
+        self.assertIn("HTTP_STATUS BETWEEN 200 AND 299", source)
+        self.assertIn("REMOTE_POST_ID TEXT NOT NULL UNIQUE", source)
+        self.assertIn("PAYLOAD_JSON JSONB NOT NULL", source)
+        self.assertNotRegex(source, r"DROP\s+(TABLE|COLUMN|INDEX)")
+        self.assertNotIn("DELETE FROM", source)
+        self.assertNotIn("TRUNCATE", source)
 
     def test_validation_chronology_migration_is_additive_and_preserves_legacy_ambiguity(self):
         path = (Path(__file__).resolve().parents[1] / "layer1" / "migrations"
@@ -1027,13 +1534,16 @@ class PublicationPostgresResearchPackageTests(unittest.TestCase):
         import json
         import os
         import uuid
-        from urllib.parse import urlsplit
+        from psycopg.conninfo import conninfo_to_dict
+        from tests.postgres_test_support import validate_postgres_test_target
         from layer1.publication_postgres import PostgresPublicationStore
 
         dsn = os.environ["TEST_POSTGRES_DSN"]
-        info = urlsplit(dsn)
-        self.assertEqual(info.hostname, os.environ.get("TEST_POSTGRES_ALLOWED_HOST"))
-        self.assertEqual(info.path.lstrip("/"), "binance_onchain_test")
+        allowed_host = os.environ.get("TEST_POSTGRES_ALLOWED_HOST", "").strip()
+        info = conninfo_to_dict(dsn)
+        self.assertEqual(info.get("host"), allowed_host)
+        self.assertEqual(info.get("dbname") or info.get("database"), "binance_onchain_test")
+        validate_postgres_test_target(dsn, allowed_host)
         store = PostgresPublicationStore(dsn)
         key = "test-research:" + uuid.uuid4().hex
         payload1 = {"asset_id": "coingecko:bitcoin", "symbol": "BTC", "facts": ["verified"]}
@@ -1293,6 +1803,30 @@ class PublicationPostgresDraftTests(unittest.TestCase):
                 validation_version="caller-forged-v1",
             )
 
+    def test_postgres_text_validation_rejects_claim_ids_that_differ_from_persisted_draft(self):
+        from layer1.publication_postgres import PostgresPublicationStore
+        from tests.evidence_fixtures import verifier_issued_content_result
+
+        class Cursor:
+            def fetchall(self):
+                return [{"approved_claim_ids_json": ["a" * 64, "b" * 64]}]
+
+        class Connection:
+            def execute(self, query, params):
+                self.query = query
+                self.params = params
+                return Cursor()
+
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = Connection()
+        content = "PostgreSQL claim provenance fixture"
+        result = verifier_issued_content_result(content)
+        with self.assertRaisesRegex(ValueError, "approved claim IDs do not match persisted draft"):
+            store.save_text_validation(
+                draft_hash=result.draft_hash, status="PASS", reasons=(),
+                validation_version=result.validation_version, verification_result=result,
+            )
+
     def test_validation_input_normalization_and_hashing(self):
         from layer1.publication_postgres import validate_validation_input
 
@@ -1312,11 +1846,45 @@ class PublicationPostgresDraftTests(unittest.TestCase):
 
         store = PostgresPublicationStore(os.environ["TEST_POSTGRES_DSN"])
         import hashlib
+        import json
+        import uuid
+        from layer1.editorial_strategy import editorial_brief_payload_hash
         validation_content = "PostgreSQL validation fixture"
         draft_hash, image_hash = hashlib.sha256(validation_content.encode()).hexdigest(), "f" * 64
+        suffix = uuid.uuid4().hex
+        research_key = "test-validation:" + suffix
+        event_id = "event:validation:" + suffix
+        research_payload = {"asset_id": "coingecko:bitcoin", "symbol": "BTC", "facts": ["verified"]}
+        research_hash = hashlib.sha256(json.dumps(research_payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         try:
-            text_id = store.save_text_validation(draft_hash=draft_hash, status="PASS", reasons=["claim-backed"], validation_version="content-verification-v2-claim-attribution", verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(validation_content, reasons=("claim-backed",)))
-            self.assertEqual(text_id, store.save_text_validation(draft_hash=draft_hash, status="PASS", reasons=["claim-backed"], validation_version="content-verification-v2-claim-attribution", verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(validation_content, reasons=("claim-backed",))))
+            research = store.save_research_package(
+                research_key=research_key, package_hash=research_hash,
+                cutoff_at="2026-11-18T00:00:00Z", payload=research_payload,
+            )
+            brief_payload = {
+                "event_id": event_id, "angle_id": "angle:validation",
+                "research_package_id": research["package_id"],
+                "research_question": "Validate exact claim provenance",
+                "format": "MARKET_MOVEMENT_EXPLAINER", "angle": "Use verified claims",
+                "audience": "readers", "tone": "cautious", "min_words": 20,
+                "max_words": 120, "outline": ["Verified facts"],
+                "approved_claim_ids": ["a" * 64], "prohibited_claims": [],
+                "uncertainty_notes": [], "status": "READY", "policy_version": "test-v1",
+            }
+            brief_hash = editorial_brief_payload_hash(brief_payload)
+            brief_payload["brief_hash"] = brief_hash
+            brief = store.save_editorial_brief(
+                event_id=event_id, angle_id="angle:validation",
+                research_package_id=research["package_id"], brief_hash=brief_hash,
+                payload=brief_payload,
+            )
+            draft = store.save_draft(
+                validation_content, asset_id="coingecko:bitcoin",
+                research_package_id=research["package_id"],
+                editorial_brief_id=brief["brief_id"], approved_claim_ids=["a" * 64],
+            )
+            text_id = store.save_text_validation(draft_hash=draft_hash, status="PASS", reasons=["claim-backed"], validation_version="content-verification-v2-claim-attribution", verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(validation_content, reasons=("claim-backed",), asset_id="coingecko:bitcoin", symbol="BTC"))
+            self.assertEqual(text_id, store.save_text_validation(draft_hash=draft_hash, status="PASS", reasons=["claim-backed"], validation_version="content-verification-v2-claim-attribution", verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(validation_content, reasons=("claim-backed",), asset_id="coingecko:bitcoin", symbol="BTC")))
             visual_id = store.save_visual_validation(draft_hash=draft_hash, image_hash=image_hash, status="PASS", reasons=["legible"], validation_version="visual-v1")
             self.assertEqual(visual_id, store.save_visual_validation(draft_hash=draft_hash, image_hash=image_hash, status="PASS", reasons=["legible"], validation_version="visual-v1"))
             self.assertEqual(store.load_latest_text_validation(draft_hash)["validation_id"], text_id)
@@ -1354,6 +1922,9 @@ class PublicationPostgresDraftTests(unittest.TestCase):
         finally:
             store.conn.execute("DELETE FROM content_draft_validation_results WHERE draft_hash=%s", (draft_hash,))
             store.conn.execute("DELETE FROM visual_validation_results WHERE draft_hash=%s AND image_hash=%s", (draft_hash, image_hash))
+            store.conn.execute("DELETE FROM content_draft_versions WHERE content_hash=%s", (draft_hash,))
+            store.conn.execute("DELETE FROM editorial_brief_versions WHERE event_id=%s", (event_id,))
+            store.conn.execute("DELETE FROM layer1_research_package_versions WHERE research_key=%s", (research_key,))
             store.close()
 
 
@@ -1627,7 +2198,7 @@ class PublicationPostgresAuthorizationTests(unittest.TestCase):
             brief_hash = brief_payload["brief_hash"]
             brief = store.save_editorial_brief(event_id=event_id,angle_id="auth-angle",research_package_id=package["package_id"],brief_hash=brief_hash,payload=brief_payload)
             draft = store.save_draft(content,asset_id="coingecko:bitcoin",research_package_id=package["package_id"],editorial_brief_id=brief["brief_id"],approved_claim_ids=claim_ids)
-            store.save_text_validation(draft_hash=content_hash,status="PASS",reasons=[],validation_version="content-verification-v2-claim-attribution",verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(content, asset_id="coingecko:bitcoin", symbol="BTC"))
+            store.save_text_validation(draft_hash=content_hash,status="PASS",reasons=[],validation_version="content-verification-v2-claim-attribution",verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(content, asset_id="coingecko:bitcoin", symbol="BTC", approved_claim_ids=claim_ids))
             authorization_engine = PostgresPublicationAuthorizationEngine(store)
             reservation = authorization_engine.reserve_daily_quota(
                 symbol=symbol, daily_limit=1, now=now_s,
@@ -1903,6 +2474,11 @@ class PublicationPostgresAuthorizationTests(unittest.TestCase):
                     "DELETE FROM publication_attempts WHERE idempotency_key=%s",
                     (extra_attempt_key,),
                 )
+            store.conn.execute(
+                "DELETE FROM publication_acceptance_receipts WHERE attempt_id IN "
+                "(SELECT id FROM publication_attempts WHERE idempotency_key = ANY(%s))",
+                ([attempt_key, fixture_attempt_key],),
+            )
             if reservation:
                 store.conn.execute("DELETE FROM publication_authorizations WHERE quota_reservation_id=%s",(reservation,))
                 store.conn.execute("DELETE FROM publication_quota_reservations WHERE reservation_id=%s",(reservation,))
@@ -2067,3 +2643,640 @@ class PublicationPostgresEventLifecycleTests(unittest.TestCase):
             store.conn.execute("DELETE FROM layer1_event_revisions WHERE event_id=%s", (event_id,))
             store.conn.execute("DELETE FROM layer1_event_lifecycle WHERE event_id=%s", (event_id,))
             store.close()
+
+
+@unittest.skipUnless(
+    __import__("os").environ.get("TEST_POSTGRES_DSN"),
+    "TEST_POSTGRES_DSN is not configured",
+)
+class PublicationPostgresReceiptRuntimeIntegrationTests(unittest.TestCase):
+    """Exercise real receipt persistence/recovery on the guarded disposable DB."""
+
+    def test_receipt_recovery_rebuilds_one_canonical_post_and_finalizes_quota(self):
+        import hashlib
+        import json
+        import os
+        import uuid
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from dataclasses import asdict, replace
+        from datetime import datetime, timedelta, timezone
+
+        from tests.postgres_test_support import validate_postgres_test_target
+        from layer1.editorial_strategy import editorial_brief_payload_hash
+        from layer1.publication_authorization import (
+            PublicationAuthorization, _draft_provenance_digest,
+        )
+        from layer1.publication_postgres import (
+            PostgresPublicationStore, verify_publication_postgres_migrations,
+        )
+
+        dsn = os.environ["TEST_POSTGRES_DSN"]
+        validate_postgres_test_target(
+            dsn, os.environ.get("TEST_POSTGRES_ALLOWED_HOST", "").strip()
+        )
+        verified = verify_publication_postgres_migrations(dsn)
+        self.assertIn("0006_media_upload_receipts.sql", verified)
+        self.assertIn("0007_publication_acceptance_receipts.sql", verified)
+        self.assertIn("0008_media_upload_intents.sql", verified)
+        self.assertIn("0009_durable_media_ticket_recovery.sql", verified)
+        self.assertIn("0010_media_upload_terminal_failure.sql", verified)
+
+        store = PostgresPublicationStore(dsn)
+        conn = store.conn
+        uid = uuid.uuid4().hex
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        stamp = now.isoformat()
+        content = "Disposable PostgreSQL receipt recovery fixture " + uid
+        content_hash = hashlib.sha256(content.encode()).hexdigest()
+        claim_id = hashlib.sha256(("claim:" + uid).encode()).hexdigest()
+        image_hash = hashlib.sha256(("image:" + uid).encode()).hexdigest()
+        failed_image_hash = hashlib.sha256(("failed-image:" + uid).encode()).hexdigest()
+        symbol = "TST"
+        research_key = "pg-receipt-runtime:" + uid
+        research_id = "research:" + uid
+        event_id = "event:" + uid
+        brief_id = "brief:" + uid
+        draft_id = "draft:" + uid
+        quota_id = "quota:" + uid
+        idempotency_key = hashlib.sha256(("idempotency:" + uid).encode()).hexdigest()
+        remote_id = "pg-runtime-" + uid
+        share_link = "https://www.binance.com/square/post/" + remote_id
+        attempt_id = None
+        post_id = None
+        authorization_id = None
+        try:
+            brief_payload = {
+                "event_id": event_id, "angle_id": "runtime-test",
+                "research_package_id": research_id,
+                "research_question": "Disposable integration test",
+                "format": "analysis", "angle": "runtime validation",
+                "audience": "test", "tone": "neutral",
+                "min_words": 1, "max_words": 500, "outline": ["test"],
+                "approved_claim_ids": [claim_id], "prohibited_claims": [],
+                "uncertainty_notes": [], "status": "READY",
+                "policy_version": "runtime-test-v1",
+            }
+            brief_payload["brief_hash"] = editorial_brief_payload_hash(brief_payload)
+            brief_payload.update({"brief_id": brief_id, "version": 1})
+            candidate = PublicationAuthorization(
+                authorization_id="", symbol=symbol, asset_id="test:asset:" + uid,
+                draft_id=draft_id, research_package_id=research_id,
+                editorial_brief_id=brief_id, event_id=event_id,
+                approved_claim_ids=(claim_id,),
+                draft_provenance_hash=_draft_provenance_digest(
+                    draft_id, "test:asset:" + uid, content_hash,
+                    research_id, brief_id, (claim_id,),
+                ),
+                content_hash=content_hash, image_hashes=(image_hash, failed_image_hash),
+                eligibility_snapshot_at=stamp, eligibility_max_age_seconds=600,
+                event_state="NO_EVENT", evidence_status="VERIFIED",
+                text_validation_status="PASS", visual_validation_status="PASS",
+                quota_reservation_id=quota_id, repetition_hard_hours=12,
+                duplicate_policy_passed=True, created_at=stamp,
+                expires_at=(now + timedelta(minutes=10)).isoformat(),
+            )
+            material = asdict(candidate)
+            material.pop("authorization_id")
+            authorization_id = hashlib.sha256(
+                json.dumps(material, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            authorization = replace(candidate, authorization_id=authorization_id)
+            auth_payload = asdict(authorization)
+
+            with conn.transaction():
+                conn.execute(
+                    "INSERT INTO layer1_research_package_versions "
+                    "(research_key,version,package_id,package_hash,cutoff_at,payload_json) "
+                    "VALUES (%s,1,%s,%s,%s,%s::jsonb)",
+                    (research_key, research_id, hashlib.sha256(uid.encode()).hexdigest(),
+                     now, json.dumps({"runtime_fixture": True})),
+                )
+                conn.execute(
+                    "INSERT INTO editorial_brief_versions "
+                    "(event_id,angle_id,version,brief_id,research_package_id,brief_hash,payload_json) "
+                    "VALUES (%s,'runtime-test',1,%s,%s,%s,%s::jsonb)",
+                    (event_id, brief_id, research_id, brief_payload["brief_hash"],
+                     json.dumps(brief_payload)),
+                )
+                conn.execute(
+                    "INSERT INTO content_draft_versions "
+                    "(draft_key,version,draft_id,asset_id,content_hash,research_package_id,"
+                    "editorial_brief_id,approved_claim_ids_json,content) "
+                    "VALUES (%s,1,%s,%s,%s,%s,%s,%s::jsonb,%s)",
+                    ("draft-key:" + uid, draft_id, "test:asset:" + uid, content_hash,
+                     research_id, brief_id, json.dumps([claim_id]), content),
+                )
+                conn.execute(
+                    "INSERT INTO publication_quota_reservations "
+                    "(reservation_id,day_utc,symbol,status,created_at,updated_at,authorization_id) "
+                    "VALUES (%s,%s,%s,'RESERVED',%s,%s,%s)",
+                    (quota_id, now.date(), symbol, now, now, authorization_id),
+                )
+                conn.execute(
+                    "INSERT INTO publication_authorizations "
+                    "(authorization_id,draft_id,research_package_id,editorial_brief_id,event_id,"
+                    "asset_id,quota_reservation_id,payload_json,created_at,expires_at) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s)",
+                    (authorization_id, draft_id, research_id, brief_id, event_id,
+                     "test:asset:" + uid, quota_id, json.dumps(auth_payload),
+                     now, now + timedelta(minutes=10)),
+                )
+                conn.execute(
+                    "INSERT INTO image_generation_artifacts "
+                    "(artifact_id,draft_hash,image_hash,asset_id,symbol,provider,model,request_id,"
+                    "generated_at,prompt_hash,generation_parameters_json,source_image_hash,image_path,metadata_json) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s::jsonb)",
+                    ("artifact:" + uid, content_hash, image_hash, "test:asset:" + uid, symbol,
+                     "fixture-provider", "fixture-model", None, now,
+                     hashlib.sha256(("prompt:" + uid).encode()).hexdigest(), "{}",
+                     hashlib.sha256(("source:" + uid).encode()).hexdigest(),
+                     "/tmp/disposable-fixture-image", "{}"),
+                )
+                conn.execute(
+                    "INSERT INTO visual_validation_results "
+                    "(validation_id,draft_hash,image_hash,status,reasons_json,validation_version,created_at) "
+                    "VALUES (%s,%s,%s,'PASS','[]'::jsonb,'visual-quality-v3',%s)",
+                    ("visual:" + uid, content_hash, image_hash, now),
+                )
+                conn.execute(
+                    "INSERT INTO image_generation_artifacts "
+                    "(artifact_id,draft_hash,image_hash,asset_id,symbol,provider,model,request_id,"
+                    "generated_at,prompt_hash,generation_parameters_json,source_image_hash,image_path,metadata_json) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s::jsonb)",
+                    ("artifact-failed:" + uid, content_hash, failed_image_hash, "test:asset:" + uid, symbol,
+                     "fixture-provider", "fixture-model", None, now,
+                     hashlib.sha256(("prompt-failed:" + uid).encode()).hexdigest(), "{}",
+                     hashlib.sha256(("source-failed:" + uid).encode()).hexdigest(),
+                     "/tmp/disposable-fixture-failed-image", "{}"),
+                )
+                conn.execute(
+                    "INSERT INTO visual_validation_results "
+                    "(validation_id,draft_hash,image_hash,status,reasons_json,validation_version,created_at) "
+                    "VALUES (%s,%s,%s,'PASS','[]'::jsonb,'visual-quality-v3',%s)",
+                    ("visual-failed:" + uid, content_hash, failed_image_hash, now),
+                )
+                attempt = conn.execute(
+                    "INSERT INTO publication_attempts "
+                    "(idempotency_key,coin_symbol,content_hash,status,created_at,updated_at) "
+                    "VALUES (%s,%s,%s,'SUBMITTING',%s,%s) RETURNING id",
+                    (idempotency_key, symbol, content_hash, now, now),
+                ).fetchone()
+                attempt_id = attempt["id"]
+                conn.execute(
+                    "UPDATE publication_quota_reservations "
+                    "SET status='SUBMITTING',attempt_id=%s WHERE reservation_id=%s",
+                    (attempt_id, quota_id),
+                )
+
+            with self.assertRaisesRegex(ValueError, "share link"):
+                store.record_provider_acceptance_receipt(
+                    idempotency_key, authorization_id=authorization_id, symbol=symbol,
+                    content_hash=content_hash, remote_post_id=remote_id,
+                    share_link="https://untrusted.example/square/post/" + remote_id,
+                    http_status=200, provider_code="000000", observed_at=stamp,
+                )
+            receipt = store.record_provider_acceptance_receipt(
+                idempotency_key, authorization_id=authorization_id, symbol=symbol,
+                content_hash=content_hash, remote_post_id=remote_id,
+                share_link=share_link, http_status=200, provider_code="000000",
+                observed_at=stamp,
+            )
+            self.assertEqual(receipt["attempt_id"], attempt_id)
+
+            with self.assertRaisesRegex(ValueError, "allowlisted Binance CDN"):
+                store.save_media_upload_receipt(
+                    authorization_id=authorization_id, quota_reservation_id=quota_id,
+                    draft_hash=content_hash, image_hash=image_hash,
+                    image_url="https://untrusted.example/fixture.png",
+                )
+            media_url = "https://bin.bnbstatic.com/disposable-fixture/" + uid + ".png"
+            # Exercise the newly migrated durable ticket lifecycle against the
+            # guarded disposable PostgreSQL database, without contacting Binance.
+            from layer1.media_ticket_crypto import MediaTicketCipher
+            owner_token = hashlib.sha256(("media-owner:" + uid).encode()).hexdigest()
+            claim = store.claim_media_upload_intent(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=content_hash, image_hash=image_hash, owner_token=owner_token,
+                now=stamp, lease_seconds=120,
+            )
+            self.assertEqual(claim["status"], "CLAIMED")
+            fence = claim["fencing_token"]
+            cipher = MediaTicketCipher(b"m" * 32, key_id="integration-test-v1")
+            plaintext_ticket = "disposable-file-ticket:" + uid
+            envelope = cipher.encrypt(plaintext_ticket, identity={
+                "authorization_id": authorization_id, "image_hash": image_hash,
+            })
+            self.assertTrue(store.save_media_upload_ticket(
+                authorization_id=authorization_id, image_hash=image_hash,
+                owner_token=owner_token, fencing_token=fence,
+                encrypted_ticket=envelope, key_id="integration-test-v1", now=stamp,
+            ))
+            ticket_state = conn.execute(
+                "SELECT state,encrypted_ticket,ticket_key_id FROM publication_media_upload_intents "
+                "WHERE authorization_id=%s AND image_hash=%s",
+                (authorization_id,image_hash),
+            ).fetchone()
+            self.assertEqual(ticket_state["state"], "TICKET_ISSUED")
+            self.assertEqual(ticket_state["ticket_key_id"], "integration-test-v1")
+            self.assertEqual(ticket_state["encrypted_ticket"], envelope)
+            self.assertNotIn(plaintext_ticket, str(ticket_state["encrypted_ticket"]))
+
+            # TICKET_ISSUED is provably pre-PUT. After its lease expires, a
+            # successor may fence the old owner, discard its unused ticket and
+            # obtain a fresh presign. The old owner must not cross the PUT gate.
+            original_owner_token, original_fence = owner_token, fence
+            successor_owner_token = hashlib.sha256(("media-successor:" + uid).encode()).hexdigest()
+            successor_claim = store.claim_media_upload_intent(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=content_hash, image_hash=image_hash,
+                owner_token=successor_owner_token,
+                now=(now + timedelta(seconds=121)).isoformat(), lease_seconds=120,
+            )
+            self.assertEqual(successor_claim["status"], "CLAIMED")
+            self.assertEqual(successor_claim["fencing_token"], original_fence + 1)
+            reclaimed_state = conn.execute(
+                "SELECT state,encrypted_ticket,ticket_key_id,ticket_issued_at,owner_token,fencing_token "
+                "FROM publication_media_upload_intents WHERE authorization_id=%s AND image_hash=%s",
+                (authorization_id,image_hash),
+            ).fetchone()
+            self.assertEqual(reclaimed_state["state"], "CLAIMED")
+            self.assertIsNone(reclaimed_state["encrypted_ticket"])
+            self.assertIsNone(reclaimed_state["ticket_key_id"])
+            self.assertIsNone(reclaimed_state["ticket_issued_at"])
+            self.assertEqual(reclaimed_state["owner_token"], successor_owner_token)
+            self.assertEqual(reclaimed_state["fencing_token"], successor_claim["fencing_token"])
+            self.assertFalse(store.mark_media_upload_started(
+                authorization_id=authorization_id, image_hash=image_hash,
+                owner_token=original_owner_token, fencing_token=original_fence,
+                now=(now + timedelta(seconds=122)).isoformat(),
+            ))
+
+            owner_token, fence = successor_owner_token, successor_claim["fencing_token"]
+            plaintext_ticket = "replacement-disposable-file-ticket:" + uid
+            envelope = cipher.encrypt(plaintext_ticket, identity={
+                "authorization_id": authorization_id, "image_hash": image_hash,
+            })
+            self.assertTrue(store.save_media_upload_ticket(
+                authorization_id=authorization_id, image_hash=image_hash,
+                owner_token=owner_token, fencing_token=fence,
+                encrypted_ticket=envelope, key_id="integration-test-v1",
+                now=(now + timedelta(seconds=122)).isoformat(),
+            ))
+            self.assertTrue(store.mark_media_upload_started(
+                authorization_id=authorization_id, image_hash=image_hash,
+                owner_token=owner_token, fencing_token=fence,
+                now=(now + timedelta(seconds=123)).isoformat(),
+            ))
+            # Simulate a process crash after the storage PUT may have succeeded,
+            # but before its durable acknowledgement transaction committed.
+            # Recovery must still select the encrypted ticket for status-only
+            # reconciliation and must not require put_acknowledged_at.
+            unacknowledged = store.load_recoverable_media_uploads(limit=5)
+            unacknowledged_row = next((row for row in unacknowledged
+                                       if row["authorization_id"] == authorization_id
+                                       and row["image_hash"] == image_hash), None)
+            self.assertIsNotNone(unacknowledged_row)
+            self.assertIsNone(unacknowledged_row["put_acknowledged_at"])
+            self.assertEqual(cipher.decrypt(unacknowledged_row["encrypted_ticket"], identity={
+                "authorization_id": authorization_id, "image_hash": image_hash,
+            }), plaintext_ticket)
+
+            from layer1.media_ticket_polling import MediaTicketPollResult
+            from layer1.media_ticket_recovery import reconcile_in_flight_media_uploads
+
+            class ScopedRecoveryStore:
+                def load_recoverable_media_uploads(self, *, limit):
+                    return [unacknowledged_row]
+                def save_media_upload_receipt(self, **values):
+                    return store.save_media_upload_receipt(**values)
+
+            pending_result = reconcile_in_flight_media_uploads(
+                store=ScopedRecoveryStore(), cipher=cipher, api_key="disposable-test-key",
+                poll_fn=lambda *_: MediaTicketPollResult.pending(), limit=1,
+            )
+            self.assertEqual(pending_result, {
+                "checked": 1, "completed": 0, "pending": 1, "failed": 0, "poll_errors": 0,
+            })
+            self.assertIsNone(store.load_media_upload_receipt(authorization_id, image_hash))
+
+            self.assertTrue(store.mark_media_upload_put_acknowledged(
+                authorization_id=authorization_id, image_hash=image_hash,
+                owner_token=owner_token, fencing_token=fence,
+                now=(now + timedelta(seconds=124)).isoformat(),
+            ))
+            recoverable = store.load_recoverable_media_uploads(limit=5)
+            recovered_row = next((row for row in recoverable
+                                  if row["authorization_id"] == authorization_id
+                                  and row["image_hash"] == image_hash), None)
+            self.assertIsNotNone(recovered_row)
+            self.assertEqual(cipher.decrypt(recovered_row["encrypted_ticket"], identity={
+                "authorization_id": authorization_id, "image_hash": image_hash,
+            }), plaintext_ticket)
+            completed_result = reconcile_in_flight_media_uploads(
+                store=ScopedRecoveryStore(), cipher=cipher, api_key="disposable-test-key",
+                poll_fn=lambda *_: MediaTicketPollResult.completed(media_url), limit=1,
+            )
+            self.assertEqual(completed_result, {
+                "checked": 1, "completed": 1, "pending": 0, "failed": 0, "poll_errors": 0,
+            })
+            media_receipt_id = store.load_media_upload_receipt(authorization_id, image_hash)["receipt_id"]
+            final_intent = conn.execute(
+                "SELECT state,put_acknowledged_at FROM publication_media_upload_intents "
+                "WHERE authorization_id=%s AND image_hash=%s",
+                (authorization_id,image_hash),
+            ).fetchone()
+            self.assertEqual(final_intent["state"], "COMPLETED")
+            self.assertIsNotNone(final_intent["put_acknowledged_at"])
+            loaded_media_receipt = store.load_media_upload_receipt(authorization_id, image_hash)
+            self.assertEqual(loaded_media_receipt["receipt_id"], media_receipt_id)
+            self.assertEqual(loaded_media_receipt["image_url"], media_url)
+            replayed_receipt_id = store.save_media_upload_receipt(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=content_hash, image_hash=image_hash, image_url=media_url,
+                intent_owner_token=owner_token, fencing_token=fence,
+            )
+            self.assertEqual(replayed_receipt_id, media_receipt_id)
+
+            replay_barrier = Barrier(2)
+            def replay_receipt_on_independent_connection(_):
+                worker = PostgresPublicationStore(dsn)
+                try:
+                    replay_barrier.wait(timeout=15)
+                    return worker.save_media_upload_receipt(
+                        authorization_id=authorization_id, quota_reservation_id=quota_id,
+                        draft_hash=content_hash, image_hash=image_hash, image_url=media_url,
+                        intent_owner_token=owner_token, fencing_token=fence,
+                    )
+                finally:
+                    worker.close()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                concurrent_receipt_ids = list(pool.map(replay_receipt_on_independent_connection, range(2)))
+            self.assertEqual(concurrent_receipt_ids, [media_receipt_id, media_receipt_id])
+
+            # A provider-side terminal failure is fenced and persisted. The
+            # encrypted ticket is cleared, but the prior storage PUT ack stays.
+            failed_owner = hashlib.sha256(("failed-media-owner:" + uid).encode()).hexdigest()
+            failed_claim = store.claim_media_upload_intent(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=content_hash, image_hash=failed_image_hash,
+                owner_token=failed_owner, now=(now + timedelta(seconds=130)).isoformat(),
+                lease_seconds=120,
+            )
+            self.assertEqual(failed_claim["status"], "CLAIMED")
+            failed_fence = failed_claim["fencing_token"]
+            failed_envelope = cipher.encrypt("terminal-failure-ticket:" + uid, identity={
+                "authorization_id": authorization_id, "image_hash": failed_image_hash,
+            })
+            self.assertTrue(store.save_media_upload_ticket(
+                authorization_id=authorization_id, image_hash=failed_image_hash,
+                owner_token=failed_owner, fencing_token=failed_fence,
+                encrypted_ticket=failed_envelope, key_id="integration-test-v1",
+                now=(now + timedelta(seconds=131)).isoformat(),
+            ))
+            self.assertTrue(store.mark_media_upload_started(
+                authorization_id=authorization_id, image_hash=failed_image_hash,
+                owner_token=failed_owner, fencing_token=failed_fence,
+                now=(now + timedelta(seconds=132)).isoformat(),
+            ))
+            self.assertTrue(store.mark_media_upload_put_acknowledged(
+                authorization_id=authorization_id, image_hash=failed_image_hash,
+                owner_token=failed_owner, fencing_token=failed_fence,
+                now=(now + timedelta(seconds=133)).isoformat(),
+            ))
+            failed_row = next(row for row in store.load_recoverable_media_uploads(limit=25)
+                              if row["authorization_id"] == authorization_id
+                              and row["image_hash"] == failed_image_hash)
+            class FailedScopedRecoveryStore:
+                def load_recoverable_media_uploads(self, *, limit):
+                    return [failed_row]
+                def mark_media_upload_failed(self, **values):
+                    return store.mark_media_upload_failed(**values)
+                def save_media_upload_receipt(self, **values):
+                    return store.save_media_upload_receipt(**values)
+            failed_recovery = reconcile_in_flight_media_uploads(
+                store=FailedScopedRecoveryStore(), cipher=cipher, api_key="disposable-test-key",
+                poll_fn=lambda *_: MediaTicketPollResult.failed("PROVIDER_REPORTED_FAILURE"), limit=1,
+            )
+            self.assertEqual(failed_recovery, {
+                "checked": 1, "completed": 0, "pending": 0, "failed": 1, "poll_errors": 0,
+            })
+            failed_state = conn.execute(
+                "SELECT state,failure_code,failed_at,encrypted_ticket,ticket_key_id,"
+                "ticket_issued_at,put_acknowledged_at FROM publication_media_upload_intents "
+                "WHERE authorization_id=%s AND image_hash=%s",
+                (authorization_id,failed_image_hash),
+            ).fetchone()
+            self.assertEqual(failed_state["state"], "FAILED")
+            self.assertEqual(failed_state["failure_code"], "PROVIDER_REPORTED_FAILURE")
+            self.assertIsNotNone(failed_state["failed_at"])
+            self.assertIsNone(failed_state["encrypted_ticket"])
+            self.assertIsNone(failed_state["ticket_key_id"])
+            self.assertIsNone(failed_state["ticket_issued_at"])
+            self.assertIsNotNone(failed_state["put_acknowledged_at"])
+            self.assertFalse(any(row["authorization_id"] == authorization_id
+                                 and row["image_hash"] == failed_image_hash
+                                 for row in store.load_recoverable_media_uploads(limit=25)))
+            terminal_claim = store.claim_media_upload_intent(
+                authorization_id=authorization_id, quota_reservation_id=quota_id,
+                draft_hash=content_hash, image_hash=failed_image_hash,
+                owner_token=hashlib.sha256(("retry-owner:" + uid).encode()).hexdigest(),
+                now=(now + timedelta(hours=1)).isoformat(), lease_seconds=120,
+            )
+            self.assertEqual(terminal_claim["status"], "FAILED")
+            with self.assertRaisesRegex(ValueError, "cannot finalize"):
+                store.save_media_upload_receipt(
+                    authorization_id=authorization_id, quota_reservation_id=quota_id,
+                    draft_hash=content_hash, image_hash=failed_image_hash,
+                    image_url="https://bin.bnbstatic.com/disposable-failed/" + uid + ".png",
+                    intent_owner_token=failed_owner, fencing_token=failed_fence,
+                )
+            with self.assertRaisesRegex(ValueError, "immutable"):
+                store.save_media_upload_receipt(
+                    authorization_id=authorization_id, quota_reservation_id=quota_id,
+                    draft_hash=content_hash, image_hash=image_hash,
+                    image_url=media_url + "?substituted=1",
+                )
+
+            # Model a process interruption after receipt durability and after the
+            # publisher marked the remote result unknown, but before posts insertion.
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE publication_attempts SET status='PUBLICATION_UNKNOWN',"
+                    "remote_post_id=%s,share_link=%s,http_status=200 WHERE id=%s",
+                    (remote_id, share_link, attempt_id),
+                )
+                conn.execute(
+                    "UPDATE publication_quota_reservations SET status='PUBLICATION_UNKNOWN' "
+                    "WHERE reservation_id=%s", (quota_id,),
+                )
+
+            stored_receipt_payload = {
+                key: value for key, value in receipt.items() if key != "receipt_id"
+            }
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE publication_acceptance_receipts "
+                    "SET payload_json=jsonb_set(payload_json,'{provider_code}','\"999999\"'::jsonb) "
+                    "WHERE attempt_id=%s",
+                    (attempt_id,),
+                )
+            with self.assertRaisesRegex(ValueError, "integrity check failed"):
+                store.recover_publication_from_receipt(attempt_id=attempt_id)
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE publication_acceptance_receipts SET payload_json=%s::jsonb "
+                    "WHERE attempt_id=%s",
+                    (json.dumps(stored_receipt_payload, sort_keys=True, separators=(",", ":")),
+                     attempt_id),
+                )
+
+            class FailDuringQuotaFinalization:
+                def __init__(self, delegate):
+                    self.delegate = delegate
+
+                def transaction(self):
+                    return self.delegate.transaction()
+
+                def execute(self, query, params=None):
+                    if query.startswith(
+                        "UPDATE publication_quota_reservations SET status='PUBLISHED_CONFIRMED'"
+                    ):
+                        raise RuntimeError("injected failure before quota finalization")
+                    return self.delegate.execute(query, params)
+
+            store.conn = FailDuringQuotaFinalization(conn)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "injected failure"):
+                    store.recover_publication_from_receipt(attempt_id=attempt_id)
+            finally:
+                store.conn = conn
+            rolled_back = conn.execute(
+                "SELECT a.status,q.status AS quota_status FROM publication_attempts a "
+                "JOIN publication_quota_reservations q ON q.attempt_id=a.id WHERE a.id=%s",
+                (attempt_id,),
+            ).fetchone()
+            self.assertEqual(
+                (rolled_back["status"], rolled_back["quota_status"]),
+                ("PUBLICATION_UNKNOWN", "PUBLICATION_UNKNOWN"),
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM posts WHERE metadata->>'remote_post_id'=%s",
+                    (remote_id,),
+                ).fetchone()["n"],
+                0,
+            )
+
+            barrier = Barrier(2)
+
+            def recover_on_independent_connection(_):
+                worker = PostgresPublicationStore(dsn)
+                try:
+                    barrier.wait(timeout=15)
+                    return worker.recover_publication_from_receipt(attempt_id=attempt_id)
+                finally:
+                    worker.close()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                concurrent_results = list(pool.map(recover_on_independent_connection, range(2)))
+            recovered = concurrent_results[0]
+            repeated = store.recover_publication_from_receipt(attempt_id=attempt_id)
+            self.assertEqual(recovered["status"], "PUBLISHED_CONFIRMED")
+            self.assertEqual(concurrent_results[1]["post_id"], recovered["post_id"])
+            self.assertEqual(repeated["post_id"], recovered["post_id"])
+            post_id = recovered["post_id"]
+
+            # Model a restart after the canonical post committed but before the
+            # attempt/quota terminal transitions were durably finalized.
+            with conn.transaction():
+                conn.execute(
+                    "UPDATE publication_attempts SET status='PUBLICATION_UNKNOWN' WHERE id=%s",
+                    (attempt_id,),
+                )
+                conn.execute(
+                    "UPDATE publication_quota_reservations SET status='PUBLICATION_UNKNOWN' "
+                    "WHERE reservation_id=%s", (quota_id,),
+                )
+            existing_post_recovery = store.recover_publication_from_receipt(
+                attempt_id=attempt_id
+            )
+            self.assertEqual(existing_post_recovery["post_id"], post_id)
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) AS n FROM posts WHERE metadata->>'remote_post_id'=%s",
+                    (remote_id,),
+                ).fetchone()["n"],
+                1,
+            )
+
+            state = conn.execute(
+                "SELECT a.status,a.remote_post_id,q.status AS quota_status,"
+                "p.content,p.coin_symbol FROM publication_attempts a "
+                "JOIN publication_quota_reservations q ON q.attempt_id=a.id "
+                "JOIN posts p ON p.id=%s WHERE a.id=%s",
+                (post_id, attempt_id),
+            ).fetchone()
+            self.assertEqual(
+                (state["status"], state["quota_status"], state["remote_post_id"],
+                 state["content"], state["coin_symbol"]),
+                ("PUBLISHED_CONFIRMED", "PUBLISHED_CONFIRMED", remote_id, content, symbol),
+            )
+            canonical_count = conn.execute(
+                "SELECT COUNT(*) AS n FROM posts WHERE metadata->>'remote_post_id'=%s",
+                (remote_id,),
+            ).fetchone()["n"]
+            self.assertEqual(canonical_count, 1)
+        finally:
+            try:
+                with conn.transaction():
+                    if authorization_id:
+                        # One authorization owns both the completed and terminal-failed
+                        # image intents created by this fixture; clean every child first.
+                        conn.execute(
+                            "DELETE FROM publication_media_upload_receipts WHERE authorization_id=%s",
+                            (authorization_id,),
+                        )
+                        conn.execute(
+                            "DELETE FROM publication_media_upload_intents WHERE authorization_id=%s",
+                            (authorization_id,),
+                        )
+                    conn.execute(
+                        "DELETE FROM image_generation_artifacts WHERE draft_hash=%s AND image_hash IN (%s,%s)",
+                        (content_hash, image_hash, failed_image_hash),
+                    )
+                    conn.execute(
+                        "DELETE FROM visual_validation_results WHERE draft_hash=%s AND image_hash IN (%s,%s)",
+                        (content_hash, image_hash, failed_image_hash),
+                    )
+                    if attempt_id:
+                        conn.execute(
+                            "DELETE FROM publication_acceptance_receipts WHERE attempt_id=%s",
+                            (attempt_id,),
+                        )
+                    conn.execute(
+                        "DELETE FROM posts WHERE metadata->>'remote_post_id'=%s", (remote_id,)
+                    )
+                    if authorization_id:
+                        conn.execute(
+                            "DELETE FROM publication_authorizations WHERE authorization_id=%s",
+                            (authorization_id,),
+                        )
+                    conn.execute(
+                        "DELETE FROM publication_quota_reservations WHERE reservation_id=%s",
+                        (quota_id,),
+                    )
+                    if attempt_id:
+                        conn.execute("DELETE FROM publication_attempts WHERE id=%s", (attempt_id,))
+                    conn.execute(
+                        "DELETE FROM content_draft_versions WHERE draft_id=%s", (draft_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM editorial_brief_versions WHERE brief_id=%s", (brief_id,)
+                    )
+                    conn.execute(
+                        "DELETE FROM layer1_research_package_versions WHERE package_id=%s",
+                        (research_id,),
+                    )
+            finally:
+                store.close()

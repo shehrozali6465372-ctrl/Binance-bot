@@ -12,7 +12,8 @@ def trusted_evidence_record(**values):
 
 def verifier_issued_content_result(content, *, status="PASS", reasons=(),
                                    validation_version="content-verification-v2-claim-attribution",
-                                   asset_id="coingecko:abc", symbol="ABC"):
+                                   asset_id="coingecko:abc", symbol="ABC",
+                                   approved_claim_ids=("a" * 64,)):
     """Create an in-process verifier-issued result for persistence-boundary tests."""
     import hashlib
     from layer1.content_verification import ContentVerificationResult, _issue_content_verification_result
@@ -23,7 +24,7 @@ def verifier_issued_content_result(content, *, status="PASS", reasons=(),
         draft_hash=hashlib.sha256(clean.encode("utf-8")).hexdigest(),
         asset_id=asset_id,
         symbol=symbol,
-        approved_claim_ids=("a" * 64,) if status == "PASS" else (),
+        approved_claim_ids=tuple(sorted(approved_claim_ids)) if status == "PASS" else (),
         reasons=tuple(reasons),
         clean_content=clean,
         validation_version=validation_version,

@@ -1,0 +1,86 @@
+# Media-ticket encryption key lifecycle and recovery runbook
+
+Status: **Operational draft — NOT approved for production activation**
+
+Scope: AES-256-GCM envelopes stored in `publication_media_upload_intents.encrypted_ticket`, with the key identifier persisted in `ticket_key_id` and repeated in the envelope as `encrypted_ticket->>'key_id'`.
+
+## 1. Secret custody and execution boundary
+
+The approved secret-storage provider is the Render service Environment configuration. Render documents that service environment variables and secret files are encrypted at rest, and that service configuration is injected at runtime. This is secret storage/configuration, not an application-callable KMS/HSM and not a managed key-rotation service.
+
+**Important execution mismatch found during the 2026-11-29 audit:** the current unactivated `.github/workflows/media-upload-recovery.yml` runs in GitHub Actions and reads `BINANCE_MEDIA_TICKET_ENCRYPTION_KEY` and `BINANCE_MEDIA_TICKET_ENCRYPTION_KEY_ID` from GitHub Secrets/Variables. It cannot automatically read Render service environment variables. Do not copy the same production key into GitHub Secrets as an undocumented workaround. The approved Render custody choice requires the recovery process to run as a Render service/cron job (or a separately approved secret-broker design). The third Render account currently has `binance-cms-announcement-worker`, a Node web service on `feature/binance-cms-announcement-worker`; it is not the Python recovery runtime and must not be repurposed. No Python Render Cron Job for this project was present in the read-only service inventory.
+
+Render Cron Jobs support per-service environment variables and scheduled command execution. Creating one is a new service and incurs compute billing (Render docs currently state a minimum $1/month per cron service); creation/deployment needs separate approval. See https://render.com/docs/cronjobs and https://render.com/docs/configure-environment-variables.
+
+## 2. Environment contract
+
+Preferred keyring configuration:
+
+- `BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS`: JSON object mapping key IDs to standard Base64-encoded, exactly 32-byte AES keys.
+- `BINANCE_MEDIA_TICKET_ACTIVE_KEY_ID`: key ID used for all newly encrypted tickets.
+- `MEDIA_RECOVERY_ENABLED`: must be `true` before the recovery script will proceed.
+- `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, and `SQUARE_API_KEY`: required by the existing recovery script, with the DSN target guard enforcing the exact configured production database identity, TLS, and host allowlist.
+
+The code retains legacy single-key compatibility (`BINANCE_MEDIA_TICKET_ENCRYPTION_KEY` and optional `BINANCE_MEDIA_TICKET_ENCRYPTION_KEY_ID`) only when the keyring JSON variable is absent. Do not configure both formats during a cutover; keyring JSON takes precedence.
+
+Generate each production key using an approved cryptographically secure process outside chat, source control, build logs, and issue trackers. Never paste key material into this runbook. Do not log environment values. Do not auto-generate a fallback key at application startup.
+
+## 3. Rotation procedure
+
+1. Assign a named operational owner and a separate recovery/backup custodian before rotation. Record the approved key IDs, effective date, approver, and recovery location in the organization's access-controlled secret inventory; never record key bytes here.
+2. Generate a new random 32-byte key in the approved secure environment. Give it a new immutable ID (for example, a date/version label that satisfies `[A-Za-z0-9._-]{1,64}`).
+3. In the Render Environment configuration for the actual Python publisher/recovery runtime, add the new key to `BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS` while retaining every existing key still needed to decrypt stored envelopes. Do not update `BINANCE_MEDIA_TICKET_ACTIVE_KEY_ID` yet.
+4. Deploy/restart the target runtime through an approved change. Run the non-production keyring compatibility tests with synthetic keys and synthetic tickets. Confirm old envelopes decrypt and new envelopes encrypt/decrypt under the intended active ID. Confirm no key material appears in logs.
+5. Change `BINANCE_MEDIA_TICKET_ACTIVE_KEY_ID` to the new ID and deploy/restart through an approved change. Verify newly created envelopes carry that ID. Existing records remain decryptable because old keys remain configured.
+6. Keep all previous keys in the decryption keyring. Do not retire a key based on age, state, or assumptions about ticket expiry. Completed records can still retain an encrypted envelope; the retirement audit must include **every row with `encrypted_ticket IS NOT NULL`**, not just `UPLOAD_IN_FLIGHT` rows.
+7. Before retirement, run the read-only audit SQL in section 4 against the explicitly verified target database. The candidate old key must have zero encrypted-ticket rows in every state, zero envelope/column key-ID mismatches, and zero malformed envelopes. If results are nonzero, unknown, incomplete, or the query cannot be run against the verified target, retain the key and stop.
+8. Obtain approval from the key owner and recovery custodian, then remove only that retired key from Render's configured keyring in a separately reviewed change. Keep the secure backup according to the organization's retention policy. Do not delete the backup merely because the runtime no longer needs the key.
+
+## 4. Read-only database audit before key retirement
+
+Run only after the operator has independently verified the database identity and read-only role. These statements are not run by this runbook and have **not** been executed against production. They intentionally count all non-null encrypted tickets, including `COMPLETED` rows.
+
+```sql
+BEGIN TRANSACTION READ ONLY;
+
+-- Every persisted envelope still requiring decryption, grouped by key and state.
+SELECT ticket_key_id AS key_id, state, COUNT(*) AS encrypted_ticket_rows
+FROM publication_media_upload_intents
+WHERE encrypted_ticket IS NOT NULL
+GROUP BY ticket_key_id, state
+ORDER BY ticket_key_id, state;
+
+-- Must be zero: database key ID must match the authenticated envelope key ID.
+SELECT COUNT(*) AS envelope_key_id_mismatches
+FROM publication_media_upload_intents
+WHERE encrypted_ticket IS NOT NULL
+  AND encrypted_ticket->>'key_id' IS DISTINCT FROM ticket_key_id;
+
+-- Must be zero: envelope shape/version/algorithm must match the supported format.
+SELECT COUNT(*) AS malformed_ticket_rows
+FROM publication_media_upload_intents
+WHERE encrypted_ticket IS NOT NULL
+  AND (jsonb_typeof(encrypted_ticket) <> 'object'
+       OR encrypted_ticket->>'algorithm' IS DISTINCT FROM 'AES-256-GCM'
+       OR encrypted_ticket->>'version' IS DISTINCT FROM '1');
+
+ROLLBACK;
+```
+
+Retirement gate for candidate key `<candidate-id>`: its grouped count must be absent/zero across **all** states; mismatch and malformed counts must both be zero; the operator must save the query output, database identity evidence, timestamp, and approvals in the access-controlled operational record. A zero count alone does not prove a backup exists or that recovery has been tested.
+
+## 5. Recovery behavior and operational controls
+
+- The recovery script is bounded (`--limit 5` in the workflow) and polls status only; it does not repeat presign or storage PUT operations.
+- Unknown/missing key IDs, corrupt envelopes, authentication failures, and provider polling errors fail closed for that row and surface a job failure for operator review.
+- Never delete an encrypted ticket or mark an upload successful to make a key-retirement query pass. Follow the durable recovery/receipt workflow and preserve fencing semantics.
+- A key loss can make outstanding tickets permanently unrecoverable. Restore/backup custody and a tested recovery owner are production gates.
+- A scheduled job needs a monitored alert destination and an accountable on-call owner. A failed job without notification is not an operationally complete recovery design.
+
+## 6. Current verification and no-go gates
+
+Verified locally on 2026-11-29: keyring unit tests pass; focused media-recovery suite passed 38 tests; full repository suite passed 1,494 tests with 78 skipped and no failures. These are local test results, not hosted Render acceptance or production database evidence.
+
+Read-only Render inventory of the third account found only the Node-based `binance-cms-announcement-worker` for this repository, on `feature/binance-cms-announcement-worker`; no dedicated Python recovery Cron Job was present. The current GitHub Actions recovery workflow consumes GitHub Secrets, not Render environment values, and is not activated. No Render environment variables were read or changed; no secret values were retrieved; no service was created; no deployment or production database query was performed.
+
+Production remains **NO-GO** until all of the following are separately approved and evidenced: correct Python runtime/Cron Job using Render secret custody; actual key generation and backup owner; keyring configuration and safe deployment; recovery alert routing and owner; production database least-privilege role and migration verification; read-only key-retirement audit; hosted dry verification; and an independently approved live provider acceptance test.

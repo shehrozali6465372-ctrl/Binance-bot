@@ -16,3 +16,6 @@ research/
 prompts/
 images/
 agent.db
+
+# Persistent advisory lock sidecars for append-only JSONL projections.
+*.jsonl.lock

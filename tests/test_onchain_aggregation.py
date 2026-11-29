@@ -31,6 +31,19 @@ def eligibility(stamp=None, **overrides):
     return EligibilityDecision(**values)
 
 
+class SyntheticAggregationMappingEngine(OnChainIntelligenceEngine):
+    """Test-only bypass for mapping provenance in aggregation behavior tests.
+
+    These tests exercise event aggregation, not project-domain ownership. The
+    production engine remains fail-closed for OFFICIAL_PROJECT mappings.
+    """
+    @staticmethod
+    def _validate_mapping(mapping):
+        if getattr(mapping, "source_type", None) == "OFFICIAL_PROJECT":
+            return None
+        return OnChainIntelligenceEngine._validate_mapping(mapping)
+
+
 def mapping(network, mapping_id, decimals, representation="NATIVE"):
     common = dict(
         mapping_id=mapping_id, asset_id=ASSET, binance_symbol="BTC", network_id=network,
@@ -108,7 +121,7 @@ class OnChainTransferAggregatorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         path = os.path.join(self.tmp.name, "onchain.sqlite3")
-        self.mapping_store = OnChainStore(path, OnChainIntelligenceEngine(
+        self.mapping_store = OnChainStore(path, SyntheticAggregationMappingEngine(
             {"bitcoin-mainnet": 86400, "ethereum-mainnet": 86400, "solana-mainnet": 86400, "xrpl-mainnet": 86400},
             minimum_confirmations_by_network={"bitcoin-mainnet": 6},
             receipt_signing_key=b"test-only-onchain-receipt-key-32-bytes-minimum",

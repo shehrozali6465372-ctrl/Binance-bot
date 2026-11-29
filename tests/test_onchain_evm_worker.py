@@ -185,6 +185,22 @@ class EvmTransferIngestionWorkerTests(unittest.TestCase):
             "alchemy:bnb-smart-chain-mainnet:contract:" + CONTRACT))
         self.assertEqual(self.ingestion_store.list_events("bnb-smart-chain-mainnet"), [])
 
+    def test_rejects_removed_evm_log_without_ingesting_or_advancing_checkpoint(self):
+        self.provider.logs[0] = EvmTokenTransferLog(
+            network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,
+            from_address="0x" + "2" * 40, to_address="0x" + "3" * 40,
+            amount_raw="12345678901234567890", block_number=109, block_hash=BLOCK_HASH,
+            transaction_hash=TX_HASH, log_index=4, removed=True,
+        )
+
+        with self.assertRaises(ProviderTransportError) as error:
+            self.worker.run_once()
+
+        self.assertEqual(error.exception.reason_code, "EVM_REMOVED_LOG")
+        self.assertIsNone(self.ingestion_store.get_checkpoint(
+            "alchemy:bnb-smart-chain-mainnet:contract:" + CONTRACT))
+        self.assertEqual(self.ingestion_store.list_events("bnb-smart-chain-mainnet"), [])
+
     def test_ingests_only_verified_mapped_contract_logs_and_commits_bounded_checkpoint(self):
         result = self.worker.run_once()
         self.assertEqual(result["events_inserted"], 1)

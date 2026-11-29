@@ -142,7 +142,7 @@ class OnChainStoreProtocolTests(unittest.TestCase):
             def get_checkpoint(self, *args): return None
             def commit_page(self, cursor_key, next_cursor, events): return {}
             def get_block_hash(self, *args): return None
-            def reconcile_block(self, network_id, block_number, canonical_hash): return 0
+            def reconcile_block(self, network_id, block_number, canonical_hash, *, provider, scope, expected_stored_hash): return 0
             def get_solana_slot_journal(self, *args): return {}
             def get_event(self, *args): return None
             def list_all_events(self, canonical_only=False): return []
@@ -166,7 +166,7 @@ class OnChainStoreProtocolTests(unittest.TestCase):
             def get_checkpoint(self, cursor_key): return None
             def commit_page(self, cursor_key, next_cursor, events, *, expected_cursor, scope_identity, allow_recanonicalized=False, canonical_blocks=(), canonical_slots=()): return {}
             def get_block_hash(self, network_id, provider, scope, block_number): return None
-            def reconcile_block(self, network_id, block_number, canonical_hash, *, provider, scope): return 0
+            def reconcile_block(self, network_id, block_number, canonical_hash, *, provider, scope, expected_stored_hash): return 0
             def get_solana_slot_journal(self, network_id, provider, scope, start_slot, end_slot): return {}
             def get_event(self, event_id, network_id, provider=None, scope=None): return None
             def list_all_events(self, canonical_only=False): return []

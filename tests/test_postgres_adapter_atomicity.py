@@ -110,28 +110,53 @@ class PostgresAdapterAtomicityTests(unittest.TestCase):
 
     def test_verified_onchain_observation_failure_rolls_back_mapping_insert(self):
         from dataclasses import replace
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
         from psycopg.errors import RaiseException
+        from layer1.onchain_ingestion import OnChainIngestionStore
         from layer1.onchain_postgres import PostgresOnChainStore
+        from tests.onchain_test_support import seed_accepted_observation_page
         from tests.test_onchain_intelligence import OnChainIntelligenceTests
+
         fixture = OnChainIntelligenceTests()
         fixture.setUp()
         mapping_id = "atomicity-mapping-" + self.suffix
         observation_id = "atomicity-observation-" + self.suffix
         mapping = replace(fixture.mapping, mapping_id=mapping_id)
         observation = replace(fixture.observation, observation_id=observation_id, mapping_id=mapping_id)
-        store = PostgresOnChainStore(DSN, engine=fixture.engine)
-        names = _install_failure_trigger(self.conn, "layer1_onchain_observations", self.suffix)
-        try:
-            with self.assertRaises(RaiseException):
-                store.save_verified(fixture.eligibility, mapping, observation)
-            self.assertIsNone(store.conn.execute("SELECT 1 FROM layer1_onchain_asset_mappings WHERE mapping_id=%s", (mapping_id,)).fetchone())
-            self.assertIsNone(store.conn.execute("SELECT 1 FROM layer1_onchain_observations WHERE observation_id=%s", (observation_id,)).fetchone())
-        finally:
-            _remove_failure_trigger(self.conn, "layer1_onchain_observations", names)
-            with store.conn.transaction():
-                store.conn.execute("DELETE FROM layer1_onchain_observations WHERE observation_id=%s", (observation_id,))
-                store.conn.execute("DELETE FROM layer1_onchain_asset_mappings WHERE mapping_id=%s", (mapping_id,))
-            store.close()
+
+        class ProvenanceSeedStore:
+            engine = fixture.engine
+
+            def save_verified(self, *args, **kwargs):
+                # Seed and sign the accepted ingestion page without persisting
+                # the mapping; the PostgreSQL adapter is the write under test.
+                return None
+
+        with TemporaryDirectory(prefix="onchain-atomicity-") as temp_dir:
+            ingestion = OnChainIngestionStore(str(Path(temp_dir) / "ingestion.sqlite"))
+            store = PostgresOnChainStore(DSN, engine=fixture.engine)
+            try:
+                provenance = seed_accepted_observation_page(
+                    ingestion, ProvenanceSeedStore(), fixture.eligibility, mapping, observation,
+                )
+                names = _install_failure_trigger(self.conn, "layer1_onchain_observations", self.suffix)
+                try:
+                    with self.assertRaises(RaiseException):
+                        store.save_verified(
+                            fixture.eligibility, mapping, observation,
+                            ingestion_store=ingestion, provenance=provenance,
+                        )
+                    self.assertIsNone(store.conn.execute("SELECT 1 FROM layer1_onchain_asset_mappings WHERE mapping_id=%s", (mapping_id,)).fetchone())
+                    self.assertIsNone(store.conn.execute("SELECT 1 FROM layer1_onchain_observations WHERE observation_id=%s", (observation_id,)).fetchone())
+                finally:
+                    _remove_failure_trigger(self.conn, "layer1_onchain_observations", names)
+                    with store.conn.transaction():
+                        store.conn.execute("DELETE FROM layer1_onchain_observations WHERE observation_id=%s", (observation_id,))
+                        store.conn.execute("DELETE FROM layer1_onchain_asset_mappings WHERE mapping_id=%s", (mapping_id,))
+            finally:
+                ingestion.close()
+                store.close()
 
 
 if __name__ == "__main__":

@@ -1,2 +1,5 @@
 # Optional Module 9 PostgreSQL runtime dependency.
 -r requirements-announcement-importer.txt
+
+# image_engine.py is imported by the media-ticket status recovery worker.
+Pillow>=10,<13

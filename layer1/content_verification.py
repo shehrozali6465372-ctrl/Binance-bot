@@ -14,6 +14,7 @@ from layer1.editorial_strategy import (
 
 
 _CONTENT_VERIFICATION_ISSUER_TOKEN = object()
+MAX_PUBLICATION_HASHTAGS = 5
 
 
 def _content_result_digest(result) -> str:
@@ -48,7 +49,7 @@ class ContentVerificationResult:
     approved_claim_ids: tuple[str, ...]
     reasons: tuple[str, ...]
     clean_content: str
-    validation_version: str = "content-verification-v2-claim-attribution"
+    validation_version: str = "content-verification-v3-hashtag-bound"
     _issuer_token: object = field(default=None, repr=False, compare=False)
     _payload_digest: str = field(default="", repr=False, compare=False)
 
@@ -222,6 +223,9 @@ class ContentVerificationEngine:
         if any(result is not None and result.state == "CONTRADICTED"
                for _, result in unresolved_pairs):
             reasons.add("CONTRADICTED_ASSET_CLAIM")
+        hashtag_count = len(re.findall(r"#[A-Za-z0-9_]+", content))
+        if hashtag_count > MAX_PUBLICATION_HASHTAGS:
+            reasons.add("HASHTAG_COUNT_EXCEEDS_PUBLICATION_LIMIT")
         cashtags = {
             match.upper() for match in re.findall(r"\$([A-Za-z0-9]{2,20})\b", content)
         }
