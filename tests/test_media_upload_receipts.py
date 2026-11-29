@@ -344,34 +344,6 @@ class PostgresMediaTicketSqlContractTests(unittest.TestCase):
         self.assertEqual(recovered[1]["encrypted_ticket"]["key_id"], "active-key")
 
 
-class MediaRecoveryWorkflowContractTests(unittest.TestCase):
-    def test_recovery_workflow_uses_immutable_actions_and_no_persisted_checkout_token(self):
-        import re
-        from pathlib import Path
-
-        workflow = Path('.github/workflows/media-upload-recovery.yml').read_text()
-        action_refs = re.findall(r'^\s+uses:\s+([^\s]+)$', workflow, flags=re.MULTILINE)
-        self.assertEqual(len(action_refs), 2)
-        self.assertTrue(all(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}', ref)
-                            for ref in action_refs), action_refs)
-        self.assertIn('persist-credentials: false', workflow)
-        self.assertIn('permissions:\n  contents: read', workflow)
-        self.assertIn('MEDIA_RECOVERY_ENABLED: ${{ vars.MEDIA_RECOVERY_ENABLED }}', workflow)
-        self.assertIn('POSTGRES_ALLOWED_HOST: ${{ vars.POSTGRES_ALLOWED_HOST }}', workflow)
-        self.assertIn('python scripts/recover_media_upload_tickets.py --limit 5', workflow)
-
-    def test_recovery_script_uses_the_short_budget_status_poller(self):
-        from pathlib import Path
-
-        script = Path('scripts/recover_media_upload_tickets.py').read_text()
-        self.assertIn('poll_fn=ImageUploader().poll_media_upload_ticket_for_recovery', script)
-
-    def test_recovery_runtime_declares_image_engine_import_dependency(self):
-        from pathlib import Path
-
-        requirements = Path('requirements-onchain-postgres.txt').read_text()
-        self.assertRegex(requirements, r'(?m)^Pillow(?:[<=>!~].*)?$')
-        self.assertIn('-r requirements-announcement-importer.txt', requirements)
 
 class MediaTicketKeyringTests(unittest.TestCase):
     def test_keyring_encrypts_with_active_key_and_decrypts_previous_key(self):

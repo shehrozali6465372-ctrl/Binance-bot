@@ -183,7 +183,7 @@ class PublisherSafetyTests(unittest.TestCase):
         self.assertIn("upload receipt", result.error.lower())
         opener.assert_not_called()
 
-    def test_publisher_accepts_only_exact_persisted_authorized_media_receipt(self):
+    def test_publisher_rejects_sqlite_only_media_receipt_for_publication(self):
         from layer1.content_generation import DraftStore
         image_hash = "e" * 64
         content = "Authorized image receipt success fixture"
@@ -200,22 +200,14 @@ class PublisherSafetyTests(unittest.TestCase):
             image_url=image_url,
         )
         self.assertTrue(receipt_id)
-        with patch("main._open_binance_publish_no_redirect") as substituted_opener:
-            substituted = self.publisher.publish(
-                coin, content, image_list=["https://bin.bnbstatic.com/substituted-image"],
-                authorization=authorization, image_hashes=hashes,
-            )
-        self.assertEqual(substituted.status, "FAILED_CONFIRMED")
-        self.assertIn("upload receipt", substituted.error.lower())
-        substituted_opener.assert_not_called()
-        response = FakeResponse({"code": "000000", "data": {"id": "mock-receipt-post"}})
-        with patch("main._open_binance_publish_no_redirect", return_value=response) as opener:
+        with patch("main._open_binance_publish_no_redirect") as opener:
             result = self.publisher.publish(
                 coin, content, image_list=[image_url],
                 authorization=authorization, image_hashes=hashes,
             )
-        self.assertEqual(result.status, "PUBLISHED_CONFIRMED")
-        self.assertEqual(json.loads(opener.call_args.args[0].data.decode())["imageList"], [image_url])
+        self.assertEqual(result.status, "FAILED_CONFIRMED")
+        self.assertIn("durable PostgreSQL", result.error)
+        opener.assert_not_called()
 
     def test_authorized_media_retry_reuses_real_sqlite_receipt_without_second_upload(self):
         import hashlib

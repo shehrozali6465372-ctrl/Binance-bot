@@ -118,6 +118,8 @@ class FakeStore:
     def load_media_upload_receipt(self, authorization_id, image_hash): return {"authorization_id": authorization_id, "image_hash": image_hash}
     def claim_media_upload_intent(self, **kwargs): self.calls.append(("media_intent_claim", kwargs)); return {"status":"CLAIMED","fencing_token":1}
     def mark_media_upload_started(self, **kwargs): self.calls.append(("media_intent_start", kwargs)); return True
+    def save_media_upload_ticket(self, **kwargs): self.calls.append(("media_ticket", kwargs)); return True
+    def mark_media_upload_put_acknowledged(self, **kwargs): self.calls.append(("media_put_ack", kwargs)); return True
     def load_latest_text_validation(self, *args): return {"status": "PASS"}
     def load_latest_visual_validation(self, *args): return {"status": "PASS"}
     def load_latest_draft(self, *args): return {"draft_id": "draft"}
@@ -169,6 +171,12 @@ class PostgresRuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(adapter.latest_text_validation("a"), "PASS")
         self.assertEqual(adapter.visual_validation("a", "b"), "PASS")
         self.assertEqual(adapter.load_latest("draft-key")["draft_id"], "draft")
+
+    def test_draft_adapter_exposes_ticket_persistence_and_put_acknowledgement(self):
+        adapter = PostgresDraftStore(self.store)
+        self.assertTrue(adapter.save_media_upload_ticket(authorization_id="auth", image_hash="hash"))
+        self.assertTrue(adapter.mark_media_upload_put_acknowledged(authorization_id="auth", image_hash="hash"))
+        self.assertEqual([call[0] for call in self.store.calls], ["media_ticket", "media_put_ack"])
 
     def test_no_event_authorization_is_rejected_when_postgres_lifecycle_record_exists(self):
         authorization = type("Authorization", (), {

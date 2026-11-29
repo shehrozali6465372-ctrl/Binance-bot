@@ -18,14 +18,16 @@ from layer1.media_ticket_recovery import reconcile_in_flight_media_uploads
 from layer1.publication_postgres import PostgresPublicationStore, verify_publication_postgres_migrations
 
 
-def validate_media_recovery_target(dsn: str, allowed_host: str) -> None:
-    """Fail closed unless the recovery DSN is the verified production Neon target."""
+def validate_media_recovery_target(dsn: str, allowed_host: str, allowed_database: str) -> None:
+    """Fail closed unless the recovery DSN matches the explicitly configured publication database and host allowlists."""
     try:
         info = conninfo_to_dict(dsn)
     except Exception:
         raise RuntimeError("production database connection settings are invalid") from None
-    if info.get("dbname") != "binance_bot_production":
-        raise RuntimeError("media recovery requires the exact production database")
+    if not isinstance(allowed_database, str) or not allowed_database.strip():
+        raise RuntimeError("media recovery database allowlist is required")
+    if info.get("dbname") != allowed_database:
+        raise RuntimeError("media recovery database allowlist mismatch")
     host = info.get("host", "")
     if not allowed_host or host != allowed_host:
         raise RuntimeError("media recovery database host allowlist mismatch")
@@ -44,8 +46,8 @@ def validate_media_recovery_target(dsn: str, allowed_host: str) -> None:
         if not conn.pgconn.ssl_in_use:
             raise RuntimeError("media recovery client TLS is not active")
         row = conn.execute("SELECT current_database()").fetchone()
-        if not row or row[0] != "binance_bot_production":
-            raise RuntimeError("connected database identity is not the production database")
+        if not row or row[0] != allowed_database:
+            raise RuntimeError("connected database identity does not match the configured allowlist")
     finally:
         conn.close()
 
@@ -75,11 +77,12 @@ def main(argv=None) -> int:
     dsn = os.environ.get("POSTGRES_DSN", "")
     api_key = os.environ.get("SQUARE_API_KEY", "")
     allowed_host = os.environ.get("POSTGRES_ALLOWED_HOST", "")
-    if not dsn.strip() or not api_key.strip() or not allowed_host.strip():
-        print("media recovery blocked: POSTGRES_DSN, POSTGRES_ALLOWED_HOST and SQUARE_API_KEY are required", file=sys.stderr)
+    allowed_database = os.environ.get("POSTGRES_ALLOWED_DATABASE", "")
+    if not dsn.strip() or not api_key.strip() or not allowed_host.strip() or not allowed_database.strip():
+        print("media recovery blocked: POSTGRES_DSN, POSTGRES_ALLOWED_HOST, POSTGRES_ALLOWED_DATABASE and SQUARE_API_KEY are required", file=sys.stderr)
         return 2
     try:
-        validate_media_recovery_target(dsn, allowed_host)
+        validate_media_recovery_target(dsn, allowed_host, allowed_database)
         cipher = media_ticket_cipher_from_env()
         verify_publication_postgres_migrations(dsn)
         store = PostgresPublicationStore(dsn)

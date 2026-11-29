@@ -1263,6 +1263,21 @@ class ImageUploader:
             LOGGER.warning("Storage upload FAILED: %s", type(e).__name__)
             return False
 
+def _is_postgres_media_connection_failure(exc: BaseException) -> bool:
+    """Keep psycopg transport/session failures distinguishable for scheduler recovery."""
+    try:
+        import psycopg
+    except ImportError:
+        return False
+    return isinstance(exc, (psycopg.OperationalError, psycopg.InterfaceError))
+
+
+def _raise_media_store_failure(exc: Exception, message: str) -> None:
+    if _is_postgres_media_connection_failure(exc):
+        raise exc
+    raise ValueError(message) from None
+
+
 def upload_authorized_image(
     *,
     authorization,
@@ -1334,16 +1349,16 @@ def upload_authorized_image(
         current_visual_pass = visual_validation_check(
             authorization.content_hash, actual_image_hash,
         )
-    except Exception:
-        raise ValueError("latest persisted visual validation is unavailable or ambiguous") from None
+    except Exception as exc:
+        _raise_media_store_failure(exc, "latest persisted visual validation is unavailable or ambiguous")
     if current_visual_pass is not True:
         raise ValueError("latest persisted visual validation is not current PASS")
     try:
         existing_receipt = media_receipt_loader(
             authorization.authorization_id, actual_image_hash,
         )
-    except Exception:
-        raise ValueError("persisted media upload receipt recovery is unavailable or ambiguous") from None
+    except Exception as exc:
+        _raise_media_store_failure(exc, "persisted media upload receipt recovery is unavailable or ambiguous")
     if existing_receipt is not None:
         if not isinstance(existing_receipt, dict):
             raise ValueError("persisted media upload receipt is malformed")
@@ -1373,8 +1388,8 @@ def upload_authorized_image(
             owner_token=owner_token,
             lease_seconds=60,
         )
-    except Exception:
-        raise ValueError("durable media upload intent claim is unavailable or ambiguous") from None
+    except Exception as exc:
+        _raise_media_store_failure(exc, "durable media upload intent claim is unavailable or ambiguous")
     if not isinstance(claim, dict):
         raise ValueError("durable media upload intent claim returned a malformed result")
     if claim.get("status") != "CLAIMED":
@@ -1406,8 +1421,8 @@ def upload_authorized_image(
                     owner_token=owner_token, fencing_token=fencing_token,
                     encrypted_ticket=envelope, key_id=media_ticket_cipher.key_id,
                 )
-            except Exception:
-                raise ValueError("encrypted media ticket persistence failed before storage PUT") from None
+            except Exception as exc:
+                _raise_media_store_failure(exc, "encrypted media ticket persistence failed before storage PUT")
             if saved is not True:
                 raise ValueError("media upload ownership was lost before ticket persistence")
             try:
@@ -1415,8 +1430,8 @@ def upload_authorized_image(
                     authorization_id=authorization.authorization_id, image_hash=actual_image_hash,
                     owner_token=owner_token, fencing_token=fencing_token,
                 )
-            except Exception:
-                raise ValueError("durable media upload start transition is unavailable") from None
+            except Exception as exc:
+                _raise_media_store_failure(exc, "durable media upload start transition is unavailable")
             if started is not True:
                 raise ValueError("durable media upload ownership was lost before provider PUT")
             if put_fn(snapshot_path, presign["presigned_url"]) is not True:
@@ -1435,8 +1450,8 @@ def upload_authorized_image(
                     authorization_id=authorization.authorization_id, image_hash=actual_image_hash,
                     owner_token=owner_token, fencing_token=fencing_token,
                 )
-            except Exception:
-                raise ValueError("durable media upload start transition is unavailable") from None
+            except Exception as exc:
+                _raise_media_store_failure(exc, "durable media upload start transition is unavailable")
             if started is not True:
                 raise ValueError("durable media upload ownership was lost before provider upload")
             image_url = upload_fn(snapshot_path, api_key)

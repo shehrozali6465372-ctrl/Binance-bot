@@ -92,7 +92,8 @@ class PostgresDraftStore:
     def __init__(self, store):
         required = ("save_draft", "save_text_validation", "save_visual_validation", "save_image_artifact",
                     "save_media_upload_receipt", "load_media_upload_receipt",
-                    "claim_media_upload_intent", "mark_media_upload_started")
+                    "claim_media_upload_intent", "mark_media_upload_started",
+                    "save_media_upload_ticket", "mark_media_upload_put_acknowledged")
         if any(not callable(getattr(store, name, None)) for name in required):
             raise TypeError("PostgreSQL publication store is required")
         self.store = store
@@ -123,6 +124,12 @@ class PostgresDraftStore:
 
     def mark_media_upload_started(self, **kwargs):
         return self.store.mark_media_upload_started(**kwargs)
+
+    def save_media_upload_ticket(self, **kwargs):
+        return self.store.save_media_upload_ticket(**kwargs)
+
+    def mark_media_upload_put_acknowledged(self, **kwargs):
+        return self.store.mark_media_upload_put_acknowledged(**kwargs)
 
     def latest_text_validation(self, draft_hash):
         record = self.store.load_latest_text_validation(draft_hash)
