@@ -1920,6 +1920,13 @@ class OnChainProviderTests(unittest.TestCase):
         xrpl_transport = xrpl._transport_factory("https://xrpl-mainnet.core.chainstack.com/key", 10)
         self.assertEqual(xrpl_transport._max_response_bytes, 4096)
 
+    def test_provider_from_env_rejects_response_limit_above_approved_eight_mib(self):
+        with self.assertRaisesRegex(ValueError, "8 MiB ceiling"):
+            AlchemyReadOnlyAdapter.from_env({
+                "ALCHEMY_API_KEY": "test-key",
+                "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES": str(8 * 1024 * 1024 + 1),
+            })
+
     def test_provider_from_env_rejects_non_positive_or_non_integer_response_limits(self):
         for value in ("0", "-1", "1.5", "1e6", ""):
             with self.subTest(value=value):

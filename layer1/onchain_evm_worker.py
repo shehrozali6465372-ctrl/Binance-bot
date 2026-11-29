@@ -141,7 +141,7 @@ class EvmTransferIngestionWorker:
                 detected_blocks += 1
                 count = self.ingestion_store.reconcile_block(
                     mapping.network_id, height, header["hash"].lower(),
-                    provider="alchemy", scope=scope,
+                    provider="alchemy", scope=scope, expected_stored_hash=stored_hash,
                 )
                 changed += count
                 if earliest_changed is None:
@@ -303,6 +303,11 @@ class EvmTransferIngestionWorker:
                         raise ProviderTransportError(
                             "INVALID_PROVIDER_DATA",
                             "provider EVM transfer log contains malformed identity, address, amount, index or flag fields",
+                        )
+                    if record.removed:
+                        raise ProviderTransportError(
+                            "EVM_REMOVED_LOG",
+                            "provider returned a removed EVM log in a finalized transfer page",
                         )
                     if (record.network_id != mapping.network_id
                             or record.contract_address.lower() != mapping.contract_address.lower()

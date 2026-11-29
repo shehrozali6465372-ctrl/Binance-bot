@@ -124,7 +124,8 @@ class BitcoinAddressIngestionWorker:
             if stored.lower() != header["hash"].lower():
                 detected += 1
                 tombstoned += self.ingestion_store.reconcile_block(
-                    "bitcoin-mainnet", height, header["hash"].lower(), provider="alchemy", scope=scope)
+                    "bitcoin-mainnet", height, header["hash"].lower(), provider="alchemy", scope=scope,
+                    expected_stored_hash=stored)
                 if earliest is None:
                     earliest = height
         return tombstoned, earliest, detected
@@ -169,16 +170,41 @@ class BitcoinAddressIngestionWorker:
                     page_number = 1
                     range_start = range_end = None
                 else:
-                    if not isinstance(cursor, dict) or isinstance(cursor.get("next_block"), bool) or not isinstance(cursor.get("next_block"), int):
+                    if (not isinstance(cursor, dict)
+                            or cursor.get("mapping_id") != mapping.mapping_id
+                            or cursor.get("network_id") != "bitcoin-mainnet"
+                            or cursor.get("address") != address
+                            or isinstance(cursor.get("minimum_confirmations"), bool)
+                            or not isinstance(cursor.get("minimum_confirmations"), int)
+                            or cursor.get("minimum_confirmations") != self.minimum_confirmations
+                            or isinstance(cursor.get("next_block"), bool)
+                            or not isinstance(cursor.get("next_block"), int)
+                            or cursor.get("next_block") < initial
+                            or isinstance(cursor.get("observed_tip_height"), bool)
+                            or not isinstance(cursor.get("observed_tip_height"), int)
+                            or cursor.get("observed_tip_height") <= 0
+                            or isinstance(cursor.get("total_pages"), bool)
+                            or not isinstance(cursor.get("total_pages"), int)
+                            or cursor.get("total_pages") < 0):
                         raise ValueError("stored Bitcoin checkpoint is malformed")
                     next_block = cursor["next_block"]
                     range_start, range_end = cursor.get("from_block"), cursor.get("to_block")
                     page_number = cursor.get("page", 1)
-                    if range_start is not None and (
+                    total_pages = cursor.get("total_pages")
+                    if range_start is None:
+                        if (range_end is not None or page_number != 1
+                                or isinstance(page_number, bool)
+                                or not isinstance(page_number, int)):
+                            raise ValueError("stored Bitcoin page checkpoint is malformed")
+                    elif (
                         isinstance(range_start, bool) or not isinstance(range_start, int)
                         or isinstance(range_end, bool) or not isinstance(range_end, int)
-                        or not range_start <= range_end or isinstance(page_number, bool)
-                        or not isinstance(page_number, int) or page_number < 1
+                        or not initial <= range_start <= next_block <= range_end
+                        or range_end - range_start + 1 > self.max_blocks_per_run
+                        or isinstance(page_number, bool) or not isinstance(page_number, int)
+                        or page_number < 2
+                        or isinstance(total_pages, bool) or not isinstance(total_pages, int)
+                        or total_pages < page_number
                     ):
                         raise ValueError("stored Bitcoin page checkpoint is malformed")
                 reorg_tombstones, rewind, reorg_blocks = self._reconcile(address, next_block, initial)
@@ -186,7 +212,13 @@ class BitcoinAddressIngestionWorker:
                 summary["reorg_blocks_detected"] += reorg_blocks
                 if rewind is not None:
                     next_block, range_start, range_end, page_number = rewind, None, None, 1
-                    rewind_cursor = {"next_block": rewind, "reorg_rewind": True}
+                    rewind_cursor = {
+                        "mapping_id": mapping.mapping_id, "network_id": "bitcoin-mainnet",
+                        "address": address, "next_block": rewind,
+                        "minimum_confirmations": self.minimum_confirmations,
+                        "observed_tip_height": tip, "total_pages": 0,
+                        "reorg_rewind": True,
+                    }
                     self.ingestion_store.commit_page(
                         cursor_key, rewind_cursor, (), expected_cursor=cursor,
                         scope_identity=("bitcoin-mainnet", "alchemy", scope))
@@ -229,7 +261,7 @@ class BitcoinAddressIngestionWorker:
                         summary["reorg_blocks_detected"] += 1
                         summary["reorg_events_tombstoned"] += self.ingestion_store.reconcile_block(
                             "bitcoin-mainnet", height, header["hash"].lower(),
-                            provider="alchemy", scope=scope)
+                            provider="alchemy", scope=scope, expected_stored_hash=prior_hash)
                         active_range_changed = True
                 if active_range_changed:
                     page_number = 1

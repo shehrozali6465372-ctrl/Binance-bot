@@ -14,7 +14,9 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from .onchain import OnChainAssetMapping
-from .onchain_ingestion import OnChainFinalitySnapshot, normalize_xrpl_payment
+from .onchain_ingestion import (
+    MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES, OnChainFinalitySnapshot, normalize_xrpl_payment,
+)
 from .onchain_providers import (
     ProviderTransportError, XrplAccountTransaction, is_valid_xrpl_classic_address,
     is_valid_xrpl_issued_currency_code,
@@ -80,7 +82,10 @@ class XrplIssuedCurrencyIngestionWorker:
     @staticmethod
     def _marker_key(marker, *, reason_code="INVALID_CHECKPOINT") -> str:
         try:
-            return json.dumps(marker, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            encoded = json.dumps(marker, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            if len(encoded.encode("utf-8")) > MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES:
+                raise ProviderTransportError(reason_code, "XRPL pagination marker exceeds 4 KiB")
+            return encoded
         except (TypeError, ValueError, RecursionError):
             raise ProviderTransportError(
                 reason_code, "XRPL pagination marker is not finite JSON-compatible data",
@@ -137,7 +142,7 @@ class XrplIssuedCurrencyIngestionWorker:
                 changed_ledgers += 1
                 changed_events += self.ingestion_store.reconcile_block(
                     "xrpl-mainnet", ledger_index, header["hash"].lower(),
-                    provider="chainstack", scope=scope,
+                    provider="chainstack", scope=scope, expected_stored_hash=stored_hash,
                 )
                 if earliest is None:
                     earliest = ledger_index
@@ -284,7 +289,8 @@ class XrplIssuedCurrencyIngestionWorker:
                     if stored_hash is not None and stored_hash.lower() != header["hash"].lower():
                         summary["reorg_ledgers_detected"] += 1
                         summary["reorg_events_tombstoned"] += self.ingestion_store.reconcile_block(
-                            "xrpl-mainnet", index, header["hash"].lower(), provider="chainstack", scope=scope)
+                            "xrpl-mainnet", index, header["hash"].lower(), provider="chainstack", scope=scope,
+                            expected_stored_hash=stored_hash)
                         if active_rewind is None:
                             active_rewind = index
                 marker = checkpoint.get("marker")

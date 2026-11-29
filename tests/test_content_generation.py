@@ -98,11 +98,25 @@ class DraftStoreTests(unittest.TestCase):
         self.store.save_text_validation(
             draft_hash=draft.content_hash, status="PASS", reasons=(),
             validation_version="content-verification-v2-claim-attribution",
-            verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result("$ABC market update."),
+            verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(
+                "$ABC market update.", approved_claim_ids=("a" * 64, "b" * 64),
+            ),
         )
         self.assertEqual(self.store.latest_text_validation(draft.content_hash), "PASS")
         changed_hash = "f" * 64
         self.assertIsNone(self.store.latest_text_validation(changed_hash))
+
+    def test_text_validation_rejects_claim_ids_that_differ_from_persisted_draft(self):
+        from tests.evidence_fixtures import verifier_issued_content_result
+
+        content = "$ABC market update."
+        draft = self.store.save_draft(content, **self.args)
+        result = verifier_issued_content_result(content)
+        with self.assertRaisesRegex(ValueError, "approved claim IDs do not match persisted draft"):
+            self.store.save_text_validation(
+                draft_hash=draft.content_hash, status="PASS", reasons=(),
+                validation_version=result.validation_version, verification_result=result,
+            )
 
     def test_public_text_validation_store_rejects_caller_asserted_pass(self):
         draft = self.store.save_draft("$ABC market update.", **self.args)
@@ -261,11 +275,14 @@ class DraftStoreTests(unittest.TestCase):
     def test_validation_sequence_never_reuses_a_committed_value_after_record_deletion(self):
         import hashlib
         draft_content = "validation sequence fixture"
-        draft_hash = hashlib.sha256(draft_content.encode()).hexdigest()
+        draft = self.store.save_draft(draft_content, **self.args)
+        draft_hash = draft.content_hash
         first_id = self.store.save_text_validation(
             draft_hash=draft_hash, status="PASS", reasons=(),
             validation_version="content-verification-v2-claim-attribution",
-            verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(draft_content),
+            verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(
+                draft_content, approved_claim_ids=self.args["approved_claim_ids"],
+            ),
         )
         first_sequence = self.store.connection.execute(
             "SELECT validation_sequence FROM content_draft_validation_results WHERE validation_id=?",

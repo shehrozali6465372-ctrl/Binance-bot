@@ -169,11 +169,16 @@ def _reject_nonstandard_json_constant(value):
     raise ValueError("provider JSON contains a non-standard numeric constant")
 
 
+MAX_ONCHAIN_PROVIDER_RESPONSE_BYTES = 8 * 1024 * 1024
+
 def _max_provider_response_bytes_from_env(environ=os.environ) -> int:
     raw = environ.get("ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES", "")
     if not isinstance(raw, str) or re.fullmatch(r"[1-9][0-9]*", raw.strip()) is None:
         raise ValueError("ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES must be an explicit positive integer")
-    return int(raw.strip())
+    value = int(raw.strip())
+    if value > MAX_ONCHAIN_PROVIDER_RESPONSE_BYTES:
+        raise ValueError("ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES cannot exceed the approved 8 MiB ceiling")
+    return value
 
 
 def _read_bounded_response(response, max_response_bytes: int) -> bytes:

@@ -84,3 +84,4 @@ jobs:
           tests.test_publication_postgres
           tests.test_scheduled_postgres_acceptance
           tests.test_module4_announcement_importer_postgres
+          tests.test_opportunity_registry_resolution

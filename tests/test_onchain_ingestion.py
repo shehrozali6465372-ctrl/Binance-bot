@@ -26,6 +26,59 @@ def captured_batch(*receipts):
 
 
 class OnChainIngestionStoreTests(unittest.TestCase):
+
+    def test_oversized_persisted_checkpoint_is_rejected_on_read(self):
+        from layer1.onchain_ingestion import MAX_ONCHAIN_CHECKPOINT_BYTES
+        key = "corrupt-oversized-checkpoint"
+        oversized = json.dumps({"opaque": "x" * MAX_ONCHAIN_CHECKPOINT_BYTES})
+        self.store.conn.execute(
+            "INSERT INTO layer1_onchain_ingestion_checkpoints(cursor_key, cursor_json, updated_at) VALUES (?, ?, ?)",
+            (key, oversized, "2026-11-28T00:00:00+00:00"),
+        )
+        self.store.conn.commit()
+        with self.assertRaisesRegex(ValueError, "persisted checkpoint exceeds configured byte limit"):
+            self.store.get_checkpoint(key)
+
+    def test_page_material_and_receipts_over_sixteen_mib_roll_back_checkpoint(self):
+        from layer1.onchain_ingestion import MAX_ONCHAIN_PAGE_MATERIAL_BYTES
+        identity = ("bnb-smart-chain-mainnet", "alchemy", "contract:0x" + "1" * 40)
+        receipt = ProviderResponseReceipt(
+            sequence=1, provider="alchemy", network_id=identity[0],
+            method="eth_getLogs", request_sha256="a" * 64,
+            response_sha256="b" * 64, response_bytes=128, http_status=200,
+            received_at="2026-11-26T12:00:00+00:00",
+            endpoint_profile_sha256="ae9831d8c7fdd434108aa17b839f42f5c0ae1ce57069587a04bc0983e422252a",
+        )
+        observation = {
+            "observation_id": "obs-large-page", "mapping_id": "example-bnb-v1",
+            "asset_id": "coingecko:example", "network_id": identity[0],
+            "chain_id": "56", "provider": "alchemy", "endpoint_id": "alchemy:bnb-smart-chain-mainnet",
+            "observation_type": "TRANSFER", "block_height": 100,
+            "block_hash": "0x" + "b" * 64, "transaction_hash": "0x" + "a" * 64,
+            "block_time": "2026-11-11T12:00:00+00:00", "observed_at": "2026-11-11T12:00:01+00:00",
+            "finality": "FINALIZED", "finality_reference": "finalized", "scope": identity[2],
+            "padding": "x" * (MAX_ONCHAIN_PAGE_MATERIAL_BYTES + 1),
+        }
+        with self.assertRaisesRegex(ValueError, "ingestion page material exceeds configured byte limit"):
+            self.store.commit_page(
+                "oversized-page-material", {"next_block": 101}, (), expected_cursor=None,
+                scope_identity=identity, provider_receipts=captured_batch(receipt),
+                provider_observations=(observation,), canonical_blocks=({
+                    "network_id": identity[0], "provider": identity[1], "scope": identity[2],
+                    "block_number": 100, "block_hash": observation["block_hash"],
+                    "block_time": observation["block_time"],
+                },),
+            )
+        self.assertIsNone(self.store.get_checkpoint("oversized-page-material"))
+        self.assertEqual(self.store.list_ingestion_pages(), ())
+
+    def test_checkpoint_json_over_one_mib_is_rejected_before_persistence(self):
+        from layer1.onchain_ingestion import MAX_ONCHAIN_CHECKPOINT_BYTES
+        oversized = {"opaque": "x" * MAX_ONCHAIN_CHECKPOINT_BYTES}
+        with self.assertRaisesRegex(ValueError, "checkpoint exceeds configured byte limit"):
+            self.store.commit_page("oversized-checkpoint", oversized, (), expected_cursor=None)
+        self.assertIsNone(self.store.get_checkpoint("oversized-checkpoint"))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = OnChainIngestionStore(os.path.join(self.tmp.name, "ingestion.sqlite3"))
@@ -48,6 +101,88 @@ class OnChainIngestionStoreTests(unittest.TestCase):
             observed_at="2026-11-11T12:00:01+00:00",
             canonical_status=status, provenance="eth_getLogs",
         )
+
+    def test_existing_sqlite_lifecycle_foreign_key_migrates_from_acceptance_to_page(self):
+        database = os.path.join(self.tmp.name, "legacy-lifecycle.sqlite3")
+        legacy = OnChainIngestionStore(database)
+        legacy.commit_page("legacy-signed", {"next": 1}, (), expected_cursor=None)
+        signed_page_id = legacy.conn.execute(
+            "SELECT page_id FROM layer1_onchain_ingestion_pages WHERE cursor_key=?",
+            ("legacy-signed",),
+        ).fetchone()[0]
+        legacy.conn.execute(
+            """INSERT INTO layer1_onchain_ingestion_page_acceptances
+               (page_id, cursor_key, key_id, payload_sha256, payload_json, signature, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (signed_page_id, "legacy-signed", "legacy-key", "a" * 64, "{}", "b" * 64,
+             "2026-11-28T00:00:00+00:00"),
+        )
+        preserved_evidence = '[{"kind":"CANONICAL_BLOCK","height":10}]'
+        legacy.conn.execute(
+            """INSERT INTO layer1_onchain_ingestion_page_acceptance_lifecycle
+               (page_id, status, reason_code, affected_evidence_json, invalidated_at)
+               VALUES (?, 'INVALIDATED', 'CANONICAL_EVIDENCE_REORGED', ?, ?)""",
+            (signed_page_id, preserved_evidence, "2026-11-28T00:01:00+00:00"),
+        )
+        legacy.conn.commit()
+        legacy.conn.execute("PRAGMA foreign_keys=OFF")
+        legacy.conn.execute("BEGIN IMMEDIATE")
+        legacy.conn.execute("ALTER TABLE layer1_onchain_ingestion_page_acceptance_lifecycle "
+                            "RENAME TO lifecycle_new")
+        legacy.conn.execute("""CREATE TABLE layer1_onchain_ingestion_page_acceptance_lifecycle (
+            page_id TEXT PRIMARY KEY REFERENCES layer1_onchain_ingestion_page_acceptances(page_id),
+            status TEXT NOT NULL CHECK (status = 'INVALIDATED'),
+            reason_code TEXT NOT NULL CHECK (reason_code = 'CANONICAL_EVIDENCE_REORGED'),
+            affected_evidence_json TEXT NOT NULL, invalidated_at TEXT NOT NULL
+        )""")
+        legacy.conn.execute(
+            """INSERT INTO layer1_onchain_ingestion_page_acceptance_lifecycle
+               SELECT page_id, status, reason_code, affected_evidence_json, invalidated_at
+               FROM lifecycle_new"""
+        )
+        legacy.conn.execute("DROP TABLE lifecycle_new")
+        legacy.conn.commit()
+        legacy.conn.execute("PRAGMA foreign_keys=ON")
+        legacy.close()
+
+        migrated = OnChainIngestionStore(database)
+        try:
+            foreign_keys = migrated.conn.execute(
+                "PRAGMA foreign_key_list(layer1_onchain_ingestion_page_acceptance_lifecycle)"
+            ).fetchall()
+            self.assertEqual({row[2] for row in foreign_keys}, {"layer1_onchain_ingestion_pages"})
+            status_index = migrated.conn.execute(
+                "SELECT tbl_name, sql FROM sqlite_master WHERE type='index' "
+                "AND name='idx_onchain_page_acceptance_lifecycle_status'"
+            ).fetchone()
+            self.assertIsNotNone(status_index, "lifecycle status index must survive FK migration")
+            self.assertEqual(status_index[0], "layer1_onchain_ingestion_page_acceptance_lifecycle")
+            self.assertIn("status, invalidated_at, page_id", status_index[1])
+            preserved = migrated.conn.execute(
+                """SELECT status, reason_code, affected_evidence_json, invalidated_at
+                   FROM layer1_onchain_ingestion_page_acceptance_lifecycle WHERE page_id=?""",
+                (signed_page_id,),
+            ).fetchone()
+            self.assertEqual(preserved, (
+                "INVALIDATED", "CANONICAL_EVIDENCE_REORGED", preserved_evidence,
+                "2026-11-28T00:01:00+00:00",
+            ))
+            migrated.commit_page("legacy-unsigned", {"next": 1}, (), expected_cursor=None)
+            unsigned_page_id = migrated.conn.execute(
+                "SELECT page_id FROM layer1_onchain_ingestion_pages WHERE cursor_key=?",
+                ("legacy-unsigned",),
+            ).fetchone()[0]
+            migrated.conn.execute(
+                """INSERT INTO layer1_onchain_ingestion_page_acceptance_lifecycle
+                   (page_id, status, reason_code, affected_evidence_json, invalidated_at)
+                   VALUES (?, 'INVALIDATED', 'CANONICAL_EVIDENCE_REORGED', ?, ?)""",
+                (unsigned_page_id, preserved_evidence, "2026-11-28T00:02:00+00:00"),
+            )
+            self.assertEqual(migrated.conn.execute(
+                "SELECT COUNT(*) FROM layer1_onchain_ingestion_page_acceptance_lifecycle"
+            ).fetchone()[0], 2)
+        finally:
+            migrated.close()
 
     def test_sqlite_quarantine_rejects_boolean_raw_slot_alias(self):
         from tests.test_solana_normalization import BLOCKHASH, SIGNATURE
@@ -169,6 +304,35 @@ class OnChainIngestionStoreTests(unittest.TestCase):
         self.assertEqual(result, {"inserted": 1, "duplicates": 0, "tombstoned": 0})
         self.assertEqual(self.store.get_checkpoint("alchemy:bnb-smart-chain-mainnet:contract-1"), cursor)
         self.assertEqual(len(self.store.list_events("bnb-smart-chain-mainnet")), 1)
+
+    def test_page_commit_rolls_back_event_page_and_block_when_checkpoint_write_fails(self):
+        key = "atomic-checkpoint-failure"
+        event = self.event()
+        block = {
+            "network_id": event.network_id, "provider": event.provider,
+            "scope": event.scope, "block_number": event.block_number,
+            "block_hash": event.block_hash, "block_time": event.block_time,
+        }
+        self.store.conn.execute("""CREATE TRIGGER reject_checkpoint_insert
+            BEFORE INSERT ON layer1_onchain_ingestion_checkpoints
+            BEGIN SELECT RAISE(ABORT, 'injected checkpoint persistence failure'); END""")
+        self.store.conn.commit()
+
+        with self.assertRaisesRegex(Exception, "injected checkpoint persistence failure"):
+            self.store.commit_page(
+                key, {"next_block": 101}, [event], expected_cursor=None,
+                scope_identity=(event.network_id, event.provider, event.scope),
+                canonical_blocks=(block,),
+            )
+
+        self.assertIsNone(self.store.get_checkpoint(key))
+        self.assertIsNone(self.store.get_event(event.event_id, event.network_id, event.provider, event.scope))
+        self.assertEqual(self.store.conn.execute(
+            "SELECT COUNT(*) FROM layer1_onchain_ingestion_pages WHERE cursor_key=?", (key,),
+        ).fetchone()[0], 0)
+        self.assertIsNone(self.store.get_block_hash(
+            event.network_id, event.provider, event.scope, event.block_number,
+        ))
 
     def test_ingestion_store_rejects_caller_constructed_provider_receipt_tuple(self):
         key = "alchemy:bnb-smart-chain:contract-1"
@@ -824,10 +988,45 @@ class OnChainIngestionStoreTests(unittest.TestCase):
         self.assertEqual(saved.canonical_status, "REORGED")
         self.assertEqual(self.store.list_events(removed.network_id, canonical_only=True), [])
 
+    def test_stale_reorg_observation_cannot_tombstone_events_after_newer_canonical_hash_is_committed(self):
+        event = self.event(block_hash="0x" + "b" * 64)
+        identity = (event.network_id, event.provider, event.scope)
+        block = {
+            "network_id": event.network_id, "provider": event.provider,
+            "scope": event.scope, "block_number": event.block_number,
+            "block_hash": event.block_hash, "block_time": event.block_time,
+        }
+        self.store.commit_page(
+            "concurrent-reorg", {"next_block": 101}, [event],
+            expected_cursor=None, scope_identity=identity, canonical_blocks=(block,),
+        )
+
+        # A delayed worker still believes the canonical hash changed to C, but
+        # another worker has already committed the newer canonical hash B.
+        with self.assertRaisesRegex(RuntimeError, "canonical block changed"):
+            self.store.reconcile_block(
+                event.network_id, event.block_number, "0x" + "c" * 64,
+                provider=event.provider, scope=event.scope,
+                expected_stored_hash="0x" + "a" * 64,
+            )
+
+        saved = self.store.get_event(event.event_id, event.network_id, event.provider, event.scope)
+        self.assertEqual(saved.canonical_status, "CANONICAL")
+        self.assertEqual(
+            self.store.get_block_hash(*identity, event.block_number), event.block_hash,
+        )
+
     def test_canonical_block_reconciliation_marks_orphaned_events_reorged(self):
         event = self.event()
-        self.store.commit_page("cursor", {"next": None}, [event], expected_cursor=self.store.get_checkpoint("cursor"))
-        changed = self.store.reconcile_block(event.network_id, 100, "0x" + "c" * 64)
+        block = {"network_id": event.network_id, "provider": event.provider,
+                 "scope": event.scope, "block_number": event.block_number,
+                 "block_hash": event.block_hash, "block_time": event.block_time}
+        self.store.commit_page("cursor", {"next": None}, [event], expected_cursor=None,
+                               scope_identity=(event.network_id, event.provider, event.scope),
+                               canonical_blocks=(block,))
+        changed = self.store.reconcile_block(
+            event.network_id, 100, "0x" + "c" * 64, provider=event.provider,
+            scope=event.scope, expected_stored_hash=event.block_hash)
         self.assertEqual(changed, 1)
         self.assertEqual(self.store.get_event(event.event_id, event.network_id).canonical_status, "REORGED")
 
@@ -889,6 +1088,73 @@ class OnChainIngestionStoreTests(unittest.TestCase):
 
 
 
+    def test_solana_reorg_compare_and_set_preserves_case_sensitive_base58_hash_identity(self):
+        key = "solana:base58-cas"
+        identity = ("solana-mainnet", "alchemy", "address:11111111111111111111111111111111")
+        stored_hash = "A" * 43
+        case_folded_alias = "a" * 43
+        self.assertEqual(len(__import__("layer1.onchain_ingestion", fromlist=["_solana_base58_decode"])._solana_base58_decode(stored_hash)), 32)
+        self.assertEqual(len(__import__("layer1.onchain_ingestion", fromlist=["_solana_base58_decode"])._solana_base58_decode(case_folded_alias)), 32)
+        self.store.commit_page(
+            key, {"next_slot": 101}, (), expected_cursor=None,
+            scope_identity=identity,
+            canonical_slots=({"network_id": identity[0], "provider": identity[1],
+                              "scope": identity[2], "slot": 100, "produced": True,
+                              "block_hash": stored_hash, "block_time": None},),
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "canonical block changed"):
+            self.store.reconcile_block(
+                identity[0], 100, "B" * 43, provider=identity[1], scope=identity[2],
+                expected_stored_hash=case_folded_alias,
+            )
+
+        self.assertEqual(
+            self.store.get_solana_slot_journal(*identity, 100, 100)[100]["block_hash"],
+            stored_hash,
+        )
+
+    def test_reorg_invalidates_unsigned_block_only_page_before_recovery_can_sign_it(self):
+        from layer1.onchain import OnChainIntelligenceEngine
+        key = "alchemy:bnb:unsigned-block-reorg"
+        identity = ("bnb-smart-chain-mainnet", "alchemy", "contract:0x" + "1" * 40)
+        old_hash = "b" * 64
+        block = {"network_id": identity[0], "provider": identity[1], "scope": identity[2],
+                 "block_number": 100, "block_hash": old_hash,
+                 "block_time": "2026-11-11T12:00:00+00:00"}
+        receipt = ProviderResponseReceipt(
+            sequence=1, provider="alchemy", network_id=identity[0],
+            method="eth_getBlockByNumber", request_sha256="a" * 64,
+            response_sha256="b" * 64, response_bytes=128, http_status=200,
+            received_at="2026-11-26T12:00:00+00:00",
+            endpoint_profile_sha256="ae9831d8c7fdd434108aa17b839f42f5c0ae1ce57069587a04bc0983e422252a",
+        )
+        self.store.commit_page(
+            key, {"next_block": 101}, (), expected_cursor=None,
+            scope_identity=identity, canonical_blocks=(block,),
+            provider_receipts=captured_batch(receipt),
+        )
+        page_id = self.store.list_ingestion_pages()[0][1]
+        engine = OnChainIntelligenceEngine(
+            receipt_signing_key=b"test-only-onchain-ingestion-page-key-32-bytes",
+            receipt_key_id="ingestion-test-v1",
+        )
+
+        self.store.reconcile_block(
+            identity[0], 100, "c" * 64, provider=identity[1], scope=identity[2],
+            expected_stored_hash=old_hash,
+        )
+
+        with self.assertRaisesRegex(ValueError, "invalidated"):
+            engine.sign_ingestion_page(self.store, key, page_id)
+        self.assertIsNone(self.store.get_page_acceptance(key, page_id))
+        self.assertEqual(self.store.list_pending_page_acceptances(), ())
+        invalidated = self.store.list_invalidated_page_acceptances()
+        self.assertEqual(len(invalidated), 1)
+        self.assertEqual(invalidated[0]["page_id"], page_id)
+        self.assertIsNone(invalidated[0]["signature"])
+        self.assertIsNone(invalidated[0]["accepted_at"])
+
     def test_reorg_invalidates_signed_page_without_mutating_historical_signature(self):
         from layer1.onchain import OnChainIntelligenceEngine
         key, page_id, event, engine = self._commit_signable_page()
@@ -896,7 +1162,7 @@ class OnChainIngestionStoreTests(unittest.TestCase):
 
         self.store.reconcile_block(
             event.network_id, event.block_number, "0x" + "c" * 64,
-            provider=event.provider, scope=event.scope,
+            provider=event.provider, scope=event.scope, expected_stored_hash=event.block_hash,
         )
 
         self.assertEqual(self.store.get_page_acceptance(key, page_id), {
@@ -925,7 +1191,7 @@ class OnChainIngestionStoreTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "invalidation persistence failed"):
                 self.store.reconcile_block(
                     event.network_id, event.block_number, "0x" + "c" * 64,
-                    provider=event.provider, scope=event.scope,
+                    provider=event.provider, scope=event.scope, expected_stored_hash=event.block_hash,
                 )
         self.assertEqual(
             self.store.get_event(event.event_id, event.network_id, event.provider, event.scope).canonical_status,
@@ -1013,13 +1279,14 @@ class OnChainIngestionStoreTests(unittest.TestCase):
         self.assertEqual(self.store.get_page_acceptance(key, page_id)["signature"], original.signature)
         self.assertFalse(engine.verify_ingestion_page_acceptance(self.store, key, page_id))
 
-    def test_unscoped_reorg_reconciliation_invalidates_every_matching_signed_scope(self):
+    def test_scoped_reorg_reconciliation_invalidates_each_matching_signed_scope(self):
         from layer1.onchain import OnChainIntelligenceEngine
         engine = OnChainIntelligenceEngine(
             receipt_signing_key=b"test-only-onchain-ingestion-page-key-32-bytes",
             receipt_key_id="ingestion-test-v1",
         )
         page_ids = []
+        reorg_scopes = []
         for suffix in ("one", "two"):
             scope = f"contract:{suffix}"
             event = NormalizedTransferEvent(**{**self.event().__dict__, "scope": scope})
@@ -1045,8 +1312,14 @@ class OnChainIngestionStoreTests(unittest.TestCase):
             ).fetchone()[0]
             engine.sign_ingestion_page(self.store, key, page_id)
             page_ids.append(page_id)
+            reorg_scopes.append(scope)
 
-        self.store.reconcile_block(self.event().network_id, 100, "0x" + "c" * 64)
+        for scope in reorg_scopes:
+            self.store.reconcile_block(
+                self.event().network_id, 100, "0x" + "c" * 64,
+                provider="alchemy", scope=scope,
+                expected_stored_hash="0x" + "b" * 64,
+            )
 
         invalidated_ids = {item["page_id"] for item in self.store.list_invalidated_page_acceptances()}
         self.assertEqual(invalidated_ids, set(page_ids))
@@ -1085,12 +1358,12 @@ class OnChainIngestionStoreTests(unittest.TestCase):
         engine.sign_ingestion_page(self.store, key, page_id)
         self.store.reconcile_block(
             event.network_id, event.block_number, "0x" + "c" * 64,
-            provider=event.provider, scope=event.scope,
+            provider=event.provider, scope=event.scope, expected_stored_hash=event.block_hash,
         )
         first = self.store.list_invalidated_page_acceptances()
         self.store.reconcile_block(
             event.network_id, event.block_number, "0x" + "d" * 64,
-            provider=event.provider, scope=event.scope,
+            provider=event.provider, scope=event.scope, expected_stored_hash=event.block_hash,
         )
         second = self.store.list_invalidated_page_acceptances()
         self.assertEqual(len(first), 1)

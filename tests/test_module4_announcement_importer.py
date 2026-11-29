@@ -102,10 +102,16 @@ class AnnouncementImporterDependencyTests(unittest.TestCase):
             "the optional importer runtime must declare psycopg 3 with its binary extra",
         )
 
-    def test_scheduled_agent_installs_optional_importer_dependencies(self):
-        workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "run_bot.yml"
+    def test_scheduled_agent_installs_the_declared_complete_runtime_manifest(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = root / ".github" / "workflows" / "run_bot.yml"
         content = workflow.read_text(encoding="utf-8")
-        self.assertIn("pip install -r requirements-announcement-importer.txt", content)
+        runtime_manifest = (root / "requirements-onchain-postgres.txt").read_text(encoding="utf-8")
+        self.assertIn("pip install -r requirements-onchain-postgres.txt", content)
+        self.assertNotIn("pip install Pillow", content)
+        self.assertNotIn("pip install -r requirements-announcement-importer.txt", content)
+        self.assertIn("-r requirements-announcement-importer.txt", runtime_manifest)
+        self.assertIn("Pillow>=10,<13", runtime_manifest)
         self.assertIn('DRY_RUN: "1"', content)
         self.assertIn("ANNOUNCEMENT_DATABASE_URL: ${{ secrets.ANNOUNCEMENT_DATABASE_URL }}", content)
         self.assertIn("BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON }}", content)

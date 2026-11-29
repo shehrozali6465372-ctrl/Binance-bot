@@ -72,6 +72,58 @@ class OnChainAssetMapping:
 
 
 @dataclass(frozen=True)
+class OnChainProjectDomainAssociation:
+    """Immutable submitted association evidence; not itself a trust decision.
+
+    Records remain PENDING until an independently authenticated verifier
+    receipt and owner-approval authority are available. This type deliberately
+    contains references and digests, never credential-bearing source contents.
+    """
+    association_id: str
+    project_id: str
+    normalized_domain: str
+    network_id: str
+    asset_identifier: str
+    attribution_evidence_type: str
+    attribution_evidence_ref: str
+    attribution_evidence_sha256: str
+    domain_control_evidence_type: str
+    domain_control_evidence_ref: str
+    domain_control_evidence_sha256: str
+    policy_owner_id: str
+    approved_at: str
+    policy_version: str
+    expires_at: str
+    supersedes_association_id: Optional[str] = None
+
+    def __post_init__(self):
+        required = (
+            self.association_id, self.project_id, self.normalized_domain,
+            self.network_id, self.asset_identifier, self.attribution_evidence_ref,
+            self.domain_control_evidence_ref, self.policy_owner_id, self.policy_version,
+        )
+        if any(not isinstance(value, str) or not value.strip() for value in required):
+            raise ValueError("project-domain association identity and evidence references are required")
+        if (self.normalized_domain != self.normalized_domain.lower()
+                or len(self.normalized_domain) > 253
+                or re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", self.normalized_domain) is None):
+            raise ValueError("project-domain association requires a normalized exact DNS hostname")
+        if self.network_id not in NETWORK_METADATA:
+            raise ValueError("project-domain association network is unsupported")
+        if self.attribution_evidence_type not in {"OFFICIAL_CHANNEL_CROSS_LINK", "PROJECT_CONTROLLED_KEY_SIGNATURE"}:
+            raise ValueError("project-domain attribution evidence type is unsupported")
+        if self.domain_control_evidence_type not in {"DNS_TXT_CHALLENGE", "HTTPS_CHALLENGE", "NOT_PROVIDED"}:
+            raise ValueError("project-domain control evidence type is unsupported")
+        for digest in (self.attribution_evidence_sha256, self.domain_control_evidence_sha256):
+            if re.fullmatch(r"[a-f0-9]{64}", digest or "") is None:
+                raise ValueError("project-domain evidence SHA-256 digest is invalid")
+        approved_at = _parse_timestamp(self.approved_at)
+        expires_at = _parse_timestamp(self.expires_at)
+        if expires_at <= approved_at:
+            raise ValueError("project-domain association expiry must be later than approval")
+
+
+@dataclass(frozen=True)
 class OnChainObservation:
     observation_id: str
     mapping_id: str
@@ -556,6 +608,14 @@ class OnChainIntelligenceEngine:
             return OnChainValidationResult("UNVERIFIED", "ASSET_MAPPING_NOT_VERIFIED", "asset-to-network mapping is not verified")
         if not isinstance(mapping.source_type, str) or mapping.source_type not in ALLOWED_MAPPING_SOURCES:
             return OnChainValidationResult("UNVERIFIED", "MAPPING_SOURCE_NOT_TRUSTED", "mapping source is not an approved official source type")
+        if mapping.source_type == "OFFICIAL_PROJECT":
+            # A source-class label and HTTPS URL do not prove that a domain
+            # belongs to a project. Until a durable, revocable association
+            # registry and evidence-verification path exist, fail closed.
+            return OnChainValidationResult(
+                "UNAVAILABLE", "PROJECT_DOMAIN_ASSOCIATION_UNAVAILABLE",
+                "no verified, policy-approved project-domain association is available for this mapping",
+            )
         if not isinstance(mapping.source_url, str):
             return OnChainValidationResult("UNVERIFIED", "MAPPING_SOURCE_URL_INVALID", "mapping provenance must be an HTTPS source URL")
         try:
@@ -617,6 +677,11 @@ class OnChainIntelligenceEngine:
               or not isinstance(mapping.token_standard, str) or not mapping.token_standard.strip()
               or mapping.issuer_address is not None or mapping.issued_currency is not None):
             return OnChainValidationResult("UNVERIFIED", "TOKEN_CONTRACT_MAPPING_REQUIRED", "non-native assets on this network require an exact contract/mint and token standard, without XRPL issuer fields")
+        if mapping.network_id == "bitcoin-mainnet" and mapping.representation != "NATIVE":
+            return OnChainValidationResult(
+                "UNAVAILABLE", "BITCOIN_ASSET_SCOPE_UNSUPPORTED",
+                "the active Bitcoin ingestion path supports native BTC only; protocol-layer assets require a separately audited parser and identity model",
+            )
         try:
             verified_at = _parse_timestamp(mapping.verified_at)
             if verified_at.timestamp() > datetime.now(timezone.utc).timestamp() + 300:
@@ -788,11 +853,120 @@ class OnChainStore:
         );
         CREATE INDEX IF NOT EXISTS idx_layer1_onchain_asset_time
             ON layer1_onchain_observations(asset_id, observed_at);
+        CREATE TABLE IF NOT EXISTS layer1_onchain_project_domain_associations (
+            association_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            normalized_domain TEXT NOT NULL,
+            network_id TEXT NOT NULL,
+            asset_identifier TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            lifecycle_state TEXT NOT NULL CHECK (lifecycle_state IN ('PENDING', 'REVOKED', 'SUPERSEDED')),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_onchain_project_domain_scope
+            ON layer1_onchain_project_domain_associations(project_id, normalized_domain, network_id, asset_identifier);
+        CREATE TRIGGER IF NOT EXISTS trg_onchain_project_domain_associations_no_update
+            BEFORE UPDATE ON layer1_onchain_project_domain_associations
+            BEGIN SELECT RAISE(ABORT, 'project-domain association submissions are immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS trg_onchain_project_domain_associations_no_delete
+            BEFORE DELETE ON layer1_onchain_project_domain_associations
+            BEGIN SELECT RAISE(ABORT, 'project-domain association submissions are immutable'); END;
+        CREATE TABLE IF NOT EXISTS layer1_onchain_project_domain_association_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            association_id TEXT NOT NULL,
+            event_type TEXT NOT NULL CHECK (event_type IN ('SUBMITTED', 'VERIFICATION_REJECTED', 'REVOKED', 'SUPERSEDED', 'REVALIDATED')),
+            event_payload_json TEXT NOT NULL,
+            occurred_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(association_id) REFERENCES layer1_onchain_project_domain_associations(association_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_onchain_project_domain_events_association
+            ON layer1_onchain_project_domain_association_events(association_id, event_id);
+        CREATE TRIGGER IF NOT EXISTS trg_onchain_project_domain_events_no_update
+            BEFORE UPDATE ON layer1_onchain_project_domain_association_events
+            BEGIN SELECT RAISE(ABORT, 'project-domain association events are append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS trg_onchain_project_domain_events_no_delete
+            BEFORE DELETE ON layer1_onchain_project_domain_association_events
+            BEGIN SELECT RAISE(ABORT, 'project-domain association events are append-only'); END;
         """)
 
     @staticmethod
     def _canonical(value) -> str:
         return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    def save_project_domain_association(self, association: OnChainProjectDomainAssociation) -> str:
+        """Persist an immutable submission as PENDING; never confer trust."""
+        if not isinstance(association, OnChainProjectDomainAssociation):
+            raise TypeError("a validated project-domain association record is required")
+        payload = self._canonical(asdict(association))
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            prior = self.conn.execute(
+                "SELECT payload_json FROM layer1_onchain_project_domain_associations WHERE association_id=?",
+                (association.association_id,),
+            ).fetchone()
+            if prior is not None:
+                if prior[0] != payload:
+                    raise ValueError("project-domain association is immutable; association ID collision")
+                self.conn.commit()
+                return "DUPLICATE"
+            self.conn.execute(
+                """INSERT INTO layer1_onchain_project_domain_associations
+                   (association_id, project_id, normalized_domain, network_id, asset_identifier, payload_json, lifecycle_state)
+                   VALUES (?, ?, ?, ?, ?, ?, 'PENDING')""",
+                (association.association_id, association.project_id, association.normalized_domain,
+                 association.network_id, association.asset_identifier, payload),
+            )
+            self.conn.execute(
+                """INSERT INTO layer1_onchain_project_domain_association_events
+                   (association_id, event_type, event_payload_json) VALUES (?, 'SUBMITTED', '{}')""",
+                (association.association_id,),
+            )
+            self.conn.commit()
+            return "PENDING"
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def get_project_domain_association(self, association_id: str) -> Optional[OnChainProjectDomainAssociation]:
+        row = self.conn.execute(
+            """SELECT association_id, project_id, normalized_domain, network_id,
+                      asset_identifier, payload_json
+               FROM layer1_onchain_project_domain_associations WHERE association_id=?""",
+            (association_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            record = OnChainProjectDomainAssociation(**json.loads(row[5]))
+        except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+            return None
+        # The JSON payload is not an authority for its own row identity. Bind it
+        # to the immutable relational key/scope on every read so privileged
+        # at-rest corruption cannot substitute another association.
+        if (
+            record.association_id != association_id
+            or record.association_id != row[0]
+            or (record.project_id, record.normalized_domain, record.network_id, record.asset_identifier)
+            != (row[1], row[2], row[3], row[4])
+        ):
+            return None
+        return record
+
+    def list_project_domain_association_events(self, association_id: str) -> tuple[dict, ...]:
+        rows = self.conn.execute(
+            "SELECT event_id, association_id, event_type, event_payload_json, occurred_at "
+            "FROM layer1_onchain_project_domain_association_events WHERE association_id=? ORDER BY event_id",
+            (association_id,),
+        ).fetchall()
+        return tuple({
+            "event_id": row[0], "association_id": row[1], "event_type": row[2],
+            "payload": json.loads(row[3]), "occurred_at": row[4],
+        } for row in rows)
+
+    def is_project_domain_association_active(self, association_id: str) -> bool:
+        # No record is trusted until a future verifier/owner-approval subsystem
+        # can validate independently authenticated evidence and lifecycle state.
+        return False
 
     def save_verified(self, eligibility: EligibilityDecision, mapping: OnChainAssetMapping,
                       observation: OnChainObservation, *, ingestion_store=None,

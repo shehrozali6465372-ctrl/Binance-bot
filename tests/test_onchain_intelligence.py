@@ -1,4 +1,5 @@
 import unittest
+import sqlite3
 
 from datetime import datetime, timedelta, timezone
 
@@ -75,6 +76,105 @@ class OnChainIntelligenceTests(unittest.TestCase):
             finality_reference="confirmations=6",
             scope="address:bc1qtest-anchor-scope",
         )
+
+    def test_project_domain_association_record_is_immutable_and_pending_evidence_is_never_trusted(self):
+        from layer1.onchain import OnChainProjectDomainAssociation, OnChainStore
+        store = OnChainStore(":memory:", engine=self.engine)
+        try:
+            record = OnChainProjectDomainAssociation(
+                association_id="assoc-test-1", project_id="project:test",
+                normalized_domain="project.example", network_id="ethereum-mainnet",
+                asset_identifier="contract:0x" + "1" * 40,
+                attribution_evidence_type="OFFICIAL_CHANNEL_CROSS_LINK",
+                attribution_evidence_ref="evidence://review/1",
+                attribution_evidence_sha256="a" * 64,
+                domain_control_evidence_type="DNS_TXT_CHALLENGE",
+                domain_control_evidence_ref="evidence://review/2",
+                domain_control_evidence_sha256="b" * 64,
+                policy_owner_id="project-owner",
+                approved_at=NOW.isoformat(), policy_version="project-domain-v1",
+                expires_at="2027-01-01T00:00:00+00:00",
+            )
+            self.assertEqual(store.save_project_domain_association(record), "PENDING")
+            self.assertFalse(store.is_project_domain_association_active(record.association_id))
+            self.assertEqual(store.get_project_domain_association(record.association_id), record)
+            events = store.list_project_domain_association_events(record.association_id)
+            self.assertEqual([event["event_type"] for event in events], ["SUBMITTED"])
+            self.assertEqual(events[0]["association_id"], record.association_id)
+            self.assertEqual(store.save_project_domain_association(record), "DUPLICATE")
+            self.assertEqual(
+                len(store.list_project_domain_association_events(record.association_id)), 1
+            )
+            with self.assertRaises(sqlite3.DatabaseError):
+                store.conn.execute(
+                    "UPDATE layer1_onchain_project_domain_associations SET lifecycle_state='REVOKED'"
+                )
+            with self.assertRaises(sqlite3.DatabaseError):
+                store.conn.execute("DELETE FROM layer1_onchain_project_domain_associations")
+            store.conn.rollback()
+            with self.assertRaises(sqlite3.DatabaseError):
+                store.conn.execute(
+                    "UPDATE layer1_onchain_project_domain_association_events SET event_type='APPROVED'"
+                )
+            with self.assertRaises(sqlite3.DatabaseError):
+                store.conn.execute("DELETE FROM layer1_onchain_project_domain_association_events")
+            store.conn.rollback()
+            with self.assertRaisesRegex(ValueError, "immutable"):
+                store.save_project_domain_association(OnChainProjectDomainAssociation(
+                    **{**record.__dict__, "project_id": "project:attacker"}
+                ))
+            # Simulate privileged at-rest tampering: read-side must bind payload identity
+            # to the immutable row key, not merely parse a valid dataclass.
+            import json
+            store.conn.execute("DROP TRIGGER trg_onchain_project_domain_associations_no_update")
+            tampered = {**record.__dict__, "association_id": "assoc-attacker"}
+            store.conn.execute(
+                "UPDATE layer1_onchain_project_domain_associations SET payload_json=? WHERE association_id=?",
+                (json.dumps(tampered, sort_keys=True, separators=(",", ":")), record.association_id),
+            )
+            self.assertIsNone(store.get_project_domain_association(record.association_id))
+        finally:
+            store.close()
+
+    def test_project_domain_association_rejects_suffix_tricks_and_unsupported_evidence(self):
+        from layer1.onchain import OnChainProjectDomainAssociation
+        base = dict(
+            association_id="assoc-invalid", project_id="project:test",
+            normalized_domain="project.example.attacker.test", network_id="ethereum-mainnet",
+            asset_identifier="contract:0x" + "1" * 40,
+            attribution_evidence_type="OFFICIAL_CHANNEL_CROSS_LINK",
+            attribution_evidence_ref="evidence://review/1", attribution_evidence_sha256="a" * 64,
+            domain_control_evidence_type="DNS_TXT_CHALLENGE",
+            domain_control_evidence_ref="evidence://review/2", domain_control_evidence_sha256="b" * 64,
+            policy_owner_id="project-owner", approved_at=NOW.isoformat(),
+            policy_version="project-domain-v1", expires_at="2027-01-01T00:00:00+00:00",
+        )
+        record = OnChainProjectDomainAssociation(**base)
+        self.assertEqual(record.normalized_domain, "project.example.attacker.test")
+        with self.assertRaisesRegex(ValueError, "normalized exact DNS hostname"):
+            OnChainProjectDomainAssociation(**{**base, "normalized_domain": "*.project.example"})
+        with self.assertRaisesRegex(ValueError, "attribution evidence type"):
+            OnChainProjectDomainAssociation(**{**base, "attribution_evidence_type": "DNS_TXT_CHALLENGE"})
+        with self.assertRaisesRegex(ValueError, "expiry must be later than approval"):
+            OnChainProjectDomainAssociation(**{
+                **base, "approved_at": "2027-01-02T00:00:00+00:00",
+                "expires_at": "2027-01-01T00:00:00+00:00",
+            })
+        with self.assertRaisesRegex(ValueError, "expiry must be later than approval"):
+            OnChainProjectDomainAssociation(**{
+                **base, "approved_at": "2027-01-01T00:00:00+00:00",
+                "expires_at": "2027-01-01T00:00:00+00:00",
+            })
+
+    def test_official_project_mapping_requires_recorded_domain_association(self):
+        mapping = OnChainAssetMapping(**{
+            **self.mapping.__dict__,
+            "source_type": "OFFICIAL_PROJECT",
+            "source_url": "https://project.example/token",
+        })
+        result = self.engine._validate_mapping(mapping)
+        self.assertEqual(result.status, "UNAVAILABLE")
+        self.assertEqual(result.reason_code, "PROJECT_DOMAIN_ASSOCIATION_UNAVAILABLE")
 
     def test_latest_observation_requires_live_page_revalidation_not_only_signed_pointer(self):
         from layer1.onchain import OnChainObservationProvenance
@@ -458,6 +558,31 @@ class OnChainIntelligenceTests(unittest.TestCase):
                 result = self.engine._validate_mapping(mapping)
                 self.assertEqual(result.reason_code, "XRPL_ISSUER_CURRENCY_MAPPING_REQUIRED")
 
+    def test_bitcoin_worker_scope_rejects_non_native_asset_representations(self):
+        for representation in ("TOKEN", "WRAPPED", "BRIDGED", "DERIVATIVE"):
+            with self.subTest(representation=representation):
+                mapping = OnChainAssetMapping(**{
+                    **self.mapping.__dict__,
+                    "mapping_id": "unsupported-bitcoin-overlay-v1",
+                    "representation": representation,
+                    "contract_address": "overlay-asset-id",
+                    "token_standard": "ORDINALS",
+                })
+                result = self.engine._validate_mapping(mapping)
+                self.assertEqual(result.reason_code, "BITCOIN_ASSET_SCOPE_UNSUPPORTED")
+
+    def test_xrpl_mpt_is_outside_approved_initial_scope(self):
+        mapping = OnChainAssetMapping(**{
+            **self.mapping.__dict__, "mapping_id": "xrpl-mpt-out-of-scope-v1",
+            "asset_id": "coingecko:example", "binance_symbol": "EXAMPLE",
+            "network_id": "xrpl-mainnet", "network_family": "XRPL",
+            "chain_id": "xrpl-mainnet", "representation": "TOKEN",
+            "token_standard": "XRPL_MPT", "issuer_address": None,
+            "issued_currency": None,
+        })
+        result = self.engine._validate_mapping(mapping)
+        self.assertEqual(result.reason_code, "XRPL_ISSUER_CURRENCY_MAPPING_REQUIRED")
+
     def test_xrpl_issued_token_without_issuer_currency_is_rejected(self):
         xrpl_mapping = OnChainAssetMapping(**{
             **self.mapping.__dict__, "mapping_id": "xrpl-issued-token-v1",
@@ -468,6 +593,17 @@ class OnChainIntelligenceTests(unittest.TestCase):
         })
         result = self.engine._validate_mapping(xrpl_mapping)
         self.assertEqual(result.reason_code, "XRPL_ISSUER_CURRENCY_MAPPING_REQUIRED")
+
+    def test_solana_token_2022_is_outside_approved_initial_scope(self):
+        mapping = OnChainAssetMapping(**{
+            **self.mapping.__dict__, "mapping_id": "solana-token-2022-out-of-scope-v1",
+            "asset_id": "coingecko:usd-coin", "binance_symbol": "USDC",
+            "network_id": "solana-mainnet", "network_family": "SOLANA",
+            "chain_id": "mainnet-beta", "representation": "TOKEN",
+            "contract_address": "4" * 44, "token_standard": "TOKEN_2022",
+        })
+        result = self.engine._validate_mapping(mapping)
+        self.assertEqual(result.reason_code, "SOLANA_TOKEN_STANDARD_UNSUPPORTED")
 
     def test_solana_token_mapping_rejects_unsupported_token_standard(self):
         mapping = OnChainAssetMapping(**{

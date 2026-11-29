@@ -266,11 +266,12 @@ class PublicationAuthorizationEngineTests(unittest.TestCase):
         reservation = self.reserve()
         content = "$ABC unpersisted draft. #ABC"
         draft_hash = __import__("hashlib").sha256(content.encode()).hexdigest()
-        DraftStore(self.conn).save_text_validation(
-            draft_hash=draft_hash, status="PASS", reasons=(),
-            validation_version="content-verification-v2-claim-attribution",
-            verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(content),
-        )
+        with self.assertRaisesRegex(ValueError, "exact persisted draft provenance"):
+            DraftStore(self.conn).save_text_validation(
+                draft_hash=draft_hash, status="PASS", reasons=(),
+                validation_version="content-verification-v2-claim-attribution",
+                verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(content),
+            )
         with self.assertRaisesRegex(ValueError, "exact draft must be persisted"):
             self.engine.authorize(
                 symbol="ABC", asset_id="coingecko:abc", content=content,

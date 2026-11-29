@@ -744,11 +744,10 @@ def _load_post_history() -> dict:
 def _append_post_record(symbol: str, catalyst: str, link: str, image_url: str = "", media_id: str = "", remote_post_id: str = "") -> bool:
     # Note: image_url can be a single URL string (legacy) or first entry of image_list
     # media_id kept for backward compatibility with JSONL records
-    """Append a post record to the JSONL history file.
-    
-    Verifies the record was written successfully.
-    Returns True if verified, False on failure.
-    The record always survives in the file even if git push fails later.
+    """Append one immutable publication projection under a cross-process lock.
+
+    A matching remote ID (or exact legacy share link) is treated as already
+    projected. Conflicting identity is refused rather than duplicated.
     """
     record = {
         "symbol": symbol.upper().strip(),
@@ -760,31 +759,78 @@ def _append_post_record(symbol: str, catalyst: str, link: str, image_url: str = 
         "remote_post_id": remote_post_id if remote_post_id else "",
     }
     json_line = json.dumps(record) + "\n"
-    
+
     try:
+        from layer1.jsonl_file_lock import exclusive_jsonl_lock
+
         path = Path(_POST_HISTORY_FILE)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json_line)
-            f.flush()
-            os.fsync(f.fileno())
-        
-        # Verify the record was written correctly
-        with open(path, "r", encoding="utf-8") as f:
-            f.seek(0, 2)  # Seek to end
-            size = f.tell()
-            # Read last ~500 bytes to find our record
-            read_start = max(0, size - 500)
-            f.seek(read_start)
-            tail = f.read()
-        
-        if symbol.upper() in tail and record["timestamp"][:16] in tail:
-            LOGGER.info("JSONL updated: $%s | catalyst=%s | link=%s",
-                        symbol, catalyst, link or "local-only")
-            return True
-        else:
-            LOGGER.warning("JSONL write verification failed for $%s — file may be inconsistent", symbol)
-            return False
+        if path.is_symlink():
+            raise ValueError("refusing to append JSONL history through a symbolic link")
+        if path.exists() and not path.is_file():
+            raise ValueError("JSONL history path must be a regular file")
+
+        with exclusive_jsonl_lock(path):
+            if path.is_symlink():
+                raise ValueError("refusing to append JSONL history through a symbolic link")
+            if path.exists():
+                with path.open("r", encoding="utf-8") as existing_file:
+                    for line in existing_file:
+                        if not line.strip():
+                            continue
+                        try:
+                            existing = json.loads(line)
+                        except (json.JSONDecodeError, UnicodeDecodeError):
+                            continue
+                        if not isinstance(existing, dict):
+                            continue
+                        existing_id = existing.get("remote_post_id")
+                        existing_link = existing.get("link")
+                        if remote_post_id and existing_id == remote_post_id:
+                            same_identity = (
+                                str(existing.get("symbol") or "").upper() == record["symbol"]
+                                and str(existing_link or "") == link
+                            )
+                            if same_identity:
+                                LOGGER.info("JSONL already contains remote post %s", remote_post_id)
+                                return True
+                            LOGGER.error("JSONL remote post identity conflicts for %s", remote_post_id)
+                            return False
+                        if link and existing_link == link:
+                            if existing_id and remote_post_id and existing_id != remote_post_id:
+                                LOGGER.error("JSONL share link is bound to a different remote post ID")
+                                return False
+                            if str(existing.get("symbol") or "").upper() == record["symbol"]:
+                                LOGGER.info("JSONL already contains the exact share link for %s", symbol)
+                                return True
+                            LOGGER.error("JSONL share-link symbol identity conflicts for %s", symbol)
+                            return False
+
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json_line)
+                handle.flush()
+                os.fsync(handle.fileno())
+
+            # Verify the exact last record while still holding the same lock.
+            last_line = ""
+            with path.open("r", encoding="utf-8") as verify_file:
+                for candidate in verify_file:
+                    if candidate.strip():
+                        last_line = candidate
+            try:
+                persisted = json.loads(last_line)
+            except (json.JSONDecodeError, TypeError):
+                persisted = None
+            if not isinstance(persisted, dict) or any(
+                persisted.get(key) != record.get(key)
+                for key in ("symbol", "timestamp", "link", "remote_post_id")
+            ):
+                LOGGER.warning("JSONL write verification failed for $%s — file may be inconsistent", symbol)
+                return False
+
+        LOGGER.info("JSONL updated: $%s | catalyst=%s | link=%s",
+                    symbol, catalyst, link or "local-only")
+        return True
     except Exception as e:
         LOGGER.error("Failed to append to %s: %s", _POST_HISTORY_FILE, e)
         return False
@@ -4136,7 +4182,8 @@ class PostPublisher:
             raise ValueError("unsupported publication attempt terminal status")
         with self.db.conn:
             attempt = self.db.conn.execute(
-                "SELECT id,status,coin_symbol,authorization_id FROM publication_attempts WHERE idempotency_key=?",
+                "SELECT id,status,coin_symbol,authorization_id,remote_post_id,share_link "
+                "FROM publication_attempts WHERE idempotency_key=?",
                 (key,),
             ).fetchone()
             if attempt is None:
@@ -4144,6 +4191,13 @@ class PostPublisher:
             current_status = str(attempt["status"])
             if status not in allowed_transitions.get(current_status, set()):
                 raise RuntimeError("publication attempt terminal state cannot be downgraded or overwritten")
+            from layer1.publication_postgres import validate_attempt_completion
+            validate_attempt_completion(
+                current_status=current_status, target_status=status,
+                existing_remote_id=str(attempt["remote_post_id"] or ""),
+                existing_share_link=str(attempt["share_link"] or ""),
+                remote_post_id=post_id, share_link=share_link,
+            )
             now = utc_now()
             updated = self.db.conn.execute(
                 """
@@ -4245,6 +4299,30 @@ class PostPublisher:
                 status="FAILED_CONFIRMED",
                 error="publication authorization rejected: " + ",".join(reasons),
             )
+        if images:
+            if not supplied_hashes or len(images) != len(supplied_hashes):
+                return PublishResult(
+                    status="FAILED_CONFIRMED",
+                    error="image URLs and authorized image hashes do not have a one-to-one upload receipt mapping",
+                )
+            if self.postgres_store is None:
+                return PublishResult(
+                    status="FAILED_CONFIRMED",
+                    error="durable PostgreSQL media upload receipt store is required",
+                )
+            try:
+                receipts = [
+                    self.postgres_store.load_media_upload_receipt(authorization.authorization_id, image_hash)
+                    for image_hash in supplied_hashes
+                ]
+                expected_urls = [receipt["image_url"] for receipt in receipts if receipt is not None]
+                if len(expected_urls) != len(supplied_hashes) or images != expected_urls:
+                    raise ValueError("outbound image URL does not match the persisted authorization/image upload receipt")
+            except Exception:
+                return PublishResult(
+                    status="FAILED_CONFIRMED",
+                    error="persisted media upload receipt is missing, invalid or does not match the outbound image URL",
+                )
         if self.postgres_store is not None:
             return self._publish_postgres_authorized(
                 coin, content, images, symbol, authorization, supplied_hashes,
@@ -4412,7 +4490,7 @@ class PostPublisher:
                     "no request was sent and the attempt remains fenced if finalization failed"
                 ),
             )
-        payload = {"contentType": 1, "bodyTextOnly": self._limit_hashtags(content)}
+        payload = {"contentType": 1, "bodyTextOnly": content}
         if images:
             payload["imageList"] = images
         headers = {
@@ -4494,9 +4572,62 @@ class PostPublisher:
                     status="PUBLICATION_UNKNOWN", http_status=http_status,
                     error="Success response lacked remote post ID; no retry permitted",
                 )
+            from layer1.publication_postgres import validate_attempt_completion
+            try:
+                validate_attempt_completion(
+                    current_status="SUBMITTING", target_status="PUBLICATION_UNKNOWN",
+                    existing_remote_id="", existing_share_link="",
+                    remote_post_id=post_id, share_link=share_link,
+                )
+            except ValueError as identity_error:
+                # A malformed success-shaped response may follow a real remote
+                # acceptance. Preserve UNKNOWN and only retain an ID if it is
+                # independently syntactically valid; never persist an untrusted URL.
+                safe_remote_id = ""
+                try:
+                    validate_attempt_completion(
+                        current_status="SUBMITTING", target_status="PUBLICATION_UNKNOWN",
+                        existing_remote_id="", existing_share_link="",
+                        remote_post_id=post_id, share_link="",
+                    )
+                    safe_remote_id = post_id
+                except ValueError:
+                    pass
+                self._finish_attempt(
+                    key, "PUBLICATION_UNKNOWN", post_id=safe_remote_id,
+                    http_status=http_status,
+                    error=f"Success-shaped response had invalid remote identity: {identity_error}",
+                )
+                return PublishResult(
+                    status="PUBLICATION_UNKNOWN", post_id=safe_remote_id,
+                    http_status=http_status,
+                    error="Remote acceptance may have occurred, but response identity was invalid; no retry permitted",
+                )
 
+            # Persist a typed, immutable provider-acceptance receipt before any
+            # local post write. A crash after this point is recoverable without POST.
+            try:
+                from layer1.publication_acceptance import record_sqlite_provider_acceptance
+                acceptance_receipt = record_sqlite_provider_acceptance(
+                    self.db.conn, attempt_id=int(attempt_row["id"]),
+                    authorization_id=authorization.authorization_id, symbol=symbol,
+                    content_hash=content_hash, remote_post_id=post_id,
+                    share_link=share_link, http_status=http_status,
+                    provider_code=str(parsed.get("code")),
+                )
+            except Exception as receipt_error:
+                self._finish_attempt(
+                    key, "PUBLICATION_UNKNOWN", post_id=post_id,
+                    share_link="", http_status=http_status,
+                    error=f"Provider success observed but durable acceptance receipt failed: {type(receipt_error).__name__}",
+                )
+                return PublishResult(
+                    status="PUBLICATION_UNKNOWN", post_id=post_id,
+                    http_status=http_status,
+                    error="Provider success observed, but durable acceptance receipt could not be persisted; manual reconciliation required",
+                )
             # Persist remote identity before local post/analytics writes. If local
-            # persistence fails, operators can reconcile using the known remote ID.
+            # persistence fails, the typed receipt now provides exact recovery proof.
             self._finish_attempt(
                 key, "PUBLICATION_UNKNOWN", post_id=post_id, share_link=share_link,
                 http_status=http_status,
@@ -4508,6 +4639,12 @@ class PostPublisher:
                 "remote_post_id": post_id,
                 "share_link": share_link,
                 "publication_status": "PUBLISHED_CONFIRMED",
+                "authorization_id": authorization.authorization_id,
+                "acceptance_receipt_id": acceptance_receipt["receipt_id"],
+                "publication_attempt_id": int(attempt_row["id"]),
+                "content_hash": content_hash,
+                "provider_code": "000000",
+                "provider_accepted_at": acceptance_receipt["observed_at"],
             })
             self._finish_attempt(
                 key, "PUBLISHED_CONFIRMED", post_id=post_id, share_link=share_link,
@@ -4586,7 +4723,7 @@ class PostPublisher:
                 error="Existing PostgreSQL publication attempt; automatic resubmission blocked",
             )
 
-        payload = {"contentType": 1, "bodyTextOnly": self._limit_hashtags(content)}
+        payload = {"contentType": 1, "bodyTextOnly": content}
         if images:
             payload["imageList"] = images
         headers = {
@@ -4647,6 +4784,26 @@ class PostPublisher:
                     status="PUBLICATION_UNKNOWN", http_status=http_status,
                     error="Success response lacked remote post ID; no retry permitted",
                 )
+            # Persist typed provider-acceptance proof before canonical post writes.
+            # If the receipt migration is absent or persistence fails, retain UNKNOWN.
+            try:
+                acceptance_receipt = store.record_provider_acceptance_receipt(
+                    key, authorization_id=authorization.authorization_id,
+                    symbol=symbol, content_hash=content_hash,
+                    remote_post_id=post_id, share_link=share_link,
+                    http_status=http_status, provider_code=str(parsed.get("code")),
+                )
+            except Exception as receipt_error:
+                store.finish_authorized_attempt(
+                    key, "PUBLICATION_UNKNOWN", post_id=post_id,
+                    share_link="", http_status=http_status,
+                    error=f"Provider success observed but durable acceptance receipt failed: {type(receipt_error).__name__}",
+                )
+                return PublishResult(
+                    status="PUBLICATION_UNKNOWN", post_id=post_id,
+                    http_status=http_status,
+                    error="Provider success observed, but durable acceptance receipt could not be persisted; manual reconciliation required",
+                )
             # Persist remote identity as UNKNOWN first; terminal confirmation is a
             # second durable transition so a crash cannot erase remote acceptance.
             store.finish_authorized_attempt(
@@ -4659,6 +4816,12 @@ class PostPublisher:
                     "content": content, "coin_symbol": symbol,
                     "remote_post_id": post_id, "share_link": share_link,
                     "publication_status": "PUBLISHED_CONFIRMED",
+                    "authorization_id": authorization.authorization_id,
+                    "acceptance_receipt_id": acceptance_receipt["receipt_id"],
+                    "publication_attempt_id": acceptance_receipt["attempt_id"],
+                    "content_hash": content_hash,
+                    "provider_code": "000000",
+                    "provider_accepted_at": acceptance_receipt["observed_at"],
                 })
             store.finish_authorized_attempt(
                 key, "PUBLISHED_CONFIRMED", post_id=post_id, share_link=share_link,
@@ -4710,16 +4873,6 @@ class PostPublisher:
         except Exception as exc:
             LOGGER.error("Could not save local post: %s", exc)
 
-    @staticmethod
-    def _limit_hashtags(content: str, max_tags: int = 5) -> str:
-        tags = re.findall(r"#[A-Za-z0-9_]+", content)
-        if len(tags) <= max_tags:
-            return content
-        text = re.sub(r"#[A-Za-z0-9_]+", "", content)
-        text = re.sub(r" +", " ", text).strip()
-        return text + "\n" + " ".join(tags[:max_tags])
-
-
 def _select_research_package_for_ranking(rankings, research_packages):
     """Resolve every model rank against the exact supplied candidate set.
 
@@ -4768,6 +4921,58 @@ def _select_research_package_for_ranking(rankings, research_packages):
             return None
         resolved.append(matches[0])
     return resolved[0]
+
+
+def _upload_persisted_authorized_image(
+    *, publisher, authorization, image_path, api_key, symbol, asset_id,
+    content, image_hashes, dry_run, publisher_enabled,
+):
+    """Wire the production media upload to the durable PostgreSQL receipt lifecycle."""
+    from image_engine import upload_authorized_image
+    from layer1.media_ticket_crypto import media_ticket_cipher_from_env
+
+    store = getattr(publisher, "postgres_store", None)
+    required_store_methods = (
+        "load_latest_visual_validation", "save_media_upload_receipt",
+        "load_media_upload_receipt", "claim_media_upload_intent",
+        "mark_media_upload_started", "save_media_upload_ticket",
+        "mark_media_upload_put_acknowledged",
+    )
+    if store is None or any(not callable(getattr(store, name, None)) for name in required_store_methods):
+        raise RuntimeError("durable PostgreSQL media receipt and intent store is required")
+
+    def latest_visual_validation_is_current_pass(draft_hash, image_hash):
+        record = store.load_latest_visual_validation(draft_hash, image_hash)
+        return bool(
+            record and record.get("status") == "PASS"
+            and record.get("validation_version") == "visual-quality-v3"
+        )
+
+    uploader = ImageUploader()
+    ticket_cipher = media_ticket_cipher_from_env()
+    return upload_authorized_image(
+        authorization=authorization,
+        dry_run=dry_run,
+        publisher_enabled=publisher_enabled,
+        image_path=image_path,
+        api_key=api_key,
+        symbol=symbol,
+        asset_id=asset_id,
+        content=content,
+        image_hashes=image_hashes,
+        upload_fn=uploader.binance_media_upload,
+        visual_validation_check=latest_visual_validation_is_current_pass,
+        media_receipt_store=store.save_media_upload_receipt,
+        media_receipt_loader=store.load_media_upload_receipt,
+        media_intent_claim=store.claim_media_upload_intent,
+        media_intent_start=store.mark_media_upload_started,
+        media_ticket_cipher=ticket_cipher,
+        media_ticket_store=store.save_media_upload_ticket,
+        media_intent_put_ack=store.mark_media_upload_put_acknowledged,
+        presign_fn=uploader.request_media_upload_ticket,
+        put_fn=uploader.put_media_upload,
+        poll_fn=uploader.poll_media_upload_ticket,
+    )
 
 
 def _run_once_impl(config, scanner, announcement_engine, research, generator, publisher,
@@ -5681,8 +5886,8 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
     # draft/image hashes have a persisted publication authorization.
     if not config.dry_run and config.publisher_enabled and should_upload_image(dry_run=False, image_path=img_path):
         try:
-            from image_engine import upload_authorized_image
-            image_url = upload_authorized_image(
+            image_url = _upload_persisted_authorized_image(
+                publisher=publisher,
                 authorization=publication_authorization,
                 dry_run=config.dry_run,
                 publisher_enabled=config.publisher_enabled,
@@ -5692,7 +5897,6 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
                 asset_id=str(best_coin.get("asset_id") or ""),
                 content=content,
                 image_hashes=authorized_image_hashes,
-                upload_fn=ImageUploader().binance_media_upload,
             )
             if not image_url:
                 raise RuntimeError("authorized media upload returned no image URL")
@@ -5702,7 +5906,7 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
             )
         except Exception as exc:
             if publication_authorization is not None:
-                quota_engine.mark_quota_status(reservation_id, "RELEASED")
+                _handle_media_upload_failure(config, quota_engine, reservation_id, exc)
             LOGGER.warning(
                 "Authorized media upload failed for $%s: %s",
                 best_coin.get("symbol", ""), type(exc).__name__,
@@ -6443,6 +6647,12 @@ def _raise_if_postgres_connection_failure(config, exc: BaseException) -> None:
     """Keep durable PostgreSQL connection failures out of normal blocked-cycle paths."""
     if config.persistence_backend == "postgresql" and _is_postgres_connection_failure(exc):
         raise exc
+
+
+def _handle_media_upload_failure(config, quota_engine, reservation_id: str, exc: BaseException) -> None:
+    """Propagate PostgreSQL outages before releasing the publication quota reservation."""
+    _raise_if_postgres_connection_failure(config, exc)
+    quota_engine.mark_quota_status(reservation_id, "RELEASED")
 
 
 def main_loop() -> None:

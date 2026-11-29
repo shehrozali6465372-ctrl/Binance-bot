@@ -102,6 +102,14 @@ class SolanaAddressIngestionWorkerTests(unittest.TestCase):
         self.mapping_store.close()
         self.tmp.cleanup()
 
+    def test_rejects_oversized_opaque_pagination_token_without_advancing_checkpoint(self):
+        self.provider.pages = {None: ((history(),), "x" * (4 * 1024 + 1))}
+        with self.assertRaises(ProviderTransportError) as error:
+            self.worker.run_once()
+        self.assertEqual(error.exception.reason_code, "SOLANA_CURSOR_TOO_LARGE")
+        self.assertIsNone(self.ingestion_store.get_checkpoint(
+            "alchemy:solana-mainnet:address:" + WALLET + ":mapping:" + MAPPING_ID))
+
     def test_failed_transaction_is_skipped_without_blocking_valid_transactions_or_checkpoint(self):
         from tests.test_solana_normalization import b58encode
         failed_signature = b58encode(bytes([7]) * 64)

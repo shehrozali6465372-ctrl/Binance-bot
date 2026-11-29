@@ -12,7 +12,7 @@ import math
 import re
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Optional
@@ -525,6 +525,247 @@ class PostgresPublicationStore:
             )
             if duplicate_reasons:
                 raise ValueError("persisted duplicate policy rejected submission: " + ",".join(duplicate_reasons))
+
+    def record_provider_acceptance_receipt(
+        self, idempotency_key: str, *, authorization_id: str, symbol: str,
+        content_hash: str, remote_post_id: str, share_link: str,
+        http_status: int, provider_code: str, observed_at: Optional[str] = None,
+    ) -> dict:
+        """Persist validated Binance success evidence before canonical post insertion."""
+        if not _is_sha256(authorization_id) or not _is_sha256(content_hash) or not _is_sha256(idempotency_key):
+            raise ValueError("acceptance receipt requires idempotency, authorization and content digests")
+        if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{2,20}", symbol):
+            raise ValueError("acceptance receipt requires a normalized symbol")
+        if not isinstance(remote_post_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", remote_post_id):
+            raise ValueError("acceptance receipt requires a valid remote post ID")
+        if not isinstance(share_link, str):
+            raise ValueError("acceptance receipt share link must be a string")
+        if isinstance(http_status, bool) or not isinstance(http_status, int) or not 200 <= http_status < 300:
+            raise ValueError("acceptance receipt requires a successful HTTP status")
+        if provider_code != "000000":
+            raise ValueError("acceptance receipt requires Binance success code 000000")
+        validate_attempt_completion(
+            current_status="SUBMITTING", target_status="PUBLICATION_UNKNOWN",
+            existing_remote_id="", existing_share_link="",
+            remote_post_id=remote_post_id, share_link=share_link,
+        )
+        timestamp = observed_at or datetime.now(timezone.utc).isoformat()
+        try:
+            parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        except (AttributeError, ValueError):
+            raise ValueError("acceptance receipt timestamp must be ISO-8601") from None
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError("acceptance receipt timestamp must include timezone")
+        timestamp = parsed.astimezone(timezone.utc).isoformat()
+        payload = {
+            "idempotency_key": idempotency_key, "authorization_id": authorization_id,
+            "symbol": symbol, "content_hash": content_hash,
+            "remote_post_id": remote_post_id, "share_link": share_link,
+            "http_status": http_status, "provider_code": provider_code,
+            "observed_at": timestamp,
+        }
+        with self.conn.transaction():
+            attempt = self.conn.execute(
+                "SELECT id,status,coin_symbol,content_hash,remote_post_id,share_link FROM publication_attempts WHERE idempotency_key=%s FOR UPDATE",
+                (idempotency_key,),
+            ).fetchone()
+            if (attempt is None or attempt["status"] != "SUBMITTING"
+                    or attempt["remote_post_id"] or attempt["share_link"]
+                    or attempt["coin_symbol"] != symbol or attempt["content_hash"] != content_hash):
+                raise ValueError("acceptance receipt does not match the exact submitting attempt")
+            payload["attempt_id"] = int(attempt["id"])
+            receipt_id = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+            auth = self.conn.execute(
+                "SELECT payload_json,quota_reservation_id,draft_id FROM publication_authorizations WHERE authorization_id=%s FOR SHARE",
+                (authorization_id,),
+            ).fetchone()
+            if auth is None:
+                raise ValueError("durable authorization snapshot is missing")
+            auth_payload = auth["payload_json"] if isinstance(auth["payload_json"], dict) else json.loads(auth["payload_json"])
+            from layer1.publication_acceptance import _verify_authorization_snapshot
+            _verify_authorization_snapshot(auth_payload, authorization_id)
+            if (auth_payload.get("authorization_id") != authorization_id
+                    or auth_payload.get("symbol") != symbol or auth_payload.get("content_hash") != content_hash
+                    or auth_payload.get("draft_id") != auth["draft_id"]
+                    or auth_payload.get("quota_reservation_id") != auth["quota_reservation_id"]):
+                raise ValueError("durable authorization snapshot identity mismatch")
+            draft = self.conn.execute(
+                "SELECT content,asset_id,content_hash,research_package_id,editorial_brief_id,approved_claim_ids_json FROM content_draft_versions WHERE draft_id=%s FOR SHARE",
+                (auth["draft_id"],),
+            ).fetchone()
+            if (draft is None or draft["asset_id"] != auth_payload.get("asset_id")
+                    or draft["content_hash"] != content_hash
+                    or hashlib.sha256(draft["content"].encode()).hexdigest() != content_hash
+                    or draft["research_package_id"] != auth_payload.get("research_package_id")
+                    or draft["editorial_brief_id"] != auth_payload.get("editorial_brief_id")):
+                raise ValueError("exact persisted authorized draft is missing or mismatched")
+            stored_claims = draft["approved_claim_ids_json"]
+            if isinstance(stored_claims, str): stored_claims = json.loads(stored_claims)
+            if not isinstance(stored_claims, list) or sorted(stored_claims) != sorted(auth_payload.get("approved_claim_ids") or []):
+                raise ValueError("persisted draft approved claims differ from authorization snapshot")
+            brief = self.conn.execute(
+                "SELECT event_id,research_package_id,payload_json FROM editorial_brief_versions WHERE brief_id=%s FOR SHARE",
+                (auth_payload.get("editorial_brief_id"),),
+            ).fetchone()
+            if brief is None or brief["event_id"] != auth_payload.get("event_id") or brief["research_package_id"] != auth_payload.get("research_package_id"):
+                raise ValueError("persisted editorial brief no longer matches authorization snapshot")
+            brief_payload = brief["payload_json"] if isinstance(brief["payload_json"], dict) else json.loads(brief["payload_json"])
+            from layer1.editorial_strategy import editorial_brief_approved_claim_ids
+            if not set(stored_claims).issubset(set(editorial_brief_approved_claim_ids(brief_payload))):
+                raise ValueError("persisted draft claims exceed the authorized editorial brief allowlist")
+            quota = self.conn.execute(
+                "SELECT reservation_id,status,authorization_id,attempt_id,symbol FROM publication_quota_reservations WHERE reservation_id=%s FOR UPDATE",
+                (auth["quota_reservation_id"],),
+            ).fetchone()
+            if (quota is None or quota["status"] != "SUBMITTING"
+                    or quota["authorization_id"] != authorization_id
+                    or quota["attempt_id"] != attempt["id"] or quota["symbol"] != symbol):
+                raise ValueError("acceptance receipt quota binding is missing or mismatched")
+            self.conn.execute(
+                "INSERT INTO publication_acceptance_receipts (receipt_id,attempt_id,authorization_id,symbol,content_hash,remote_post_id,share_link,http_status,provider_code,observed_at,payload_json) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT (attempt_id) DO NOTHING",
+                (receipt_id, attempt["id"], authorization_id, symbol, content_hash,
+                 remote_post_id, share_link, http_status, provider_code, timestamp,
+                 json.dumps(payload, sort_keys=True, separators=(",", ":"))),
+            )
+            existing = self.conn.execute(
+                "SELECT receipt_id,payload_json FROM publication_acceptance_receipts WHERE attempt_id=%s FOR SHARE",
+                (attempt["id"],),
+            ).fetchone()
+            if existing is None:
+                raise ValueError("provider-acceptance receipt was not persisted")
+            existing_payload = existing["payload_json"] if isinstance(existing["payload_json"], dict) else json.loads(existing["payload_json"])
+            if existing["receipt_id"] != receipt_id or existing_payload != payload:
+                raise ValueError("attempt already has a different provider-acceptance receipt")
+        return {"receipt_id": receipt_id, **payload}
+
+    def recover_publication_from_receipt(self, *, attempt_id: int) -> dict:
+        """Rebuild canonical PostgreSQL post and finalize ledger in one transaction."""
+        if isinstance(attempt_id, bool) or not isinstance(attempt_id, int) or attempt_id < 1:
+            raise ValueError("recovery requires a positive attempt ID")
+        with self.conn.transaction():
+            receipt = self.conn.execute(
+                "SELECT * FROM publication_acceptance_receipts WHERE attempt_id=%s FOR SHARE",
+                (attempt_id,),
+            ).fetchone()
+            if receipt is None:
+                raise ValueError("provider-acceptance receipt is missing")
+            payload = receipt["payload_json"] if isinstance(receipt["payload_json"], dict) else json.loads(receipt["payload_json"])
+            expected_id = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+            receipt_columns = {
+                "attempt_id": receipt["attempt_id"], "authorization_id": receipt["authorization_id"],
+                "symbol": receipt["symbol"], "content_hash": receipt["content_hash"],
+                "remote_post_id": receipt["remote_post_id"], "share_link": receipt["share_link"],
+                "http_status": receipt["http_status"], "provider_code": receipt["provider_code"],
+                "observed_at": receipt["observed_at"].isoformat() if hasattr(receipt["observed_at"], "isoformat") else str(receipt["observed_at"]),
+            }
+            if receipt["receipt_id"] != expected_id or payload.get("provider_code") != "000000":
+                raise ValueError("provider-acceptance receipt integrity check failed")
+            for key in ("attempt_id", "authorization_id", "symbol", "content_hash", "remote_post_id", "share_link", "http_status", "provider_code"):
+                if payload.get(key) != receipt_columns.get(key):
+                    raise ValueError("provider-acceptance receipt row/payload mismatch")
+            payload_time = datetime.fromisoformat(str(payload.get("observed_at", "")).replace("Z", "+00:00"))
+            row_time = receipt["observed_at"]
+            if payload_time.tzinfo is None or row_time.tzinfo is None or payload_time.astimezone(timezone.utc) != row_time.astimezone(timezone.utc):
+                raise ValueError("provider-acceptance receipt timestamp mismatch")
+            attempt = self.conn.execute(
+                "SELECT * FROM publication_attempts WHERE id=%s FOR UPDATE", (attempt_id,),
+            ).fetchone()
+            if (attempt is None or attempt["status"] not in {"SUBMITTING", "PUBLICATION_UNKNOWN", "PUBLISHED_CONFIRMED"}
+                    or attempt["idempotency_key"] != payload.get("idempotency_key")
+                    or attempt["coin_symbol"] != receipt["symbol"] or attempt["content_hash"] != receipt["content_hash"]
+                    or (attempt["remote_post_id"] and attempt["remote_post_id"] != receipt["remote_post_id"])
+                    or (attempt["share_link"] and attempt["share_link"] != receipt["share_link"])):
+                raise ValueError("receipt does not match a recoverable publication attempt")
+            auth = self.conn.execute(
+                "SELECT payload_json,draft_id,quota_reservation_id FROM publication_authorizations WHERE authorization_id=%s FOR SHARE",
+                (receipt["authorization_id"],),
+            ).fetchone()
+            if auth is None:
+                raise ValueError("exact authorization snapshot is missing")
+            auth_payload = auth["payload_json"] if isinstance(auth["payload_json"], dict) else json.loads(auth["payload_json"])
+            from layer1.publication_acceptance import _verify_authorization_snapshot
+            _verify_authorization_snapshot(auth_payload, receipt["authorization_id"])
+            if (auth_payload.get("authorization_id") != receipt["authorization_id"]
+                    or auth_payload.get("symbol") != receipt["symbol"]
+                    or auth_payload.get("content_hash") != receipt["content_hash"]
+                    or auth_payload.get("draft_id") != auth["draft_id"]
+                    or auth_payload.get("quota_reservation_id") != auth["quota_reservation_id"]):
+                raise ValueError("authorization snapshot identity mismatch")
+            draft = self.conn.execute(
+                "SELECT content,asset_id,content_hash,research_package_id,editorial_brief_id,approved_claim_ids_json FROM content_draft_versions WHERE draft_id=%s FOR SHARE",
+                (auth["draft_id"],),
+            ).fetchone()
+            if (draft is None or draft["asset_id"] != auth_payload.get("asset_id")
+                    or draft["content_hash"] != receipt["content_hash"]
+                    or hashlib.sha256(draft["content"].encode()).hexdigest() != receipt["content_hash"]
+                    or draft["research_package_id"] != auth_payload.get("research_package_id")
+                    or draft["editorial_brief_id"] != auth_payload.get("editorial_brief_id")):
+                raise ValueError("exact authorized draft is missing or mismatched")
+            stored_claims = draft["approved_claim_ids_json"]
+            if isinstance(stored_claims, str): stored_claims = json.loads(stored_claims)
+            if not isinstance(stored_claims, list) or sorted(stored_claims) != sorted(auth_payload.get("approved_claim_ids") or []):
+                raise ValueError("persisted draft approved claims differ from authorization snapshot")
+            brief = self.conn.execute(
+                "SELECT event_id,research_package_id,payload_json FROM editorial_brief_versions WHERE brief_id=%s FOR SHARE",
+                (auth_payload.get("editorial_brief_id"),),
+            ).fetchone()
+            if brief is None or brief["event_id"] != auth_payload.get("event_id") or brief["research_package_id"] != auth_payload.get("research_package_id"):
+                raise ValueError("persisted editorial brief no longer matches authorization snapshot")
+            brief_payload = brief["payload_json"] if isinstance(brief["payload_json"], dict) else json.loads(brief["payload_json"])
+            from layer1.editorial_strategy import editorial_brief_approved_claim_ids
+            if not set(stored_claims).issubset(set(editorial_brief_approved_claim_ids(brief_payload))):
+                raise ValueError("persisted draft claims exceed the authorized editorial brief allowlist")
+            quota = self.conn.execute(
+                "SELECT reservation_id,status,authorization_id,attempt_id,symbol FROM publication_quota_reservations WHERE reservation_id=%s FOR UPDATE",
+                (auth["quota_reservation_id"],),
+            ).fetchone()
+            if (quota is None or quota["symbol"] != receipt["symbol"]
+                    or quota["authorization_id"] != receipt["authorization_id"]
+                    or quota["attempt_id"] != attempt_id
+                    or quota["status"] not in {"SUBMITTING", "PUBLICATION_UNKNOWN", "PUBLISHED_CONFIRMED"}):
+                raise ValueError("receipt quota binding is missing or inconsistent")
+            posts = self.conn.execute(
+                "SELECT id,content,coin_symbol,metadata FROM posts WHERE metadata->>'remote_post_id'=%s FOR UPDATE",
+                (receipt["remote_post_id"],),
+            ).fetchall()
+            if len(posts) > 1:
+                raise ValueError("multiple canonical posts already use this remote post ID")
+            if posts:
+                meta = posts[0]["metadata"] if isinstance(posts[0]["metadata"], dict) else json.loads(posts[0]["metadata"] or "{}")
+                if (posts[0]["content"] != draft["content"] or posts[0]["coin_symbol"] != receipt["symbol"]
+                        or meta.get("authorization_id") != receipt["authorization_id"]
+                        or meta.get("acceptance_receipt_id") != receipt["receipt_id"]):
+                    raise ValueError("existing canonical post conflicts with acceptance receipt")
+                post_id = int(posts[0]["id"])
+            else:
+                metadata = {
+                    "remote_post_id": receipt["remote_post_id"], "share_link": receipt["share_link"],
+                    "publication_status": "PUBLISHED_CONFIRMED", "authorization_id": receipt["authorization_id"],
+                    "acceptance_receipt_id": receipt["receipt_id"], "publication_attempt_id": attempt_id,
+                    "content_hash": receipt["content_hash"], "provider_code": receipt["provider_code"],
+                    "provider_accepted_at": receipt["observed_at"].isoformat() if hasattr(receipt["observed_at"], "isoformat") else str(receipt["observed_at"]),
+                }
+                post = self.conn.execute(
+                    "INSERT INTO posts (created_at,coin_symbol,content,metadata) VALUES (%s,%s,%s,%s::jsonb) RETURNING id",
+                    (receipt["observed_at"], receipt["symbol"], draft["content"], json.dumps(metadata, sort_keys=True)),
+                ).fetchone()
+                post_id = int(post["id"])
+            if attempt["status"] != "PUBLISHED_CONFIRMED":
+                updated_attempt = self.conn.execute(
+                    "UPDATE publication_attempts SET status='PUBLISHED_CONFIRMED',remote_post_id=%s,share_link=%s,http_status=%s,error=NULL,updated_at=now() WHERE id=%s AND status IN ('SUBMITTING','PUBLICATION_UNKNOWN') RETURNING id",
+                    (receipt["remote_post_id"], receipt["share_link"] or None, receipt["http_status"], attempt_id),
+                ).fetchone()
+                if updated_attempt is None:
+                    raise RuntimeError("publication attempt changed during receipt recovery")
+            if quota["status"] != "PUBLISHED_CONFIRMED":
+                updated_quota = self.conn.execute(
+                    "UPDATE publication_quota_reservations SET status='PUBLISHED_CONFIRMED',updated_at=now() WHERE reservation_id=%s AND attempt_id=%s AND authorization_id=%s AND status IN ('SUBMITTING','PUBLICATION_UNKNOWN') RETURNING reservation_id",
+                    (quota["reservation_id"], attempt_id, receipt["authorization_id"]),
+                ).fetchone()
+                if updated_quota is None:
+                    raise RuntimeError("quota reservation changed during receipt recovery")
+            return {"status": "PUBLISHED_CONFIRMED", "post_id": post_id,
+                    "remote_post_id": receipt["remote_post_id"], "receipt_id": receipt["receipt_id"]}
 
     def finish_authorized_attempt(self, idempotency_key: str, status: str, *, post_id: str = "", share_link: str = "", http_status: Optional[int] = None, error: str = "") -> None:
         if status not in _ATTEMPT_TRANSITIONS: raise ValueError("invalid publication attempt status")
@@ -1089,8 +1330,373 @@ class PostgresPublicationStore:
                     or verification_result.validation_version != validation_version
                     or tuple(verification_result.reasons) != tuple(reasons)):
                 raise ValueError("verifier-issued content result does not match persisted validation")
+            draft_rows = self.conn.execute(
+                "SELECT approved_claim_ids_json FROM content_draft_versions "
+                "WHERE content_hash=%s AND asset_id=%s",
+                (draft_hash, verification_result.asset_id),
+            ).fetchall()
+            if not draft_rows:
+                raise ValueError("PASS text validation requires the exact persisted draft provenance")
+            verified_claim_ids = tuple(sorted(verification_result.approved_claim_ids))
+            persisted_claim_sets = set()
+            for draft_row in draft_rows:
+                stored_claim_ids = draft_row["approved_claim_ids_json"]
+                if isinstance(stored_claim_ids, str):
+                    stored_claim_ids = json.loads(stored_claim_ids)
+                if not isinstance(stored_claim_ids, list) or any(
+                    not isinstance(value, str) or not value for value in stored_claim_ids
+                ):
+                    raise ValueError("persisted draft claim provenance is malformed")
+                persisted_claim_sets.add(tuple(sorted(stored_claim_ids)))
+            if len(persisted_claim_sets) != 1 or next(iter(persisted_claim_sets)) != verified_claim_ids:
+                raise ValueError("verifier-approved claim IDs do not match persisted draft")
         return _save_validation(self, draft_hash=draft_hash, image_hash=None, status=status,
                                 reasons=reasons, validation_version=validation_version)
+
+    def claim_media_upload_intent(self, *, authorization_id: str, quota_reservation_id: str,
+                                  draft_hash: str, image_hash: str, owner_token: str,
+                                  now: Optional[str] = None, lease_seconds: int = 60) -> dict:
+        """Acquire a PostgreSQL-fenced claim; never reclaim after upload may have started."""
+        for label, value in (("authorization", authorization_id), ("draft", draft_hash), ("image", image_hash), ("owner", owner_token)):
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+                raise ValueError(f"media upload intent {label} identity is invalid")
+        if not isinstance(quota_reservation_id, str) or not quota_reservation_id.strip():
+            raise ValueError("media upload intent quota reservation is invalid")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or not 5 <= lease_seconds <= 300:
+            raise ValueError("media upload intent lease must be between 5 and 300 seconds")
+        current = _utc(now)
+        expires = current + timedelta(seconds=lease_seconds)
+        with self.conn.transaction():
+            self.conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                ("media-upload:" + authorization_id + ":" + image_hash,),
+            )
+            quota = self.conn.execute(
+                "SELECT authorization_id FROM publication_quota_reservations WHERE reservation_id=%s FOR SHARE",
+                (quota_reservation_id,),
+            ).fetchone()
+            auth = self.conn.execute(
+                "SELECT quota_reservation_id,payload_json FROM publication_authorizations WHERE authorization_id=%s FOR SHARE",
+                (authorization_id,),
+            ).fetchone()
+            if quota is None or quota["authorization_id"] != authorization_id or auth is None or auth["quota_reservation_id"] != quota_reservation_id:
+                raise ValueError("media upload intent is not bound to the exact persisted authorization and quota")
+            payload = auth["payload_json"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            from layer1.authorization_snapshot import verify_authorization_snapshot
+            verify_authorization_snapshot(payload, authorization_id)
+            if payload.get("content_hash") != draft_hash or image_hash not in payload.get("image_hashes", []):
+                raise ValueError("media upload intent draft/image is outside the exact authorization")
+            artifact = self.conn.execute(
+                "SELECT 1 FROM image_generation_artifacts WHERE draft_hash=%s AND image_hash=%s",
+                (draft_hash,image_hash),
+            ).fetchone()
+            visual = self.load_latest_visual_validation(draft_hash,image_hash)
+            if artifact is None or visual is None or visual["status"] != "PASS" or visual["validation_version"] != "visual-quality-v3":
+                raise ValueError("media upload intent requires the exact persisted artifact and current visual PASS")
+            row = self.conn.execute(
+                "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at "
+                "FROM publication_media_upload_intents WHERE authorization_id=%s AND image_hash=%s FOR UPDATE",
+                (authorization_id,image_hash),
+            ).fetchone()
+            if row is None:
+                fence = 1
+                self.conn.execute(
+                    "INSERT INTO publication_media_upload_intents "
+                    "(authorization_id,image_hash,quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at,updated_at) "
+                    "VALUES (%s,%s,%s,%s,'CLAIMED',%s,%s,%s,%s)",
+                    (authorization_id,image_hash,quota_reservation_id,draft_hash,owner_token,fence,expires,current),
+                )
+                return {"status":"CLAIMED","fencing_token":fence,"lease_expires_at":expires.isoformat()}
+            if row["quota_reservation_id"] != quota_reservation_id or row["draft_hash"] != draft_hash:
+                raise ValueError("media upload intent identity is immutable")
+            state, current_owner, fence, lease = row["state"],row["owner_token"],row["fencing_token"],row["lease_expires_at"]
+            if state == "COMPLETED":
+                status = "COMPLETED"
+            elif state == "UPLOAD_IN_FLIGHT":
+                # Once the durable start transition commits, the PUT may have
+                # reached storage. Never reclaim or repeat it automatically.
+                status = "AMBIGUOUS"
+            elif state == "FAILED":
+                # Terminal provider rejection is never auto-reclaimed. An
+                # operator retry must receive a new explicit authorization.
+                status = "FAILED"
+            elif state == "TICKET_ISSUED" and lease <= current:
+                # TICKET_ISSUED is a strict pre-PUT state: mark_media_upload_started
+                # must commit before the storage PUT call. An expired lease can
+                # therefore be fenced and safely reset to CLAIMED for a fresh
+                # presign. Clear the obsolete encrypted ticket before handoff.
+                fence += 1
+                reclaimed = self.conn.execute(
+                    "UPDATE publication_media_upload_intents SET state='CLAIMED',owner_token=%s,"
+                    "fencing_token=%s,lease_expires_at=%s,encrypted_ticket=NULL,ticket_key_id=NULL,"
+                    "ticket_issued_at=NULL,updated_at=%s "
+                    "WHERE authorization_id=%s AND image_hash=%s AND state='TICKET_ISSUED' "
+                    "AND owner_token=%s AND fencing_token=%s AND lease_expires_at<=%s "
+                    "RETURNING authorization_id",
+                    (owner_token,fence,expires,current,authorization_id,image_hash,
+                     current_owner,row["fencing_token"],current),
+                ).fetchone()
+                if reclaimed is None:
+                    status = "BUSY"
+                else:
+                    status = "CLAIMED"
+                    lease = expires
+            elif state == "TICKET_ISSUED":
+                status = "BUSY"
+            elif state == "CLAIMED" and current_owner == owner_token and lease > current:
+                status = "CLAIMED"
+            elif state == "CLAIMED" and lease <= current:
+                fence += 1
+                self.conn.execute(
+                    "UPDATE publication_media_upload_intents SET owner_token=%s,fencing_token=%s,lease_expires_at=%s,updated_at=%s "
+                    "WHERE authorization_id=%s AND image_hash=%s AND state='CLAIMED'",
+                    (owner_token,fence,expires,current,authorization_id,image_hash),
+                )
+                status = "CLAIMED"
+                lease = expires
+            elif state == "CLAIMED":
+                status = "BUSY"
+            else:
+                raise ValueError("media upload intent has an unknown state")
+            return {"status":status,"fencing_token":fence,"lease_expires_at":lease.isoformat() if hasattr(lease,"isoformat") else lease}
+
+    def save_media_upload_ticket(self, *, authorization_id: str, image_hash: str,
+                                 owner_token: str, fencing_token: int,
+                                 encrypted_ticket: dict, key_id: str,
+                                 now: Optional[str] = None) -> bool:
+        """Durably store an encrypted ticket before the binary PUT can begin."""
+        if not isinstance(encrypted_ticket, dict) or encrypted_ticket.get("algorithm") != "AES-256-GCM" or encrypted_ticket.get("version") != 1:
+            raise ValueError("encrypted media ticket envelope is malformed")
+        if not isinstance(key_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", key_id) or encrypted_ticket.get("key_id") != key_id:
+            raise ValueError("encrypted media ticket key ID is invalid")
+        if not isinstance(owner_token, str) or not re.fullmatch(r"[0-9a-f]{64}", owner_token):
+            raise ValueError("media upload intent owner token is invalid")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValueError("media upload intent fencing token is invalid")
+        current = _utc(now)
+        with self.conn.transaction():
+            row = self.conn.execute(
+                "UPDATE publication_media_upload_intents SET state='TICKET_ISSUED',encrypted_ticket=%s::jsonb, "
+                "ticket_key_id=%s,ticket_issued_at=%s,updated_at=%s "
+                "WHERE authorization_id=%s AND image_hash=%s AND state='CLAIMED' "
+                "AND owner_token=%s AND fencing_token=%s AND lease_expires_at>%s RETURNING authorization_id",
+                (json.dumps(encrypted_ticket, sort_keys=True, separators=(",", ":")),key_id,current,current,
+                 authorization_id,image_hash,owner_token,fencing_token,current),
+            ).fetchone()
+        return row is not None
+
+    def load_recoverable_media_uploads(self, *, limit: int = 25) -> list[dict]:
+        """Read encrypted tickets for status-only reconciliation; never returns plaintext.
+
+        Unacknowledged UPLOAD_IN_FLIGHT rows are included because the process may
+        crash after the storage PUT succeeds but before its acknowledgement commits.
+        Recovery must poll the ticket only; it must never repeat the storage PUT.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("media recovery batch limit must be between 1 and 100")
+        rows = self.conn.execute(
+            "SELECT authorization_id,image_hash,quota_reservation_id,draft_hash,owner_token, "
+            "fencing_token,encrypted_ticket,ticket_key_id,ticket_issued_at,put_acknowledged_at "
+            "FROM publication_media_upload_intents WHERE state='UPLOAD_IN_FLIGHT' "
+            "AND encrypted_ticket IS NOT NULL "
+            "ORDER BY put_acknowledged_at NULLS FIRST,ticket_issued_at,authorization_id,image_hash LIMIT %s", (limit,),
+        ).fetchall()
+        results = []
+        for row in rows:
+            envelope = row["encrypted_ticket"]
+            if isinstance(envelope, str):
+                try:
+                    envelope = json.loads(envelope)
+                except (TypeError, ValueError):
+                    # Preserve malformed per-row payload for isolated recovery
+                    # accounting; the decrypt boundary will reject it safely.
+                    pass
+            results.append({
+                "authorization_id":row["authorization_id"],"image_hash":row["image_hash"],
+                "quota_reservation_id":row["quota_reservation_id"],"draft_hash":row["draft_hash"],
+                "owner_token":row["owner_token"],"fencing_token":row["fencing_token"],
+                "encrypted_ticket":envelope,"key_id":row["ticket_key_id"],
+                "ticket_issued_at":row["ticket_issued_at"].isoformat() if hasattr(row["ticket_issued_at"],"isoformat") else row["ticket_issued_at"],
+                "put_acknowledged_at":row["put_acknowledged_at"].isoformat() if hasattr(row["put_acknowledged_at"],"isoformat") else row["put_acknowledged_at"],
+            })
+        return results
+
+    def mark_media_upload_failed(self, *, authorization_id: str, image_hash: str,
+                                 owner_token: str, fencing_token: int,
+                                 failure_code: str,
+                                 now: Optional[str] = None) -> bool:
+        """Persist a terminal provider rejection under the current upload fence.
+
+        Only the current UPLOAD_IN_FLIGHT owner can make this transition. The
+        encrypted ticket is cleared to prevent future automatic polling; the
+        storage PUT acknowledgement timestamp is deliberately preserved.
+        """
+        for label, value in (("authorization", authorization_id), ("image", image_hash),
+                             ("owner", owner_token)):
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+                raise ValueError(f"media upload failure {label} identity is invalid")
+        if isinstance(fencing_token, bool) or not isinstance(fencing_token, int) or fencing_token < 1:
+            raise ValueError("media upload failure fencing token is invalid")
+        if not isinstance(failure_code, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", failure_code):
+            raise ValueError("media upload failure code is invalid")
+        current = _utc(now)
+        with self.conn.transaction():
+            row = self.conn.execute(
+                "UPDATE publication_media_upload_intents SET state='FAILED',failure_code=%s,failed_at=%s,"
+                "encrypted_ticket=NULL,ticket_key_id=NULL,ticket_issued_at=NULL,updated_at=%s "
+                "WHERE authorization_id=%s AND image_hash=%s AND state='UPLOAD_IN_FLIGHT' "
+                "AND owner_token=%s AND fencing_token=%s AND encrypted_ticket IS NOT NULL "
+                "RETURNING authorization_id",
+                (failure_code,current,current,authorization_id,image_hash,owner_token,fencing_token),
+            ).fetchone()
+        return row is not None
+
+    def mark_media_upload_put_acknowledged(self, *, authorization_id: str, image_hash: str,
+                                           owner_token: str, fencing_token: int,
+                                           now: Optional[str] = None) -> bool:
+        current = _utc(now)
+        with self.conn.transaction():
+            row = self.conn.execute(
+                "UPDATE publication_media_upload_intents SET put_acknowledged_at=%s,updated_at=%s "
+                "WHERE authorization_id=%s AND image_hash=%s AND state='UPLOAD_IN_FLIGHT' "
+                "AND owner_token=%s AND fencing_token=%s AND encrypted_ticket IS NOT NULL "
+                "AND put_acknowledged_at IS NULL RETURNING authorization_id",
+                (current,current,authorization_id,image_hash,owner_token,fencing_token),
+            ).fetchone()
+        return row is not None
+
+    def mark_media_upload_started(self, *, authorization_id: str, image_hash: str,
+                                  owner_token: str, fencing_token: int,
+                                  now: Optional[str] = None) -> bool:
+        if not isinstance(owner_token,str) or not re.fullmatch(r"[0-9a-f]{64}",owner_token):
+            raise ValueError("media upload intent owner token is invalid")
+        if isinstance(fencing_token,bool) or not isinstance(fencing_token,int) or fencing_token < 1:
+            raise ValueError("media upload intent fencing token is invalid")
+        current = _utc(now)
+        with self.conn.transaction():
+            row = self.conn.execute(
+                "UPDATE publication_media_upload_intents SET state='UPLOAD_IN_FLIGHT',upload_started_at=%s,updated_at=%s "
+                "WHERE authorization_id=%s AND image_hash=%s AND state='TICKET_ISSUED' AND owner_token=%s "
+                "AND fencing_token=%s AND lease_expires_at>%s AND encrypted_ticket IS NOT NULL RETURNING authorization_id",
+                (current,current,authorization_id,image_hash,owner_token,fencing_token,current),
+            ).fetchone()
+        return row is not None
+
+    def save_media_upload_receipt(self, *, authorization_id: str, quota_reservation_id: str,
+                                  draft_hash: str, image_hash: str, image_url: str,
+                                  intent_owner_token: str | None = None,
+                                  fencing_token: int | None = None) -> str:
+        from layer1.media_upload_receipts import validate_media_upload_receipt
+        receipt = validate_media_upload_receipt(
+            authorization_id=authorization_id, quota_reservation_id=quota_reservation_id,
+            draft_hash=draft_hash, image_hash=image_hash, image_url=image_url,
+        )
+        with self.conn.transaction():
+            # Serialize against _save_validation for this exact draft/image pair.
+            # Without the shared advisory lock, a newer REJECT/NEEDS_REVISION
+            # record could commit after the latest-PASS read but before receipt insert.
+            self.conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                (validation_advisory_lock_key(draft_hash, image_hash),),
+            )
+            auth = self.conn.execute(
+                "SELECT quota_reservation_id,payload_json FROM publication_authorizations "
+                "WHERE authorization_id=%s FOR SHARE",
+                (authorization_id,),
+            ).fetchone()
+            if auth is None or auth["quota_reservation_id"] != quota_reservation_id:
+                raise ValueError("media receipt authorization is not bound to the persisted quota reservation")
+            payload = auth["payload_json"]
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            if (payload.get("content_hash") != draft_hash
+                    or image_hash not in payload.get("image_hashes", [])):
+                raise ValueError("media receipt draft/image pair is not part of the persisted authorization")
+            artifact = self.conn.execute(
+                "SELECT 1 FROM image_generation_artifacts WHERE draft_hash=%s AND image_hash=%s",
+                (draft_hash, image_hash),
+            ).fetchone()
+            if artifact is None:
+                raise ValueError("media receipt requires the exact persisted image artifact")
+            visual = self.load_latest_visual_validation(draft_hash, image_hash)
+            if (visual is None or visual["status"] != "PASS"
+                    or visual["validation_version"] != "visual-quality-v3"):
+                raise ValueError("media receipt requires the latest persisted visual validation to be current PASS")
+            inserted = self.conn.execute(
+                "INSERT INTO publication_media_upload_receipts "
+                "(receipt_id,authorization_id,quota_reservation_id,draft_hash,image_hash,image_url,uploaded_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (authorization_id,image_hash) DO NOTHING "
+                "RETURNING receipt_id",
+                (receipt["receipt_id"], authorization_id, quota_reservation_id, draft_hash,
+                 image_hash, image_url, receipt["uploaded_at"]),
+            ).fetchone()
+            existing = self.conn.execute(
+                "SELECT receipt_id,quota_reservation_id,draft_hash,image_url,uploaded_at "
+                "FROM publication_media_upload_receipts WHERE authorization_id=%s AND image_hash=%s FOR SHARE",
+                (authorization_id, image_hash),
+            ).fetchone()
+            if existing is None:
+                raise ValueError("media upload receipt insert was not durable")
+            stored_uploaded_at = existing["uploaded_at"]
+            if hasattr(stored_uploaded_at, "isoformat"):
+                stored_uploaded_at = stored_uploaded_at.isoformat()
+            canonical_existing = validate_media_upload_receipt(
+                authorization_id=authorization_id,
+                quota_reservation_id=existing["quota_reservation_id"],
+                draft_hash=existing["draft_hash"], image_hash=image_hash,
+                image_url=existing["image_url"], uploaded_at=stored_uploaded_at,
+            )
+            if (existing["receipt_id"] != canonical_existing["receipt_id"]
+                    or existing["quota_reservation_id"] != quota_reservation_id
+                    or existing["draft_hash"] != draft_hash or existing["image_url"] != image_url):
+                raise ValueError("media upload receipt identity is immutable")
+            receipt = canonical_existing
+            intent = self.conn.execute(
+                "SELECT state,owner_token,fencing_token FROM publication_media_upload_intents "
+                "WHERE authorization_id=%s AND image_hash=%s FOR UPDATE",
+                (authorization_id,image_hash),
+            ).fetchone()
+            if intent is None:
+                raise ValueError("media receipt requires a persisted upload intent and fencing owner")
+            same_fence = (intent["owner_token"] == intent_owner_token
+                          and intent["fencing_token"] == fencing_token)
+            if intent["state"] == "COMPLETED" and inserted is None and same_fence:
+                # Exact receipt already committed by this owner/fence. This
+                # is a safe retry after a lost response or concurrent worker.
+                pass
+            elif intent["state"] == "UPLOAD_IN_FLIGHT" and same_fence:
+                completed = self.conn.execute(
+                    "UPDATE publication_media_upload_intents SET state='COMPLETED',updated_at=%s "
+                    "WHERE authorization_id=%s AND image_hash=%s AND state='UPLOAD_IN_FLIGHT' "
+                    "AND owner_token=%s AND fencing_token=%s RETURNING authorization_id",
+                    (receipt["uploaded_at"],authorization_id,image_hash,intent_owner_token,fencing_token),
+                ).fetchone()
+                if completed is None:
+                    raise ValueError("media upload intent completion lost its fencing ownership")
+            else:
+                raise ValueError("media receipt cannot finalize an upload intent owned by another fencing token")
+        return receipt["receipt_id"]
+
+    def load_media_upload_receipt(self, authorization_id: str, image_hash: str) -> Optional[dict]:
+        row = self.conn.execute(
+            "SELECT receipt_id,authorization_id,quota_reservation_id,draft_hash,image_hash,image_url,uploaded_at "
+            "FROM publication_media_upload_receipts WHERE authorization_id=%s AND image_hash=%s",
+            (authorization_id, image_hash),
+        ).fetchone()
+        if row is None:
+            return None
+        from layer1.media_upload_receipts import validate_media_upload_receipt
+        uploaded_at = row["uploaded_at"].isoformat() if hasattr(row["uploaded_at"], "isoformat") else row["uploaded_at"]
+        receipt = validate_media_upload_receipt(
+            authorization_id=row["authorization_id"], quota_reservation_id=row["quota_reservation_id"],
+            draft_hash=row["draft_hash"], image_hash=row["image_hash"],
+            image_url=row["image_url"], uploaded_at=uploaded_at,
+        )
+        if receipt["receipt_id"] != row["receipt_id"]:
+            raise ValueError("persisted media upload receipt digest is invalid")
+        return receipt
 
     def save_visual_validation(self, *, draft_hash: str, image_hash: str, status: str, reasons,
                                validation_version: str) -> str:

@@ -17,8 +17,27 @@ class ProviderVerificationWorkflowSafetyTests(unittest.TestCase):
         self.assertNotIn("\n  push:", self.source)
         self.assertNotIn("\n  pull_request:", self.source)
 
-    def test_checkout_uses_layer1_source_branch(self):
-        self.assertIn("ref: layer-1/module9-onchain-continuation", self.source)
+    def test_checkout_uses_explicit_immutable_sha_not_moving_branch(self):
+        self.assertIn("ref: ${{ steps.target.outputs.sha }}", self.source)
+        self.assertNotIn("ref: layer-1/module9-onchain-continuation", self.source)
+
+
+    def test_checkout_is_pinned_to_explicit_immutable_sha(self):
+        self.assertIn("workflow_dispatch:", self.source)
+        self.assertIn("PROVIDER_CODE_SHA: ${{ inputs.provider_code_sha }}", self.source)
+        self.assertIn("ref: ${{ steps.target.outputs.sha }}", self.source)
+        self.assertNotIn("ref: layer-1/module9-onchain-continuation", self.source)
+
+    def test_secret_bearing_step_requires_checkout_sha_validation_first(self):
+        checkout = self.source.index("name: Checkout provider implementation")
+        verify = self.source.index("name: Verify checked-out provider code SHA")
+        run = self.source.index("name: Run bounded authenticated provider checks")
+        credential_env = self.source.index("DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}")
+        self.assertLess(checkout, verify)
+        self.assertLess(verify, run)
+        self.assertLess(run, credential_env)
+        self.assertIn("git rev-parse HEAD", self.source)
+        self.assertIn("inputs.provider_code_sha", self.source)
 
     def test_only_provider_credentials_are_injected(self):
         self.assertIn("DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}", self.source)
