@@ -280,7 +280,7 @@ class PostgresMediaTicketSqlContractTests(unittest.TestCase):
         def fetchone(self): return self.row
         def fetchall(self): return self.rows
     class Connection:
-        def __init__(self, cursor=None): self.cursor=cursor or PostgresMediaTicketSqlContractTests.Cursor({"authorization_id":"a"*64}) ; self.calls=[]
+        def __init__(self, cursor=None): self.cursor=cursor or PostgresMediaTicketSqlContractTests.Cursor({"authorization_id":"a"*64,"draft_hash":"d"*64}) ; self.calls=[]
         def transaction(self):
             from contextlib import nullcontext
             return nullcontext()
@@ -296,12 +296,18 @@ class PostgresMediaTicketSqlContractTests(unittest.TestCase):
         self.assertTrue(result); self.assertIn("state='CLAIMED'",query); self.assertIn("state='TICKET_ISSUED'",query)
         self.assertNotIn("secret-ticket",str(params)); self.assertIn("AES-256-GCM",str(params))
 
-    def test_put_start_transition_requires_ticket_issued_state(self):
+    def test_put_start_transition_requires_current_visual_pass_under_validation_lock(self):
         from layer1.publication_postgres import PostgresPublicationStore
         store=object.__new__(PostgresPublicationStore); store.conn=self.Connection()
+        store.load_latest_visual_validation=lambda draft_hash,image_hash: {
+            "status":"PASS", "validation_version":"visual-quality-v3",
+        }
         result=store.mark_media_upload_started(authorization_id="a"*64,image_hash="b"*64,owner_token="c"*64,fencing_token=2)
-        query,_=store.conn.calls[0]
-        self.assertTrue(result); self.assertIn("state='TICKET_ISSUED'",query); self.assertIn("encrypted_ticket IS NOT NULL",query)
+        self.assertTrue(result)
+        queries=[query for query,_ in store.conn.calls]
+        self.assertIn("state='TICKET_ISSUED'",queries[0]); self.assertIn("encrypted_ticket IS NOT NULL",queries[0])
+        self.assertTrue(any("pg_advisory_xact_lock" in query for query in queries))
+        self.assertTrue(any("state='UPLOAD_IN_FLIGHT'" in query for query in queries))
 
     def test_recovery_query_includes_unacknowledged_puts_for_status_reconciliation(self):
         from layer1.publication_postgres import PostgresPublicationStore

@@ -309,6 +309,8 @@ class PublicationPostgresMigrationTests(unittest.TestCase):
                     return Cursor({"quota_reservation_id":quota_id,"payload_json":{"content_hash":draft_hash,"image_hashes":[image_hash]}})
                 if "SELECT 1 FROM image_generation_artifacts" in sql:
                     return Cursor({"present":1})
+                if "SELECT draft_hash FROM publication_media_upload_intents" in sql:
+                    return Cursor({"draft_hash":draft_hash})
                 if "SELECT quota_reservation_id,draft_hash,state,owner_token,fencing_token,lease_expires_at" in sql:
                     return Cursor(None)
                 if "INSERT INTO publication_media_upload_intents" in sql:
@@ -2981,10 +2983,28 @@ class PublicationPostgresReceiptRuntimeIntegrationTests(unittest.TestCase):
                 encrypted_ticket=envelope, key_id="integration-test-v1",
                 now=(now + timedelta(seconds=122)).isoformat(),
             ))
-            self.assertTrue(store.mark_media_upload_started(
+            # A newer visual rejection after ticket issuance must block the
+            # irreversible PUT transition. A fresh PASS may explicitly restore
+            # eligibility, and the transition must then succeed.
+            store.save_visual_validation(
+                draft_hash=content_hash, image_hash=image_hash, status="REJECT",
+                reasons=["late visual rejection before PUT"],
+                validation_version="visual-quality-v3",
+            )
+            self.assertFalse(store.mark_media_upload_started(
                 authorization_id=authorization_id, image_hash=image_hash,
                 owner_token=owner_token, fencing_token=fence,
                 now=(now + timedelta(seconds=123)).isoformat(),
+            ))
+            store.save_visual_validation(
+                draft_hash=content_hash, image_hash=image_hash, status="PASS",
+                reasons=["fresh visual revalidation before PUT"],
+                validation_version="visual-quality-v3",
+            )
+            self.assertTrue(store.mark_media_upload_started(
+                authorization_id=authorization_id, image_hash=image_hash,
+                owner_token=owner_token, fencing_token=fence,
+                now=(now + timedelta(seconds=124)).isoformat(),
             ))
             # Simulate a process crash after the storage PUT may have succeeded,
             # but before its durable acknowledgement transaction committed.

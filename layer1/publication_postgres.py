@@ -1576,6 +1576,25 @@ class PostgresPublicationStore:
             raise ValueError("media upload intent fencing token is invalid")
         current = _utc(now)
         with self.conn.transaction():
+            intent = self.conn.execute(
+                "SELECT draft_hash FROM publication_media_upload_intents "
+                "WHERE authorization_id=%s AND image_hash=%s AND state='TICKET_ISSUED' "
+                "AND owner_token=%s AND fencing_token=%s AND lease_expires_at>%s "
+                "AND encrypted_ticket IS NOT NULL FOR UPDATE",
+                (authorization_id,image_hash,owner_token,fencing_token,current),
+            ).fetchone()
+            if intent is None:
+                return False
+            # Serialize the latest-visual-PASS check against append-only validation
+            # writes. A newer REJECT/NEEDS_REVISION must win before the irreversible PUT.
+            store_validation_lock = validation_advisory_lock_key(intent["draft_hash"], image_hash)
+            self.conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                (store_validation_lock,),
+            )
+            visual = self.load_latest_visual_validation(intent["draft_hash"], image_hash)
+            if visual is None or visual["status"] != "PASS" or visual["validation_version"] != "visual-quality-v3":
+                return False
             row = self.conn.execute(
                 "UPDATE publication_media_upload_intents SET state='UPLOAD_IN_FLIGHT',upload_started_at=%s,updated_at=%s "
                 "WHERE authorization_id=%s AND image_hash=%s AND state='TICKET_ISSUED' AND owner_token=%s "

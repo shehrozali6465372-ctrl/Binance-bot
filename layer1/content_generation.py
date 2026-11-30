@@ -576,6 +576,15 @@ class DraftStore:
             raise RuntimeError("media upload start requires its own durable transaction")
         self.connection.execute("BEGIN IMMEDIATE")
         try:
+            intent = self.connection.execute(
+                "SELECT draft_hash FROM authorized_media_upload_intents "
+                "WHERE authorization_id=? AND image_hash=? AND state='CLAIMED' "
+                "AND owner_token=? AND fencing_token=? AND julianday(lease_expires_at)>julianday(?)",
+                (authorization_id,image_hash,owner_token,fencing_token,timestamp),
+            ).fetchone()
+            if intent is None or not self.visual_validation_is_current_pass(intent[0], image_hash):
+                self.connection.commit()
+                return False
             cursor = self.connection.execute(
                 "UPDATE authorized_media_upload_intents SET state='UPLOAD_IN_FLIGHT',upload_started_at=?,updated_at=? "
                 "WHERE authorization_id=? AND image_hash=? AND state='CLAIMED' AND owner_token=? "

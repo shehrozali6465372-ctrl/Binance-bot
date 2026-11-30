@@ -8417,3 +8417,11 @@ Approval covers the evidence standard only—not any concrete association/domain
 - Updated two publisher-safety tests to create/start a real fenced upload intent before receipt persistence.
 - Focused publisher/authorization tests: 103 passed. Full local suite: 1,504 passed, 78 skipped, 0 failures/errors. PostgreSQL tests were intentionally skipped; no DB connection was made.
 - No production DB, migration, live provider, media PUT, Square post, secret, deployment, Render or Cron operation occurred. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## 2026-11-30 continuation — AUD-IMG-002 upload-start visual revalidation
+- Reproduced a stale visual decision at the irreversible PUT-start boundary: after a valid upload intent was claimed, a newer append-only visual REJECT could be written, but `mark_media_upload_started()` still returned true.
+- SQLite fix: under `BEGIN IMMEDIATE`, reload exact intent/fence and latest chronology-aware visual decision; only current `PASS` at `visual-quality-v3` may transition to `UPLOAD_IN_FLIGHT`.
+- PostgreSQL fix: lock exact `TICKET_ISSUED` intent row, acquire the same draft/image advisory lock used by visual-validation writes, reload latest visual decision, then transition the exact owner/fence only on current PASS.
+- Added SQLite RED→GREEN regression and extended PostgreSQL integration test to prove REJECT blocks start and a fresh PASS restores eligibility. SQL contract fixtures updated. No schema/migration changes.
+- Focused tests: 6 passed. Full isolated local suite: 1,505 passed, 78 skipped, 0 failures/errors. PostgreSQL runtime tests were skipped locally and require hosted ephemeral PostgreSQL CI.
+- This is a durable authorization linearization point before PUT, not a DB lock held across network I/O. A later REJECT can still make an uploaded object orphaned; publisher/receipt gates prevent using a currently rejected image. AUD-IMG-002 remains PARTIALLY REMEDIATED / OPEN pending residual orphan cleanup/cost policy. No live upload, DB, secret, deployment or Cron action occurred. Project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

@@ -2102,6 +2102,40 @@ class PublisherSafetyTests(unittest.TestCase):
 
 
 
+    def test_media_upload_start_rechecks_latest_visual_pass_at_put_boundary(self):
+        from layer1.content_generation import DraftStore
+
+        image_hash = "f" * 64
+        content = "Visual approval must still be current at the irreversible storage PUT boundary"
+        _, authorization, _ = self._authorization(
+            {"symbol": "ABC"}, content, image_hashes=[image_hash],
+        )
+        store = DraftStore(self.publisher.db.conn)
+        owner_token = "d" * 64
+        claim = store.claim_media_upload_intent(
+            authorization_id=authorization.authorization_id,
+            quota_reservation_id=authorization.quota_reservation_id,
+            draft_hash=authorization.content_hash, image_hash=image_hash,
+            owner_token=owner_token,
+        )
+        self.assertEqual(claim["status"], "CLAIMED")
+        # A new append-only validation record can supersede the earlier PASS
+        # after claim/ticket preparation but before the irreversible PUT gate.
+        store.save_visual_validation(
+            draft_hash=authorization.content_hash, image_hash=image_hash,
+            status="REJECT", reasons=["new visual rejection"],
+            validation_version="visual-quality-v3",
+        )
+        self.assertFalse(store.mark_media_upload_started(
+            authorization_id=authorization.authorization_id, image_hash=image_hash,
+            owner_token=owner_token, fencing_token=claim["fencing_token"],
+        ))
+        state = self.publisher.db.conn.execute(
+            "SELECT state FROM authorized_media_upload_intents WHERE authorization_id=? AND image_hash=?",
+            (authorization.authorization_id, image_hash),
+        ).fetchone()[0]
+        self.assertEqual(state, "CLAIMED")
+
     def test_media_upload_intent_serializes_workers_and_fences_expired_claim_owner(self):
         import hashlib
         from layer1.content_generation import DraftStore

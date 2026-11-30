@@ -8437,3 +8437,27 @@ No code/schema changed in this read-only trace. No database connection, migratio
 
 ### Scope and remaining limits
 This closes only the SQLite missing-intent receipt-finalization defect. It does not close AUD-IMG-002's check-to-remote-upload race, operational key custody, PostgreSQL production migration/role/TLS acceptance, live provider/media acceptance, or Module 21 production recovery. Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## Section 403 — AUD-IMG-002 durable visual decision revalidation at upload-start linearization point (2026-11-30)
+
+**Disposition: NEW RACE WINDOW NARROWED AND SERIALIZED AT THE DURABLE PUT-AUTHORIZATION TRANSITION / TDD RED→GREEN / PARTIALLY REMEDIATED. NOT CLAIMED RACE-FREE THROUGH REMOTE I/O.**
+
+### Finding
+The upload helper's earlier latest-visual-PASS read occurred before durable upload-intent acquisition, ticket issuance and the irreversible storage PUT. A newer append-only `REJECT` could be persisted after that check and before the durable transition to `UPLOAD_IN_FLIGHT`. The remote PUT gate therefore did not itself revalidate the exact latest visual decision.
+
+### TDD and implementation
+- Added SQLite regression `test_media_upload_start_rechecks_latest_visual_pass_at_put_boundary`. RED: create a valid authorization and upload intent while visual status is PASS, append a newer `REJECT`, then call `mark_media_upload_started`; the old method returned `True` and crossed the PUT gate.
+- SQLite GREEN: inside `BEGIN IMMEDIATE`, `mark_media_upload_started()` now reloads the exact current intent/fence and rechecks the latest chronology-aware visual validation for the intent's immutable draft/image pair. It returns `False` without changing state unless the latest record is `PASS` at `visual-quality-v3`. SQLite's write transaction serializes this check against concurrent validation writes.
+- PostgreSQL GREEN: inside the transaction, the method locks the exact `TICKET_ISSUED` intent row `FOR UPDATE`, acquires the same draft/image advisory transaction lock used by `_save_validation()`, reloads the latest visual record, and only then transitions the exact owner/fence to `UPLOAD_IN_FLIGHT`. A validation writer that wins the shared advisory lock first is observed and can block the PUT transition; a validation writer that runs after this transition is ordered after the durable authorization point.
+- Extended the PostgreSQL runtime integration test to append a newer REJECT after ticket issuance, prove the PUT-start transition returns false, append a fresh PASS and prove the same still-valid owner/fence can then start. Updated SQL contract fixtures for the added lock/read.
+- No database schema or migration change.
+
+### Verification
+- RED reproduced: prior implementation returned `True` after the latest visual record had become REJECT.
+- Focused tests after remediation: **6 passed, 0 failures/errors** across SQLite regression, PostgreSQL method SQL contract, and PostgreSQL claim/start SQL contract.
+- Full isolated local suite with `TEST_POSTGRES_DSN`, `TEST_POSTGRES_ALLOWED_HOST`, `SQUARE_API_KEY`, and `MEDIA_TICKET_ENCRYPTION_KEY` unset: **1,505 passed, 78 skipped, 0 failures/errors** (103.318 seconds). The 78 guarded PostgreSQL runtime tests were skipped locally; the new real PostgreSQL behavior test is included in hosted CI and awaits that run.
+- `compileall` and `git diff --check` passed before final commit.
+- No database server, migration, live provider, storage PUT, Square post, production secret, Render setting or Cron activation was used.
+
+### Residual risk and disposition
+The advisory lock defines a durable authorization linearization point immediately before the storage PUT call; it is not held over network I/O. A validation decision committed after `UPLOAD_IN_FLIGHT` is ordered after the upload authorization, and the existing receipt/publisher checks still reject publication if a later visual REJECT is current. The remote media object can still be orphaned if validation changes after the start transition but before/during the PUT. This is not claimed to be atomic remote I/O or a zero-orphan guarantee. The owner-approved cleanup/cost policy for that residual case remains open. AUD-IMG-002 is therefore **PARTIALLY REMEDIATED / OPEN**, not closed. Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
