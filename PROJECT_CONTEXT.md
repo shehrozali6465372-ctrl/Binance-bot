@@ -8409,3 +8409,11 @@ Approval covers the evidence standard only—not any concrete association/domain
 - The earlier failed runs `46333688982`, `46333800541`, and `46333866532` are superseded by the successful run above. Hosted CI evidence is now present for the integration branch. Main branch protection/rulesets remain absent (`main` API reported Branch not protected; repository rulesets list empty). No protection policy was changed because approval thresholds/reviewer ownership are not specified.
 - Render post-deploy scheduled disabled-path smoke is verified: run `crn-dc67756c6qcc73bao9gg-29933355` started `01:15:09Z`, ended successful `01:15:23Z`; logs show `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. This closes only the disabled-path smoke; recovery remains disabled.
 - Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Production DB/role/migration acceptance, key custody/backup/rotation, alert operator/delivery, branch protection policy, backend TLS proof and controlled live Binance/Square acceptance remain open human/operational gates.
+
+## 2026-11-30 continuation — AUD-PUB-MEDIA-006 SQLite receipt intent fencing fix
+- New finding: SQLite `DraftStore.save_media_upload_receipt()` previously allowed receipt insertion when no durable upload-intent row existed; PostgreSQL already failed closed in that case.
+- TDD RED reproduced the no-intent receipt commit using a real SQLite DraftStore and valid persisted authorization/quota, artifact and visual PASS.
+- Fixed SQLite receipt finalization: an existing `UPLOAD_IN_FLIGHT` intent with exact owner token and fencing token is now mandatory. Failure rolls back the receipt insert. No schema change.
+- Updated two publisher-safety tests to create/start a real fenced upload intent before receipt persistence.
+- Focused publisher/authorization tests: 103 passed. Full local suite: 1,504 passed, 78 skipped, 0 failures/errors. PostgreSQL tests were intentionally skipped; no DB connection was made.
+- No production DB, migration, live provider, media PUT, Square post, secret, deployment, Render or Cron operation occurred. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

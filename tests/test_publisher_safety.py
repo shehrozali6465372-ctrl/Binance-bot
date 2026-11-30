@@ -191,13 +191,26 @@ class PublisherSafetyTests(unittest.TestCase):
             {"symbol": "ABC"}, content, image_hashes=[image_hash],
         )
         draft_store = DraftStore(self.publisher.db.conn)
+        owner_token = "a" * 64
+        claim = draft_store.claim_media_upload_intent(
+            authorization_id=authorization.authorization_id,
+            quota_reservation_id=authorization.quota_reservation_id,
+            draft_hash=authorization.content_hash, image_hash=image_hash,
+            owner_token=owner_token,
+        )
+        self.assertEqual(claim["status"], "CLAIMED")
+        self.assertTrue(draft_store.mark_media_upload_started(
+            authorization_id=authorization.authorization_id, image_hash=image_hash,
+            owner_token=owner_token, fencing_token=claim["fencing_token"],
+        ))
         image_url = "https://bin.bnbstatic.com/authorized-image"
         receipt_id = draft_store.save_media_upload_receipt(
             authorization_id=authorization.authorization_id,
             quota_reservation_id=authorization.quota_reservation_id,
             draft_hash=authorization.content_hash,
             image_hash=image_hash,
-            image_url=image_url,
+            image_url=image_url, intent_owner_token=owner_token,
+            fencing_token=claim["fencing_token"],
         )
         self.assertTrue(receipt_id)
         with patch("main._open_binance_publish_no_redirect") as opener:
@@ -266,6 +279,18 @@ class PublisherSafetyTests(unittest.TestCase):
             {"symbol": "ABC"}, content, image_hashes=[image_hash],
         )
         store = DraftStore(self.publisher.db.conn)
+        owner_token = "b" * 64
+        claim = store.claim_media_upload_intent(
+            authorization_id=authorization.authorization_id,
+            quota_reservation_id=authorization.quota_reservation_id,
+            draft_hash=authorization.content_hash, image_hash=image_hash,
+            owner_token=owner_token,
+        )
+        self.assertEqual(claim["status"], "CLAIMED")
+        self.assertTrue(store.mark_media_upload_started(
+            authorization_id=authorization.authorization_id, image_hash=image_hash,
+            owner_token=owner_token, fencing_token=claim["fencing_token"],
+        ))
         original_check = store.visual_validation_is_current_pass
         transaction_states = []
 
@@ -279,6 +304,7 @@ class PublisherSafetyTests(unittest.TestCase):
                 quota_reservation_id=authorization.quota_reservation_id,
                 draft_hash=authorization.content_hash, image_hash=image_hash,
                 image_url="https://bin.bnbstatic.com/atomic-image",
+                intent_owner_token=owner_token, fencing_token=claim["fencing_token"],
             )
         self.assertTrue(receipt_id)
         self.assertEqual(transaction_states, [True])

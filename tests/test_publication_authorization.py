@@ -358,6 +358,35 @@ class PublicationAuthorizationEngineTests(unittest.TestCase):
             content="$ABC market update. #ABC", image_hashes=[image_hash],
         ), ())
 
+    def test_media_receipt_requires_a_persisted_upload_intent_and_fencing_owner(self):
+        from layer1.content_generation import DraftStore
+
+        image_hash = "c" * 64
+        reservation = self.reserve()
+        auth = self.authorize(
+            reservation, image_hashes=[image_hash], visual_validation_status="PASS",
+        )
+        store = DraftStore(self.conn)
+        store.save_image_artifact({
+            "provider": "cloudflare_workers_ai", "model": "@cf/black-forest-labs/flux-2-klein-4b",
+            "generated_at": now(), "prompt_hash": "d" * 64,
+            "generation_parameters": {"width": 1080, "height": 1350, "output_format": "PNG"},
+            "source_image_hash": "e" * 64, "final_image_hash": image_hash,
+            "draft_hash": auth.content_hash, "asset_id": "coingecko:abc",
+            "symbol": "ABC", "dimensions": [1080, 1350],
+        }, image_path="/tmp/nonexistent-test-artifact.png")
+
+        with self.assertRaisesRegex(ValueError, "persisted upload intent"):
+            store.save_media_upload_receipt(
+                authorization_id=auth.authorization_id,
+                quota_reservation_id=reservation,
+                draft_hash=auth.content_hash, image_hash=image_hash,
+                image_url="https://bin.bnbstatic.com/media/test.png",
+                intent_owner_token="f" * 64, fencing_token=1,
+            )
+
+        self.assertIsNone(store.load_media_upload_receipt(auth.authorization_id, image_hash))
+
     def test_daily_quota_reservations_are_atomic_and_include_existing_analytics(self):
         first = self.reserve(limit=1)
         self.assertIsNotNone(first)

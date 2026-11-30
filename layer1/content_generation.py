@@ -654,18 +654,19 @@ class DraftStore:
                 "WHERE authorization_id=? AND image_hash=?",
                 (authorization_id,image_hash),
             ).fetchone()
-            if intent is not None:
-                if (intent[0] != "UPLOAD_IN_FLIGHT" or intent[1] != intent_owner_token
-                        or intent[2] != fencing_token):
-                    raise ValueError("media receipt cannot finalize an upload intent owned by another fencing token")
-                cursor = self.connection.execute(
-                    "UPDATE authorized_media_upload_intents SET state='COMPLETED',updated_at=? "
-                    "WHERE authorization_id=? AND image_hash=? AND state='UPLOAD_IN_FLIGHT' "
-                    "AND owner_token=? AND fencing_token=?",
-                    (receipt["uploaded_at"],authorization_id,image_hash,intent_owner_token,fencing_token),
-                )
-                if cursor.rowcount != 1:
-                    raise ValueError("media upload intent completion lost its fencing ownership")
+            if intent is None:
+                raise ValueError("media receipt requires a persisted upload intent and fencing owner")
+            if (intent[0] != "UPLOAD_IN_FLIGHT" or intent[1] != intent_owner_token
+                    or intent[2] != fencing_token):
+                raise ValueError("media receipt cannot finalize an upload intent owned by another fencing token")
+            cursor = self.connection.execute(
+                "UPDATE authorized_media_upload_intents SET state='COMPLETED',updated_at=? "
+                "WHERE authorization_id=? AND image_hash=? AND state='UPLOAD_IN_FLIGHT' "
+                "AND owner_token=? AND fencing_token=?",
+                (receipt["uploaded_at"],authorization_id,image_hash,intent_owner_token,fencing_token),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("media upload intent completion lost its fencing ownership")
             self.connection.commit()
             return receipt["receipt_id"]
         except Exception:

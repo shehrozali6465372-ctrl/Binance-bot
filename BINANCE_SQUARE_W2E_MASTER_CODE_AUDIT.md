@@ -8415,3 +8415,25 @@ No code/schema changed in this read-only trace. No database connection, migratio
 - Render Cron `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) post-deploy run `crn-dc67756c6qcc73bao9gg-29933355` started `2026-11-30T01:15:09Z` and ended successful at `01:15:23Z`. Application logs show script invocation and `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. This closes the post-deploy disabled-path smoke only. `MEDIA_RECOVERY_ENABLED` remains false; no manual run, DB/provider/media/Square action or activation occurred.
 - Full local mocked suite in the isolated test venv: **1,503 passed, 78 skipped, 0 failures/errors**. The 78 skips were because no local PostgreSQL DSN was configured. Hosted PostgreSQL CI provides separate 181-test ephemeral DB acceptance.
 - Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Outstanding human/operational gates include exact production DB/schema/migration target; approved migration-owner/application roles and least privilege; operational media key owner/custodian/backup/restore/rotation; named alert destination and accountable operator; repository protection policy; proof of proxy-to-PostgreSQL backend TLS; controlled live Binance provider/media-upload and Square publication acceptance. No production DB, secret, role, live provider, storage PUT, publication or Cron enablement was touched.
+
+## Section 402 — AUD-PUB-MEDIA-006 SQLite media receipt must require durable upload intent (2026-11-30)
+
+**Disposition: CONFIRMED / TDD RED→GREEN / FIXED LOCALLY. SQLite now matches the PostgreSQL fenced-intent contract. No production or live upload acceptance is implied.**
+
+### Finding
+`DraftStore.save_media_upload_receipt()` previously treated the durable upload-intent row as optional. After validating the authorization snapshot, quota reservation, immutable image artifact and latest visual PASS, it inserted a media receipt. It only checked `state='UPLOAD_IN_FLIGHT'`, owner token and fencing token when an intent row happened to exist. If the intent row was missing, the receipt was committed without proof that the caller owned a durable upload operation. This differed from `PostgresPublicationStore.save_media_upload_receipt()`, which rejects a missing persisted upload intent.
+
+### TDD and remediation
+- Added `test_media_receipt_requires_a_persisted_upload_intent_and_fencing_owner` using the real SQLite `DraftStore`, persisted authorization/quota, exact image artifact and current visual PASS. RED: the method committed a receipt despite the absence of an upload intent.
+- Changed the SQLite boundary to require a persisted intent row and exact `UPLOAD_IN_FLIGHT` state, owner token and fencing token before successful completion. Missing or mismatched intent state raises inside the existing `BEGIN IMMEDIATE` transaction, so the receipt insert rolls back.
+- Updated two existing publisher-safety fixtures to establish and start a real fenced upload intent before calling the receipt writer. They no longer rely on the now-invalid legacy no-intent path.
+- No schema change was needed. PostgreSQL implementation was not changed.
+
+### Verification
+- Focused `tests.test_publication_authorization` + `tests.test_publisher_safety`: **103 tests passed, 0 failures/errors**.
+- Focused publication authorization/content generation/media receipt/image/publication-runtime batch: **113 tests passed, 0 failures/errors** before the two publisher fixture adjustments; the final combined focused publisher batch above includes those adjustments.
+- Full isolated local suite with `TEST_POSTGRES_DSN`, `TEST_POSTGRES_ALLOWED_HOST`, `SQUARE_API_KEY`, and `MEDIA_TICKET_ENCRYPTION_KEY` removed from the test process: **1,504 tests passed, 78 skipped, 0 failures/errors** (103.963 seconds). The 78 guarded PostgreSQL tests were skipped; this run did not connect to PostgreSQL.
+- No production DB, disposable DB, migration, live provider, storage PUT, Square publication, secret read/change, Render setting, or Cron activation occurred.
+
+### Scope and remaining limits
+This closes only the SQLite missing-intent receipt-finalization defect. It does not close AUD-IMG-002's check-to-remote-upload race, operational key custody, PostgreSQL production migration/role/TLS acceptance, live provider/media acceptance, or Module 21 production recovery. Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
