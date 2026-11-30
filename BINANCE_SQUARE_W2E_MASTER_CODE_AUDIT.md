@@ -8385,3 +8385,12 @@ No code/schema changed in this read-only trace. No database connection, migratio
 - GitHub combined status and the available PR-triggered workflow-run lookup returned no records for the new commit at check time. This proves neither workflow success nor failure; hosted CI acceptance remains OPEN until an actual run/job result is inspected. Branch protection/rulesets remain unverified and no tool-supported configuration change was made.
 - Re-read Render service `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`): intended branch, `autoDeploy=no`, `*/15 * * * *`, commands and plan remain unchanged; `lastSuccessfulRunAt` remains `2026-11-30T01:00:32Z`. Event and application-log queries for `01:15Z` through `01:22Z` returned no records. Thus first post-deploy scheduled disabled-path smoke is still PENDING/UNVERIFIED, not passed. Keep `MEDIA_RECOVERY_ENABLED=false`; no manual Cron run was triggered.
 - No production DB access/migration, role change, secret provisioning, Cron activation, Binance call, media PUT or Square publication occurred. Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## Section 400 — Post-deploy scheduled Render disabled-path smoke confirmed (2026-11-30)
+
+**Disposition: POST-DEPLOY SCHEDULED DISABLED-PATH SMOKE PASS; RECOVERY STILL DISABLED; NO LIVE ACCEPTANCE.**
+
+- Re-read Render Cron `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) in the approved `3rd render 3500` account. Service metadata reports `lastSuccessfulRunAt=2026-11-30T01:15:22Z`; branch remains `work/module9-continuation-local`, `autoDeploy=no`, schedule `*/15 * * * *`, build/start commands and plan/region unchanged.
+- Event history identifies run `crn-dc67756c6qcc73bao9gg-29933355`: started at `2026-11-30T01:15:09Z`, ended successful at `01:15:23Z`. Application logs show the recovery script invocation and explicit message `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`.
+- This is valid post-deploy scheduled disabled-path smoke evidence and closes blocker #14 only. It does not prove enabled recovery, DB connectivity, ticket decryption, provider polling, media upload, alert delivery or Square publication. No manual Cron run, DB connection/migration, secret change, provider call, media PUT or Square post occurred. Keep `MEDIA_RECOVERY_ENABLED=false`.
+- CI branch trigger correction remains pushed in `921fdec...`; hosted workflow run and branch protection are still unverified. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
