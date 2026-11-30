@@ -1993,13 +1993,17 @@ class OnChainProviderTests(unittest.TestCase):
         self.assertIsNone(transport.last_response_attestation)
 
     def test_failed_transport_call_clears_previous_response_metadata(self):
-        responses = [
-            FakeHttpResponse(b'{"jsonrpc":"2.0","id":1,"result":"0x1"}'),
-            HTTPError("https://provider.example/key", 503, "unavailable", None, None),
-        ]
+        responses = [FakeHttpResponse(b'{"jsonrpc":"2.0","id":1,"result":"0x1"}')]
+
+        def opener(request, timeout):
+            if responses:
+                return responses.pop(0)
+            # urllib's opener raises HTTPError; it does not return it as a response.
+            raise HTTPError("https://provider.example/key", 503, "unavailable", None, None)
+
         transport = ReadOnlyJsonRpcTransport(
             "https://provider.example/key", max_response_bytes=1024,
-            opener=lambda request, timeout: responses.pop(0),
+            opener=opener,
         )
         self.assertEqual(transport.call("eth_chainId"), "0x1")
         self.assertIsNotNone(transport.last_response_attestation)

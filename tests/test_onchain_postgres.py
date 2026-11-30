@@ -1323,7 +1323,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
 
         now = datetime.now(timezone.utc).replace(microsecond=0)
         stamp = now.isoformat()
-        verified_mapping = mapping()
+        verified_mapping = mapping(source_type="OFFICIAL_REGISTRY")
         eligibility = EligibilityDecision(
             status="ELIGIBLE", asset_id="coingecko:example", symbol="EXAMPLE",
             eligible_pairs=("EXAMPLEUSDT",), verified_at=stamp,
@@ -1412,7 +1412,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         mapping = OnChainAssetMapping(
             "pg-solana-usdc-v1", "coingecko:usd-coin", "USDC", "solana-mainnet",
             "SOLANA", "mainnet-beta", "TOKEN", MINT, "SPL_TOKEN", 6,
-            "VERIFIED", "OFFICIAL_PROJECT", "https://solana.com",
+            "VERIFIED", "OFFICIAL_REGISTRY", "https://solana.com",
             (now - timedelta(hours=2)).isoformat(),
         )
         eligibility = EligibilityDecision(
@@ -1498,7 +1498,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         mapping = OnChainAssetMapping(
             "pg-xrpl-usdc-v1", "coingecko:usd-coin", "USDC", "xrpl-mainnet",
             "XRPL", "xrpl-mainnet", "TOKEN", None, "XRPL_ISSUED_CURRENCY", 6,
-            "VERIFIED", "OFFICIAL_PROJECT", "https://xrpl.org",
+            "VERIFIED", "OFFICIAL_REGISTRY", "https://xrpl.org",
             (now - timedelta(hours=2)).isoformat(), issuer_address=ISSUER, issued_currency="USD",
         )
         eligibility = EligibilityDecision(

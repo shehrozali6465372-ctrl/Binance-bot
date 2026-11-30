@@ -16,12 +16,13 @@ TX_HASH = "0x" + "a" * 64
 
 
 def mapping(mapping_id="asset-bnb-v1", contract=CONTRACT, status="VERIFIED",
-            network_id="bnb-smart-chain-mainnet", chain_id="56"):
+            network_id="bnb-smart-chain-mainnet", chain_id="56",
+            source_type="OFFICIAL_PROJECT"):
     return OnChainAssetMapping(
         mapping_id=mapping_id, asset_id="coingecko:example", binance_symbol="EXAMPLE",
         network_id=network_id, network_family="EVM", chain_id=chain_id,
         representation="TOKEN", contract_address=contract, token_standard="ERC-20",
-        decimals=18, mapping_status=status, source_type="OFFICIAL_PROJECT",
+        decimals=18, mapping_status=status, source_type=source_type,
         source_url="https://example.org/token", verified_at="2026-11-11T12:00:00+00:00",
     )
 
