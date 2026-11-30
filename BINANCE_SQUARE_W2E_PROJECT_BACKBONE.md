@@ -1284,3 +1284,10 @@ Hosting audit found a mismatch: the unactivated GitHub Actions recovery workflow
 - CLI PostgreSQL apply is restricted to explicit DSN / `TEST_POSTGRES_DSN` validated against `binance_onchain_test`, host allowlist, verify-full TLS and channel binding; generic `POSTGRES_DSN` is dry-run only.
 - Guarded disposable DB acceptance: combined publication PG + projection recovery tests 90 passed, 0 failed, 0 skipped. New real test rebuilt one analytics row and JSONL projection, reran idempotently and cleaned up. Read-only cleanup check: 0 matching posts, 0 matching analytics. No migrations applied. Full local suite after apply/CLI changes: 1,516 passed, 79 skipped, 0 failures/errors; compileall and diff-check pass.
 - Remaining AUD-PUB-005 work: recovery scheduling, alerting/operator, backup/restore and untested network filesystem/Windows/power-loss behaviors. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Continuation update — 2026-11-30 (XRPL/Solana cursor budgets)
+
+- Last pushed SHA before current uncommitted cursor-budget work: `651ff2214b56bf07ac16a5a8ac698a3e757fb226` on `work/module9-continuation-local`; hosted CI run `46410206222` passed.
+- User approved all remaining blocker fixes. Opaque cursor budgets are now standardized: 4 KiB per marker/token, 1 MiB serialized checkpoint, 10,000 cumulative seen markers/tokens. New shared `MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES` is enforced in both XRPL and Solana; persisted over-limit histories fail before provider calls and newly over-limit tokens fail before page/checkpoint commit.
+- TDD: four new XRPL/Solana history-limit regressions; combined XRPL/Solana/SQLite ingestion suites 147 passed. PostgreSQL + SQLite 1 MiB checkpoint contract tests 2 passed. Full suite after these latest changes remains pending.
+- Over-limit fixed ranges are left unchanged and require reviewed operator recovery/replay; no automatic cursor reset/skip. AUD-ONCHAIN-030/032 partially remediated, not closed. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

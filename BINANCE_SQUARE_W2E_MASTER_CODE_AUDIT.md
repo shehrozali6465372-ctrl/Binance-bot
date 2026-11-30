@@ -8550,3 +8550,29 @@ AUD-M14-003 is **REMEDIATED LOCALLY / HOSTED ACCEPTANCE PENDING** by disabling p
 - PostgreSQL analytics and JSONL remain separate commit domains. A process death between the DB commit and JSONL append is repaired by rerunning this idempotent recovery; it is not a cross-resource atomic transaction.
 - Network filesystem and Windows sidecar-lock behavior, actual power-loss/disk/fsync failure, backup/restore, recovery scheduling/alerting, named operator ownership and periodic reconciliation remain operational follow-ups. Legacy JSONL rows without remote IDs remain identity-unresolved and are never guessed from symbol/time.
 - The PostgreSQL apply code sub-blocker is **CLOSED LOCALLY / GUARDED DISPOSABLE ACCEPTANCE PASS**. Overall AUD-PUB-005 remains **PARTIALLY REMEDIATED / OPEN** for operational recovery/monitoring and filesystem/restore drills. M21 and the overall project remain **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## Section 408 — AUD-ONCHAIN-030 / AUD-ONCHAIN-032 approved opaque-cursor resource budgets (2026-11-30)
+
+**Disposition: USER APPROVED THE CURRENT RESOURCE CEILINGS; SHARED 10,000-ENTRY HISTORY CAP IMPLEMENTED FOR XRPL AND SOLANA. STORAGE/CPU BOUNDS NOW FINITE; OVER-LIMIT OPERATOR RECOVERY REMAINS OPEN.**
+
+### Approved limits and implementation
+The user explicitly approved all remaining blocker fixes. For opaque pagination state, the implementation standardizes these concrete ceilings already present in the current codebase and reuses the existing Solana history count for XRPL:
+- Maximum individual opaque XRPL marker / Solana pagination token: **4 KiB UTF-8** (`MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES`).
+- Maximum canonical serialized checkpoint: **1 MiB** (`MAX_ONCHAIN_CHECKPOINT_BYTES`), enforced before persistence and on persisted checkpoint read by the shared ingestion storage contract. PostgreSQL uses the same shared JSON budget before issuing SQL.
+- Maximum cumulative seen-marker / seen-token history: **10,000 entries** (`MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES`). The new shared constant replaces Solana's inline literal and is now enforced by XRPL too.
+
+### Code changes
+- XRPL validates persisted `seen_markers` count before provider-page requests. When a new unique marker would exceed 10,000 entries, it raises `XRPL_MARKER_HISTORY_LIMIT_EXCEEDED` before committing any events or checkpoint.
+- Solana validates persisted `seen_tokens` count before provider-page requests. When a new unique token would exceed 10,000 entries, it raises `SOLANA_CURSOR_HISTORY_LIMIT_EXCEEDED` before committing any events or checkpoint.
+- Existing 4 KiB per-token/marker validation and 1 MiB canonical checkpoint JSON enforcement remain in place. SQLite and PostgreSQL adapters share the same checkpoint budget constant; a PostgreSQL adapter contract test now proves an over-1-MiB checkpoint is rejected before any SQL write.
+- No schema or migration change. The cap does not silently drop marker history, advance a cursor, or synthesize provider progress.
+
+### TDD and verification
+- Five new worker regressions: persisted XRPL history above the limit rejected before provider page; a new XRPL marker at the limit rejected with no event/checkpoint commit; duplicate persisted XRPL marker history rejected; persisted Solana history above the limit rejected; and a new Solana token at the limit rejected with no event/checkpoint commit. A PostgreSQL adapter contract test verifies the 1 MiB checkpoint limit rejects before any database call.
+- Focused XRPL worker, Solana worker, shared ingestion and PostgreSQL adapter contract suite: **168 passed, 0 failures/errors**.
+- Full isolated repository suite after the latest cursor-budget changes: **1,521 passed, 79 skipped, 0 failures/errors** (110.106 seconds). The 79 skipped tests are environment/guarded cases; the guarded disposable PostgreSQL publication acceptance was separately completed in the prior checkpoint.
+- `compileall` and `git diff --check` passed after implementation.
+- No live Chainstack/Alchemy RPC, PostgreSQL server, migration, secret, media upload, Square publication, Render setting or Cron activation was used for these tests.
+
+### Residual recovery contract
+Over-limit state is fail-closed: the current page contributes no events and does not advance the cursor. The worker does not automatically delete marker history or jump a fixed ledger/slot range. A range that genuinely requires more than 10,000 unique pages still needs an operator-approved recovery/replay procedure (for example, a reviewed smaller range partition and idempotent replay); operators must not manually edit or advance checkpoints to bypass the guard. Therefore AUD-ONCHAIN-030 and AUD-ONCHAIN-032 are **PARTIALLY REMEDIATED**: cumulative memory/storage growth is bounded, but automated/supported over-budget range recovery remains open. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.

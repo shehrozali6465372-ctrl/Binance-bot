@@ -189,6 +189,56 @@ class XrplIssuedCurrencyIngestionWorkerTests(unittest.TestCase):
         self.assertEqual(self.provider.calls, [])
         self.assertEqual(self.ingestion_store.list_events("xrpl-mainnet"), [])
 
+    def test_rejects_persisted_marker_history_over_approved_count_budget_before_provider_page(self):
+        from layer1.onchain_ingestion import MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES
+        cursor_key = f"chainstack:xrpl-mainnet:{ACCOUNT}:mapping:{MAPPING_ID}"
+        markers = [f"marker-{index}" for index in range(MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES + 1)]
+        checkpoint = {"mapping_id": MAPPING_ID, "account": ACCOUNT,
+                      "next_ledger": 500, "range_start": 500, "range_end": 502,
+                      "marker": markers[-1], "seen_markers": markers}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("xrpl-mainnet", "chainstack", self.worker._scope(self.mapping, ACCOUNT)),
+        )
+        calls_before = list(self.provider.calls)
+        with self.assertRaisesRegex(ValueError, "marker history exceeds"):
+            self.worker.run_once()
+        self.assertEqual(self.provider.calls, calls_before)
+        self.assertEqual(self.ingestion_store.get_checkpoint(cursor_key), checkpoint)
+
+    def test_rejects_new_xrpl_marker_at_approved_history_count_budget_without_committing_page(self):
+        from layer1.onchain_ingestion import MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES
+        cursor_key = f"chainstack:xrpl-mainnet:{ACCOUNT}:mapping:{MAPPING_ID}"
+        markers = [f"marker-{index}" for index in range(MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES)]
+        checkpoint = {"mapping_id": MAPPING_ID, "account": ACCOUNT,
+                      "next_ledger": 500, "range_start": 500, "range_end": 502,
+                      "marker": markers[-1], "seen_markers": markers}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("xrpl-mainnet", "chainstack", self.worker._scope(self.mapping, ACCOUNT)),
+        )
+        self.provider.pages[markers[-1]] = ((record(),), "marker-over-budget")
+        with self.assertRaises(ProviderTransportError) as error:
+            self.worker.run_once()
+        self.assertEqual(error.exception.reason_code, "XRPL_MARKER_HISTORY_LIMIT_EXCEEDED")
+        self.assertEqual(self.ingestion_store.get_checkpoint(cursor_key), checkpoint)
+        self.assertEqual(self.ingestion_store.list_events("xrpl-mainnet"), [])
+
+    def test_rejects_duplicate_persisted_xrpl_marker_history_before_provider_page(self):
+        cursor_key = f"chainstack:xrpl-mainnet:{ACCOUNT}:mapping:{MAPPING_ID}"
+        checkpoint = {"mapping_id": MAPPING_ID, "account": ACCOUNT,
+                      "next_ledger": 500, "range_start": 500, "range_end": 502,
+                      "marker": "page-2", "seen_markers": ["page-2", "page-2"]}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("xrpl-mainnet", "chainstack", self.worker._scope(self.mapping, ACCOUNT)),
+        )
+        calls_before = list(self.provider.calls)
+        with self.assertRaisesRegex(ValueError, "marker history contains duplicate"):
+            self.worker.run_once()
+        self.assertEqual(self.provider.calls, calls_before)
+        self.assertEqual(self.ingestion_store.get_checkpoint(cursor_key), checkpoint)
+
     def test_rejects_persisted_marker_missing_from_seen_marker_history(self):
         key = f"chainstack:xrpl-mainnet:{ACCOUNT}:mapping:{MAPPING_ID}"
         checkpoint = {"mapping_id": MAPPING_ID, "account": ACCOUNT,

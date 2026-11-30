@@ -13,6 +13,25 @@ TEST_DSN = os.environ.get("TEST_POSTGRES_DSN")
 
 
 class PostgresAdapterContractTests(unittest.TestCase):
+    def test_postgres_checkpoint_over_one_mib_is_rejected_before_database_write(self):
+        from layer1.onchain_ingestion import MAX_ONCHAIN_CHECKPOINT_BYTES
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class NoWriteConnection:
+            def __init__(self): self.calls = 0
+            def execute(self, *args, **kwargs):
+                self.calls += 1
+                raise AssertionError("oversized checkpoint must be rejected before SQL")
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = NoWriteConnection()
+        with self.assertRaisesRegex(ValueError, "checkpoint exceeds configured byte limit"):
+            store.commit_page(
+                "oversized-postgres-checkpoint", {"opaque": "x" * MAX_ONCHAIN_CHECKPOINT_BYTES},
+                (), expected_cursor=None,
+            )
+        self.assertEqual(store.conn.calls, 0)
+
     def test_postgres_save_verified_defaults_to_constructor_bound_ingestion_store(self):
         from types import SimpleNamespace
         from layer1.onchain_postgres import PostgresOnChainStore

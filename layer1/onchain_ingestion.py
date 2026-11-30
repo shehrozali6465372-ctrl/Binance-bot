@@ -32,6 +32,8 @@ UINT256_MAX_TEXT = str((1 << 256) - 1)
 MAX_ONCHAIN_CHECKPOINT_BYTES = 1 * 1024 * 1024
 MAX_ONCHAIN_PAGE_MATERIAL_BYTES = 16 * 1024 * 1024
 MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES = 4 * 1024
+# Shared operator-approved bound for opaque pagination-token loop history.
+MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES = 10_000
 
 def _enforce_onchain_json_budget(value: Any, *, maximum: int, label: str) -> str:
     encoded = OnChainIngestionStore._canonical(value)

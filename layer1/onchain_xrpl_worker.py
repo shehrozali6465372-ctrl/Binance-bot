@@ -15,7 +15,8 @@ from typing import Callable
 
 from .onchain import OnChainAssetMapping
 from .onchain_ingestion import (
-    MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES, OnChainFinalitySnapshot, normalize_xrpl_payment,
+    MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES, MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES,
+    OnChainFinalitySnapshot, normalize_xrpl_payment,
 )
 from .onchain_providers import (
     ProviderTransportError, XrplAccountTransaction, is_valid_xrpl_classic_address,
@@ -208,9 +209,13 @@ class XrplIssuedCurrencyIngestionWorker:
                     raise ValueError("stored XRPL account checkpoint is malformed")
                 marker = checkpoint.get("marker")
                 seen_markers = checkpoint.get("seen_markers", [])
+                if len(seen_markers) > MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES:
+                    raise ValueError("stored XRPL marker history exceeds the approved 10,000-entry limit")
                 range_start = checkpoint.get("range_start")
                 range_end = checkpoint.get("range_end")
                 marker_keys = {self._marker_key(item) for item in seen_markers}
+                if len(marker_keys) != len(seen_markers):
+                    raise ValueError("stored XRPL marker history contains duplicate entries")
                 marker_key = self._marker_key(marker)
                 if ((range_start is None and (range_end is not None or marker is not None or seen_markers))
                         or (range_start is not None and marker is None and seen_markers)
@@ -396,6 +401,11 @@ class XrplIssuedCurrencyIngestionWorker:
                         current_key = self._marker_key(marker) if marker is not None else None
                         if marker_key in prior_keys or marker_key == current_key:
                             raise ProviderTransportError("XRPL_MARKER_LOOP", "XRPL account_tx pagination marker repeated")
+                        if len(seen_markers) >= MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES:
+                            raise ProviderTransportError(
+                                "XRPL_MARKER_HISTORY_LIMIT_EXCEEDED",
+                                "XRPL account_tx marker history reached the approved 10,000-entry limit",
+                            )
                         seen_markers.append(next_marker)
                     if next_marker is None:
                         next_checkpoint = {"mapping_id": mapping.mapping_id, "account": account,

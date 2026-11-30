@@ -483,6 +483,43 @@ class SolanaAddressIngestionWorkerTests(unittest.TestCase):
                 page_size=10, reorg_lookback_slots=0,
             )
 
+    def test_rejects_persisted_solana_cursor_history_over_approved_count_budget(self):
+        from layer1.onchain_ingestion import MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES
+        cursor_key = self.worker._cursor_key(WALLET, MAPPING_ID)
+        tokens = [f"token-{index}" for index in range(MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES + 1)]
+        checkpoint = {"mapping_id": MAPPING_ID, "network_id": "solana-mainnet",
+                      "address": WALLET, "next_slot": 300, "from_slot": 300,
+                      "to_slot": 304, "pagination_token": tokens[-1],
+                      "seen_tokens": tokens, "last_position": None, "exhausted": False}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("solana-mainnet", "alchemy", self.worker._scope(WALLET, MAPPING_ID)),
+        )
+        calls_before = list(self.provider.calls)
+        with self.assertRaisesRegex(ValueError, "pagination-token history exceeds"):
+            self.worker.run_once()
+        self.assertEqual(self.provider.calls, calls_before)
+        self.assertEqual(self.ingestion_store.get_checkpoint(cursor_key), checkpoint)
+
+    def test_rejects_new_solana_token_at_approved_history_count_budget_without_committing_page(self):
+        from layer1.onchain_ingestion import MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES
+        cursor_key = self.worker._cursor_key(WALLET, MAPPING_ID)
+        tokens = [f"token-{index}" for index in range(MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES)]
+        checkpoint = {"mapping_id": MAPPING_ID, "network_id": "solana-mainnet",
+                      "address": WALLET, "next_slot": 300, "from_slot": 300,
+                      "to_slot": 304, "pagination_token": tokens[-1],
+                      "seen_tokens": tokens, "last_position": None, "exhausted": False}
+        self.ingestion_store.commit_page(
+            cursor_key, checkpoint, (), expected_cursor=None,
+            scope_identity=("solana-mainnet", "alchemy", self.worker._scope(WALLET, MAPPING_ID)),
+        )
+        self.provider.pages[tokens[-1]] = ((history(),), "token-over-budget")
+        with self.assertRaises(ProviderTransportError) as error:
+            self.worker.run_once()
+        self.assertEqual(error.exception.reason_code, "SOLANA_CURSOR_HISTORY_LIMIT_EXCEEDED")
+        self.assertEqual(self.ingestion_store.get_checkpoint(cursor_key), checkpoint)
+        self.assertEqual(self.ingestion_store.list_events("solana-mainnet"), [])
+
     def test_rejects_persisted_solana_pagination_token_without_active_range(self):
         self.provider.pages = {None: ((), None)}
         cursor_key = self.worker._cursor_key(WALLET, MAPPING_ID)

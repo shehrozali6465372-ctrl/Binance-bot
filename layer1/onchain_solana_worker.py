@@ -8,7 +8,8 @@ from typing import Callable
 
 from .onchain import OnChainAssetMapping
 from .onchain_ingestion import (
-    MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES, OnChainFinalitySnapshot,
+    MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES, MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES,
+    OnChainFinalitySnapshot,
     normalize_solana_token_transfer_instructions,
 )
 from .onchain_providers import (
@@ -350,6 +351,8 @@ class SolanaAddressIngestionWorker:
                             or any(len(token.encode("utf-8")) > MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES for token in seen_tokens)
                             or len(set(seen_tokens)) != len(seen_tokens)):
                         raise ValueError("stored Solana pagination-token history is malformed or exceeds 4 KiB")
+                    if len(seen_tokens) > MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES:
+                        raise ValueError("stored Solana pagination-token history exceeds the approved 10,000-entry limit")
                     if last_position is not None and (
                         not isinstance(last_position, list) or len(last_position) != 2
                         or any(isinstance(value, bool) or not isinstance(value, int) or value < 0
@@ -562,9 +565,13 @@ class SolanaAddressIngestionWorker:
                     if (not isinstance(page.next_cursor, str) or not page.next_cursor
                             or len(page.next_cursor.encode("utf-8")) > MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES):
                         raise ProviderTransportError("SOLANA_CURSOR_TOO_LARGE", "Solana pagination token must be a non-empty string no larger than 4 KiB")
-                    if (page.next_cursor == pagination_token or page.next_cursor in next_seen_tokens
-                            or len(next_seen_tokens) >= 10000):
-                        raise ProviderTransportError("INVALID_PROVIDER_DATA", "Solana provider repeated or exceeded the bounded opaque pagination cursor history")
+                    if page.next_cursor == pagination_token or page.next_cursor in next_seen_tokens:
+                        raise ProviderTransportError("INVALID_PROVIDER_DATA", "Solana provider repeated an opaque pagination cursor")
+                    if len(next_seen_tokens) >= MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES:
+                        raise ProviderTransportError(
+                            "SOLANA_CURSOR_HISTORY_LIMIT_EXCEEDED",
+                            "Solana pagination-token history reached the approved 10,000-entry limit",
+                        )
                     next_seen_tokens.append(page.next_cursor)
                 else:
                     next_seen_tokens = []
