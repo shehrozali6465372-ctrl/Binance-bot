@@ -49,6 +49,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ steps.target.outputs.sha }}
+          persist-credentials: false
 
       - name: Verify checked-out provider code SHA
         shell: bash

@@ -38,6 +38,12 @@ class ProviderVerificationWorkflowSafetyTests(unittest.TestCase):
         self.assertIn('refs/heads/${DEFAULT_BRANCH}', guard)
         self.assertIn('"$PROVIDER_CODE_SHA" != "$WORKFLOW_SHA"', guard)
 
+    def test_checkout_does_not_persist_repository_token_in_workspace(self):
+        checkout = self.source.index("name: Checkout provider implementation")
+        verify = self.source.index("name: Verify checked-out provider code SHA")
+        checkout_block = self.source[checkout:verify]
+        self.assertIn("persist-credentials: false", checkout_block)
+
     def test_secret_bearing_step_requires_checkout_sha_validation_first(self):
         checkout = self.source.index("name: Checkout provider implementation")
         verify = self.source.index("name: Verify checked-out provider code SHA")
