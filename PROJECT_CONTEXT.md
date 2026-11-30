@@ -8453,3 +8453,11 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Guard: private `/tmp/binance-deepseek-verify/.env` mode 0600; values parsed only in memory; strict client TLS `verify-full`, channel binding `require`, system CA; `validate_postgres_test_target` passed exact `binance_onchain_test` database and host allowlist. No credentials/DSN printed. Post-test read-only audit found zero `pg-receipt-runtime:%` research fixtures remaining.
 - Blocker #26 status improves to PARTIAL: guarded disposable PostgreSQL receipt-recovery lifecycle PASS; production-like approval/target and production acceptance remain open. Live provider/publication blockers #25, #27–#30 remain open. AUD-PUB-005 remains partially remediated/open because no bounded operator-visible receipt sweep, owner-approved schedule/batch policy, alerting or full crash/restore drills were established. Do not invent batch thresholds or activate recovery.
 - No production database/migration, role/grant change, secret provisioning, live Binance request, media PUT, Square post, Render setting/deployment/Cron activation or production recovery occurred. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+# LATEST CONTINUATION OVERRIDE — 2026-11-30 (AUD-KEY-013 disposable inventory query preflight)
+
+- Executed the media-ticket key retirement runbook's three read-only SQL checks on guarded disposable `binance_onchain_test` only: all-state encrypted-ticket count, envelope/column key-ID mismatch count, malformed envelope count.
+- Strict guarded client connection: private env mode 0600, exact DB/host allowlist, `sslmode=verify-full`, `channel_binding=require`, and transaction read-only. Results: 0 encrypted-ticket rows, 0 key-ID mismatches, 0 malformed envelopes on this disposable DB.
+- This is query/schema preflight only. It is not production inventory or proof of production key retirement, key ownership, custodian, backup or restore. Blocker #13 remains OPEN; never infer production key can be retired from disposable DB zero counts.
+- No code/schema/migration, production DB, secret, key material, Render setting, deployment or recovery activation was changed.

@@ -8778,3 +8778,14 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - This improves blocker #26 to **PARTIAL — guarded disposable PostgreSQL receipt-recovery lifecycle test PASS; production-like approval/target and production acceptance OPEN**. It does not close blocker #25 live provider acceptance, #27 production credential custody, #28 live Square publication, #29 live authorization acceptance, or #30 production-like end-to-end failure/retry acceptance.
 - AUD-PUB-005 remains **PARTIALLY REMEDIATED / OPEN** because recovery remains operator-invoked; no bounded automatic/operator-visible receipt sweep, owner-approved scheduling/batch policy, alerting, or full operator crash/restore drill was established. Do not add a background sweep with guessed limits or activate a production workflow without owner-approved operational policy.
 - No production DB, production migration, role/grant change, secret provisioning, live Binance request, media PUT, Square post, Render setting, deployment, Cron activation, or production recovery occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## Section 420 — AUD-KEY-013 read-only encrypted-ticket inventory query preflight (2026-11-30)
+
+**Disposition: DISPOSABLE DATABASE QUERY CONTRACT EXECUTED READ-ONLY / PRODUCTION KEY-RETIREMENT PROOF REMAINS OPEN.**
+
+- Used the key lifecycle runbook's three retirement checks against the already-approved guarded disposable `binance_onchain_test` database only: (1) every-state count of rows with `encrypted_ticket IS NOT NULL`; (2) envelope `key_id` versus `ticket_key_id` mismatch count; and (3) malformed envelope count for algorithm/version/object shape.
+- Connection passed the shared exact-database/host allowlist guard with private env-file mode `0600`, process-local strict `sslmode=verify-full` and `channel_binding=require`; the session set `default_transaction_read_only=on`. No DSN or key material was printed.
+- Results on this disposable DB: **0 encrypted-ticket rows across all states, 0 key-ID mismatches, 0 malformed envelopes**. This validates that the runbook SQL is executable against the disposable schema and that the test DB is clean; it is not evidence about production tickets, actual configured production key IDs, backups or key custody.
+- Blocker #13 remains **OPEN**. Do not infer a candidate production key can be retired from an empty disposable database. Production retirement still requires the approved production target, key owner and independent custodian, complete all-state inventory, backup/restore proof and separate retirement approval.
+- No application code, schema or migration changed. No production database, secret, Render configuration, deployment, recovery activation or key operation occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
