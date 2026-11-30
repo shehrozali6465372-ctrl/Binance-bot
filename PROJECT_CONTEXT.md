@@ -8489,3 +8489,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - GitHub PR stack read-only inventory: #12 OPEN/non-draft/unmerged (`layer-1/module8-market-analysis` head `f7e6fc5`); #13 OPEN/Draft/unmerged, based on #12, head `layer-1/module9-onchain-intelligence` at `3afed37`; #14 OPEN/Draft/unmerged, based on #13, head `layer-1/module9-onchain-continuation` at `34bbe5b`.
 - Current work branch `work/module9-continuation-local` is at `cd60a32f18b52c0e4badd75066f2cab7c549e3d1` and is not PR #14's head branch. Do not assume CI or docs on this work branch are present in PR #14. Do not retarget, rebase, cherry-pick, merge, close or create PRs until branch topology/preservation strategy is resolved.
 - No PR/main/original dirty worktree mutation; no code/schema, production DB, secret, Render, deployment, live provider/publication or recovery setting change. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+# LATEST CONTINUATION OVERRIDE — 2026-11-30 (AUD-CI-017 exact-SHA CI pass)
+
+- Canonical review worktree `/tmp/binance-integration-review`, branch `integration/review-original-dirty-2026-11-30`, HEAD `5f270ec647d5155ef5f5cc1849584c16083ce425` before this documentation-only update; clean and `git diff --check` passed.
+- GitHub Actions run **46459192831** (run 389) completed SUCCESS on exact SHA `5f270ec647d5155ef5f5cc1849584c16083ce425`. Both `mocked-safety-tests` (job `141990424650`) and `Isolated PostgreSQL integration acceptance` (job `141990423769`) passed. PostgreSQL ephemeral containers, exact isolated target guard, real adapter/recovery integration test step and cleanup all completed successfully. Run: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/46459192831.
+- This is hosted CI evidence only, not production DB, live provider, media upload or Square publication acceptance.
+- PR #12–#14 stack remains open/unmerged; current `work/module9-continuation-local` branch is not PR #14's `layer-1/module9-onchain-continuation` head. Do not retarget/rebase/cherry-pick/merge until the branch topology is explicitly resolved. Main and original dirty worktree remain untouched.
+- No source/schema, production DB/migration, secret, Render configuration/deployment, provider/media/Square action or recovery activation occurred. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.

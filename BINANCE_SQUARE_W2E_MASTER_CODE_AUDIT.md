@@ -8827,3 +8827,15 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - The independently verified working branch `work/module9-continuation-local` is at `cd60a32f18b52c0e4badd75066f2cab7c549e3d1` and is not the head branch of PR #14. Therefore current review/CI evidence on the working branch must not be represented as if it has been incorporated into PR #14. The open PR chain has not been updated by this work.
 - Main remains separate; no PR was retargeted, updated, merged, closed, or created. No source/schema changes in this section. Do not perform stack rebase/cherry-pick/merge until intended branch topology and preservation strategy are explicitly resolved. Main, original dirty worktree and all existing PR branches remain untouched.
 - No production database, secrets, Render configuration, deployment, live Binance/media/Square action, Cron activation or recovery enablement occurred. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## Section 424 — AUD-CI-017 exact-SHA hosted CI pass for review head 5f270ec (2026-11-30)
+
+**Disposition: EXACT-SHA HOSTED CI PASS / REVIEW BRANCH DOCUMENTATION RECONCILED / PR STACK AND PRODUCTION GATES UNCHANGED.**
+
+- Canonical review worktree `/tmp/binance-integration-review`, branch `integration/review-original-dirty-2026-11-30`, HEAD `5f270ec647d5155ef5f5cc1849584c16083ce425`; worktree clean and `git diff --check` passed before this documentation-only update.
+- GitHub Actions run **46459192831** (run 389, push event) completed with both jobs SUCCESS on exact SHA `5f270ec647d5155ef5f5cc1849584c16083ce425`:
+  - `Isolated PostgreSQL integration acceptance` (job `141990423769`): ephemeral PostgreSQL containers initialized; exact isolated DB target guard passed; real PostgreSQL adapter/recovery integration test step passed; cleanup steps completed.
+  - `mocked-safety-tests` (job `141990424650`): Python source compilation and mocked publication safety test step passed.
+- This is exact-SHA hosted CI evidence only. It is not production DB acceptance, live Binance provider acceptance, media upload acceptance, or Square publication acceptance.
+- Existing PR #12–#14 branch topology remains unresolved: current work branch `work/module9-continuation-local` is distinct from PR #14 head `layer-1/module9-onchain-continuation`. No PR was retargeted, rebased, cherry-picked, merged, closed or created. Main and original dirty worktree remain untouched.
+- No application source/schema, database, migration, secret, Render setting, deployment, provider/media/Square action or recovery setting changed. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
