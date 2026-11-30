@@ -163,8 +163,9 @@ class EvmTransferIngestionWorker:
         ]
         summary = {
             "mappings": 0, "blocks_scanned": 0, "events_inserted": 0,
-            "duplicates": 0, "tombstoned": 0, "reorg_blocks_detected": 0,
-            "reorg_events_tombstoned": 0, "checkpoints_advanced": 0,
+            "duplicates": 0, "tombstoned": 0, "removed_logs_ignored": 0,
+            "reorg_blocks_detected": 0, "reorg_events_tombstoned": 0,
+            "checkpoints_advanced": 0,
         }
         summary.update({"page_acceptances_signed": 0, "page_acceptances_pending": 0,
                         "page_acceptances_rejected": 0})
@@ -269,6 +270,7 @@ class EvmTransferIngestionWorker:
                     previous_header_timestamp = header["timestamp"]
                 normalized = []
                 seen_log_positions = set()
+                seen_removed_log_positions = set()
                 observed = self.clock()
                 if observed.tzinfo is None or observed.utcoffset() is None:
                     raise ValueError("worker clock must return a timezone-aware datetime")
@@ -304,16 +306,33 @@ class EvmTransferIngestionWorker:
                             "INVALID_PROVIDER_DATA",
                             "provider EVM transfer log contains malformed identity, address, amount, index or flag fields",
                         )
-                    if record.removed:
-                        raise ProviderTransportError(
-                            "EVM_REMOVED_LOG",
-                            "provider returned a removed EVM log in a finalized transfer page",
-                        )
                     if (record.network_id != mapping.network_id
                             or record.contract_address.lower() != mapping.contract_address.lower()
                             or not range_start <= record.block_number <= range_end):
                         raise ProviderTransportError("PROVIDER_SCOPE_MISMATCH", "provider log is outside the requested mapping/range")
                     header = headers[record.block_number]
+                    if record.removed:
+                        # A removed notification belongs to an old fork. Its
+                        # transaction index/hash must not be checked against the
+                        # replacement canonical header. Reconcile previously
+                        # persisted identities from the canonical block journal;
+                        # unknown old-fork identities are deliberately ignored.
+                        if record.block_hash.lower() == header["hash"].lower():
+                            raise ProviderTransportError(
+                                "EVM_REMOVED_LOG_CANONICAL_HASH_MISMATCH",
+                                "provider marked a log removed while reporting the current canonical block hash",
+                            )
+                        removed_position = (
+                            record.block_number, record.block_hash.lower(), record.log_index,
+                        )
+                        if removed_position in seen_removed_log_positions:
+                            raise ProviderTransportError(
+                                "DUPLICATE_EVM_LOG_INDEX",
+                                "provider returned duplicate removed-log positions for the same fork block",
+                            )
+                        seen_removed_log_positions.add(removed_position)
+                        summary["removed_logs_ignored"] += 1
+                        continue
                     transaction_index = record.transaction_index
                     if (isinstance(transaction_index, bool) or not isinstance(transaction_index, int)
                             or transaction_index < 0

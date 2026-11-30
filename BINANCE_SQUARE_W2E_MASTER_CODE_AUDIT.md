@@ -8461,3 +8461,43 @@ The upload helper's earlier latest-visual-PASS read occurred before durable uplo
 
 ### Residual risk and disposition
 The advisory lock defines a durable authorization linearization point immediately before the storage PUT call; it is not held over network I/O. A validation decision committed after `UPLOAD_IN_FLIGHT` is ordered after the upload authorization, and the existing receipt/publisher checks still reject publication if a later visual REJECT is current. The remote media object can still be orphaned if validation changes after the start transition but before/during the PUT. This is not claimed to be atomic remote I/O or a zero-orphan guarantee. The owner-approved cleanup/cost policy for that residual case remains open. AUD-IMG-002 is therefore **PARTIALLY REMEDIATED / OPEN**, not closed. Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## Section 404 — AUD-ONCHAIN-031 removed EVM old-fork log lifecycle and canonical reconciliation (2026-11-30)
+
+**Disposition: TDD RED→GREEN / REMEDIATED LOCALLY. Removed old-fork notifications are no longer validated against replacement-block transaction indexes or normalized as canonical events.**
+
+### Finding and safe contract
+The previous worker rejected every `removed=true` log before normalization. The documented tombstone normalizer could not run, and the earlier proposed behavior risked attaching replacement-header timestamp/finality metadata to an old-fork record. The worker now treats the independently fetched current canonical block header as authoritative for the replacement block and does not fabricate old-fork metadata.
+
+- Every removed record still passes the strict provider-record field-shape, mapped network/contract and requested-range checks.
+- If `removed=true` but the record's block hash equals the current canonical header hash, the worker fails closed with `EVM_REMOVED_LOG_CANONICAL_HASH_MISMATCH` (contradictory provider data).
+- If the removed record's block hash differs from the current canonical header, it is an old-fork notification: the worker deliberately ignores it before canonical transaction-index binding and before event normalization. It increments `removed_logs_ignored`; it never attaches replacement-header block time/finality to that record and never inserts an unknown removed identity as a transfer.
+- Previously persisted identities are tombstoned by the existing canonical block/reorg lookback reconciliation, which retains the original event's old block hash and payload while changing its canonical status to `REORGED`. Unknown removed identities are safely ignored; the canonical block journal and page/checkpoint transaction still advance.
+- Duplicate removed positions are rejected using `(block_number, old_block_hash, log_index)`. This permits a removed old-fork log and a replacement canonical log to reuse the same log index because they belong to different block hashes; canonical records retain their existing block-global duplicate/index checks.
+- Added `removed_logs_ignored` to the worker result summary. No schema/migration change.
+
+### TDD coverage
+- Replaced the old blanket-rejection test with a removed old-fork record whose transaction moved to a different index in the replacement block plus a second unknown removed identity; both are ignored and the canonical checkpoint advances without storing false events.
+- Added mixed removed/canonical page coverage where both records use the same log index but different block hashes; only the canonical replacement event is ingested.
+- Added duplicate removed-position rejection and asserted no page/checkpoint write.
+- Added a persisted-event reorg case: first ingest a canonical event, then return the old-fork removed notification with a replacement header containing no transaction; lookback reconciliation tombstones the existing event, the removed notification is ignored, and the block journal advances to the replacement hash.
+- Added restart/replay assertion: a new worker instance resumes from the committed checkpoint and does not reprocess or duplicate the ignored removed notifications.
+
+### Verification
+- EVM worker + provider suites: **165 passed, 0 failures/errors** (7.533 seconds) after the restart/replay assertion.
+- Full isolated repository suite: **1,508 passed, 78 skipped, 0 failures/errors** (107.498 seconds). The 78 guarded PostgreSQL tests were skipped because the local test process had no PostgreSQL DSN; no PostgreSQL server was contacted.
+- `compileall` and `git diff --check` passed after implementation.
+- No live provider/RPC, production or disposable database, migration, secret, media upload, Square publication, Render setting or Cron activation was used.
+
+### Disposition and limits
+AUD-ONCHAIN-031 is **REMEDIATED LOCALLY / HOSTED ACCEPTANCE PENDING**. This contract safely tombstones previously persisted identities through canonical block reconciliation and ignores unknown old-fork notifications; it does not assert that the historical `eth_getLogs` endpoint routinely emits subscription-style removed notifications or establish provider authenticity. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 405 — AUD-ONCHAIN-013 EVM mapping token-standard status reconciliation (2026-11-30)
+
+**Disposition: EXISTING REMEDIATION VERIFIED IN CURRENT CONTINUATION BRANCH; STALE OPEN AUDIT STATUS SUPERSEDED.**
+
+- Re-read the shared `OnChainIntelligenceEngine._validate_mapping()` path. For EVM networks it now requires a valid 20-byte contract address and restricts `token_standard` to exactly `ERC20` or `ERC-20`; other values (including ERC-721/ERC-1155) return `EVM_TOKEN_STANDARD_UNSUPPORTED` before a worker can use the ERC-20 `Transfer` decoder.
+- The EVM worker independently repeats the same supported-standard restriction at its mapping boundary before provider work.
+- Existing regressions `test_evm_token_mapping_rejects_unsupported_token_standard` and `test_worker_rejects_non_erc20_mapping_standard` cover shared validator and worker boundaries. The full `tests.test_onchain_intelligence` suite passed (**48 tests**); the EVM worker/provider suites passed (**165 tests**).
+- No code change was required in this reconciliation; no mapping data, database, provider, migration, secret or runtime activation was changed.
+- AUD-ONCHAIN-013 is **REMEDIATED IN CURRENT LOCAL BRANCH / HOSTED ACCEPTANCE PENDING**. This only closes decoder/token-standard semantic mismatch; it does not close source authority/freshness (AUD-ONCHAIN-002), provider authenticity or Module 9 production activation. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.

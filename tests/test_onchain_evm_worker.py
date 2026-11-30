@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from layer1.foundation import EligibilityDecision
 from layer1.onchain import OnChainAssetMapping, OnChainIntelligenceEngine
@@ -186,21 +187,122 @@ class EvmTransferIngestionWorkerTests(unittest.TestCase):
             "alchemy:bnb-smart-chain-mainnet:contract:" + CONTRACT))
         self.assertEqual(self.ingestion_store.list_events("bnb-smart-chain-mainnet"), [])
 
-    def test_rejects_removed_evm_log_without_ingesting_or_advancing_checkpoint(self):
-        self.provider.logs[0] = EvmTokenTransferLog(
-            network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,
-            from_address="0x" + "2" * 40, to_address="0x" + "3" * 40,
-            amount_raw="12345678901234567890", block_number=109, block_hash=BLOCK_HASH,
-            transaction_hash=TX_HASH, log_index=4, removed=True,
-        )
+    def test_removed_log_from_old_fork_is_ignored_when_transaction_moved_in_replacement_block(self):
+        replacement_hash = "0x" + "c" * 64
+        self.provider.headers[109] = {
+            "number": 109, "hash": replacement_hash, "parent_hash": BLOCK_HASH,
+            "timestamp": 1794398509,
+            "transaction_hashes": ("0x" + "f" * 64, TX_HASH),
+        }
+        self.provider.logs = [
+            EvmTokenTransferLog(
+                network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,
+                from_address="0x" + "2" * 40, to_address="0x" + "3" * 40,
+                amount_raw="12345678901234567890", block_number=109, block_hash=BLOCK_HASH,
+                transaction_hash=TX_HASH, log_index=4, removed=True, transaction_index=0,
+            ),
+            EvmTokenTransferLog(
+                network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,
+                from_address="0x" + "4" * 40, to_address="0x" + "5" * 40,
+                amount_raw="9", block_number=109, block_hash=BLOCK_HASH,
+                transaction_hash="0x" + "9" * 64, log_index=5, removed=True, transaction_index=0,
+            ),
+        ]
 
+        result = self.worker.run_once()
+
+        self.assertEqual(result["removed_logs_ignored"], 2)
+        self.assertEqual(result["events_inserted"], 0)
+        self.assertEqual(self.ingestion_store.get_checkpoint(
+            "alchemy:bnb-smart-chain-mainnet:contract:" + CONTRACT)["next_block"], 110)
+        self.assertEqual(self.ingestion_store.list_events("bnb-smart-chain-mainnet"), [])
+        restarted = EvmTransferIngestionWorker(
+            self.provider, self.mapping_store, self.ingestion_store,
+            start_blocks={mapping().mapping_id: 100}, max_blocks_per_run=10,
+            reorg_lookback_blocks=2, retry_attempts=2, sleep=lambda _: None,
+            clock=lambda: datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc),
+        )
+        replay = restarted.run_once()
+        self.assertEqual(replay["removed_logs_ignored"], 0)
+        self.assertEqual(replay["checkpoints_advanced"], 0)
+        self.assertEqual(self.ingestion_store.list_events("bnb-smart-chain-mainnet"), [])
+
+    def test_mixed_removed_and_canonical_logs_at_same_log_index_ingest_only_replacement_event(self):
+        replacement_hash = "0x" + "c" * 64
+        replacement_tx = "0x" + "9" * 64
+        self.provider.headers[109] = {
+            "number": 109, "hash": replacement_hash, "parent_hash": BLOCK_HASH,
+            "timestamp": 1794398509, "transaction_hashes": (replacement_tx,),
+        }
+        self.provider.logs = [
+            EvmTokenTransferLog(
+                network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,
+                from_address="0x" + "2" * 40, to_address="0x" + "3" * 40,
+                amount_raw="10", block_number=109, block_hash=BLOCK_HASH,
+                transaction_hash=TX_HASH, log_index=4, removed=True, transaction_index=0,
+            ),
+            EvmTokenTransferLog(
+                network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,
+                from_address="0x" + "4" * 40, to_address="0x" + "5" * 40,
+                amount_raw="11", block_number=109, block_hash=replacement_hash,
+                transaction_hash=replacement_tx, log_index=4, removed=False, transaction_index=0,
+            ),
+        ]
+
+        result = self.worker.run_once()
+
+        self.assertEqual(result["removed_logs_ignored"], 1)
+        self.assertEqual(result["events_inserted"], 1)
+        events = self.ingestion_store.list_events("bnb-smart-chain-mainnet", canonical_only=True)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].event_id, replacement_tx + ":4")
+        self.assertEqual(events[0].canonical_status, "CANONICAL")
+
+    def test_duplicate_removed_log_position_is_rejected(self):
+        first = self.provider.logs[0]
+        self.provider.logs = [
+            replace(first, removed=True),
+            replace(first, transaction_hash="0x" + "9" * 64, removed=True),
+        ]
+        self.provider.headers[109] = {
+            "number": 109, "hash": "0x" + "c" * 64, "parent_hash": BLOCK_HASH,
+            "timestamp": 1794398509, "transaction_hashes": (),
+        }
         with self.assertRaises(ProviderTransportError) as error:
             self.worker.run_once()
-
-        self.assertEqual(error.exception.reason_code, "EVM_REMOVED_LOG")
+        self.assertEqual(error.exception.reason_code, "DUPLICATE_EVM_LOG_INDEX")
         self.assertIsNone(self.ingestion_store.get_checkpoint(
             "alchemy:bnb-smart-chain-mainnet:contract:" + CONTRACT))
         self.assertEqual(self.ingestion_store.list_events("bnb-smart-chain-mainnet"), [])
+
+    def test_removed_log_for_previously_persisted_event_is_tombstoned_by_canonical_reorg_reconciliation(self):
+        first = self.worker.run_once()
+        self.assertEqual(first["events_inserted"], 1)
+        replacement_hash = "0x" + "c" * 64
+        self.provider.finalized_height = 119
+        self.provider.headers[109] = {
+            "number": 109, "hash": replacement_hash, "parent_hash": BLOCK_HASH,
+            "timestamp": 1794398509, "transaction_hashes": (),
+        }
+        self.provider.logs = [EvmTokenTransferLog(
+            network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,
+            from_address="0x" + "2" * 40, to_address="0x" + "3" * 40,
+            amount_raw="12345678901234567890", block_number=109, block_hash=BLOCK_HASH,
+            transaction_hash=TX_HASH, log_index=4, removed=True, transaction_index=0,
+        )]
+
+        result = self.worker.run_once()
+
+        self.assertEqual(result["removed_logs_ignored"], 1)
+        self.assertEqual(result["reorg_events_tombstoned"], 1)
+        saved = self.ingestion_store.get_event(
+            TX_HASH + ":4", "bnb-smart-chain-mainnet", "alchemy", "contract:" + CONTRACT,
+        )
+        self.assertEqual(saved.canonical_status, "REORGED")
+        self.assertEqual(saved.block_hash, BLOCK_HASH)
+        self.assertEqual(self.ingestion_store.get_block_hash(
+            "bnb-smart-chain-mainnet", "alchemy", "contract:" + CONTRACT, 109,
+        ), replacement_hash)
 
     def test_ingests_only_verified_mapped_contract_logs_and_commits_bounded_checkpoint(self):
         result = self.worker.run_once()
