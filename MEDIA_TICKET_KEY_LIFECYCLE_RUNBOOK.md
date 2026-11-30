@@ -210,3 +210,8 @@ Production remains **NO-GO** despite the disabled Cron Job deployment. Remaining
 - The existing Render Cron `binance-media-upload-recovery` is configured to branch `work/module9-continuation-local` and now has live deploy `dep-dc6cm4t6e07s73dhup30` at commit `c8760021508dd3881158bc72a2f0d43aa04b9a59` (deploy finished `2026-11-30T01:02:31.850975Z`). Build logs confirm exact branch/commit checkout and successful build/dependency installation.
 - Auto-deploy remains off; schedule remains `*/15 * * * *`; build/start commands, plan and region are unchanged. No environment variables were modified. The last scheduled run before redeploy confirmed `MEDIA_RECOVERY_ENABLED` is not true. Verify a post-deploy scheduled disabled-path run before treating the new deployed runtime smoke check as complete.
 - This is deployment alignment only. Do not infer database, keyring, provider polling, storage upload, publication, or production acceptance. No manual run or activation was performed. Keep `MEDIA_RECOVERY_ENABLED=false` until the independent DB, key custody, alert ownership and explicit activation gates are satisfied.
+
+### 2026-11-30 operational checkpoint
+- CI workflow branch filters were aligned to the integration work branch in commit `921fdecdd2f167f00ac9bda98b8f47d5272666ae`; this does not change media-ticket cryptography, secret custody or runtime configuration.
+- Render recovery Cron remains `MEDIA_RECOVERY_ENABLED=false`. The post-deploy scheduled disabled-path run was not visible in the checked event/log interval and remains unverified. Do not enable recovery based on this checkpoint.
+- Key owner, independent recovery custodian, secure backup/restore, Render secret provisioning, rotation and retirement proof remain open.

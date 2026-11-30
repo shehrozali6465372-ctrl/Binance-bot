@@ -1252,3 +1252,8 @@ Hosting audit found a mismatch: the unactivated GitHub Actions recovery workflow
 - Service schedule, plan, region, commands, auto-deploy-off setting and environment configuration were not changed. No environment variables were updated. The 01:00Z scheduled run before deployment logged the disabled guard; verify the first post-deploy scheduled run separately. No manual run, DB/provider/upload/publication action or Cron activation.
 - Static EVM worker audit found canonical header cross-checks already exist (parent continuity, transaction index/hash binding, event block hash normalization and canonical journal binding). No new issue or code change was justified; avoid duplicating existing findings.
 - GitHub Actions workflow runs for `c876002...`: none. Deployment success is not CI or production acceptance. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**; DB target/roles, key custody/backup/rotation, alert operator and live provider/publication gates remain open.
+
+### 2026-11-30 blocker-closure checkpoint — CI branch alignment
+- The existing safety workflow's push and PR filters now include `work/module9-continuation-local`; commit `921fdecdd2f167f00ac9bda98b8f47d5272666ae` is pushed and remote-verified.
+- This removes the branch-filter exclusion only. Hosted run success, required-check enforcement and branch protection remain unaccepted until separately verified.
+- Render recovery remains disabled; post-deploy scheduled smoke is not verified. No production or live publishing operation is authorized by this checkpoint.
