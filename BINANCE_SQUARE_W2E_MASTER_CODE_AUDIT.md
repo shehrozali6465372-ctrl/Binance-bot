@@ -8525,3 +8525,28 @@ The evaluator correctly returns `DEFER` while approved scoring policy and regist
 
 ### Disposition and limits
 AUD-M14-003 is **REMEDIATED LOCALLY / HOSTED ACCEPTANCE PENDING** by disabling persisted PROCEED until authenticated evaluator-issued proof exists. This deliberately preserves the current DEFER-only policy; it is not a substitute for an approved calibrated scoring policy, and it does not make Module 14 ready. AUD-M14-001 remains HIGH / OPEN. Module 14 remains FAIL / DEFER; overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## Section 407 — AUD-PUB-005 PostgreSQL secondary-projection apply and guarded CLI acceptance (2026-11-30)
+
+**Disposition: POSTGRESQL APPLY IMPLEMENTED / GUARDED DISPOSABLE DATABASE ACCEPTANCE PASS / CLI APPLY RESTRICTED TO TEST TARGET. AUD-PUB-005 REMAINS PARTIALLY REMEDIATED FOR OPERATIONAL RECOVERY.**
+
+### Implementation
+- Replaced the old unconditional `NotImplementedError` PostgreSQL apply guard with an explicit transaction-based repair path. The caller must supply a psycopg connection and `apply=True`; the function never opens a DSN or reads environment files itself.
+- Apply requires an idle connection. It starts one explicit transaction, locks canonical `posts` in `SHARE` mode and `post_analytics` in `SHARE ROW EXCLUSIVE` mode, then re-reads canonical posts and analytics counts while both locks are held. This serializes planning/insertion against concurrent canonical and analytics writers and avoids applying a stale dry-run snapshot.
+- Only unique, confirmed canonical posts with a valid `remote_post_id` are considered. Missing analytics rows are reconstructed from the canonical post and metadata; duplicate canonical identities or duplicate analytics projections are conflicts and are never rewritten.
+- The analytics transaction commits before JSONL append. JSONL uses the same persistent sidecar `exclusive_jsonl_lock` as the live publisher and SQLite recovery; it re-reads exact remote IDs and legacy share-link identities under the lock before appending, flushes and fsyncs. A crash after analytics commit but before JSONL append is retryable: the next run sees analytics PRESENT and appends only JSONL.
+- Dry-run remains read-only. Apply rejects an active transaction, symlink/non-regular history targets and incomplete schema.
+- CLI now routes PostgreSQL `--apply` through `validate_postgres_test_target()`. It requires an explicit `--postgres-dsn` or `TEST_POSTGRES_DSN`, exact database `binance_onchain_test`, allowed remote host, `sslmode=verify-full`, `channel_binding=require`, no hostaddr/service override and verified client TLS. Generic `POSTGRES_DSN` is accepted for dry-run only, never for apply. Apply connection uses autocommit plus an explicit transaction in the recovery function. No production apply path is enabled.
+
+### TDD and verification
+- Added fake-connection tests for analytics/JSONL reconstruction, idempotent rerun, table locks, active-transaction refusal and CLI guard routing. Projection recovery suite: **22 tests passed, 0 failures/errors** after CLI changes.
+- Added a real PostgreSQL integration test guarded by `validate_postgres_test_target()`. It creates one uniquely identified canonical post in the disposable `binance_onchain_test`, runs apply, verifies exactly one analytics row and one JSONL row, reruns and proves zero duplicate writes, then deletes fixture rows in `finally`.
+- Ran combined `tests.test_publication_postgres` and `tests.test_publication_projection_recovery` against the guarded disposable DB with client TLS, `sslmode=verify-full`, `channel_binding=require` and the system CA bundle: **90 tests passed, 0 failures/errors, 0 skipped** (266.835 seconds). This included the real PostgreSQL apply/replay test and existing publication state-machine/receipt/recovery tests. No migration DDL was run.
+- A separate read-only target-guarded query verified cleanup: `posts` rows with `remote_post_id LIKE 'projection-recovery-%'` = 0; matching `post_analytics` rows = 0.
+- Full isolated local repository suite after the PostgreSQL apply and CLI changes: **1,516 passed, 79 skipped, 0 failures/errors** (105.077 seconds). The 79 skips are guarded PostgreSQL cases because no DSN was present in the local full-suite process; the separate 90-test disposable PostgreSQL suite above exercised those runtime paths. `compileall` and `git diff --check` passed.
+- No production database, production Neon branch, live provider, media upload, Square post, secret change, Render setting, Cron activation or production deployment was used.
+
+### Residual and status
+- PostgreSQL analytics and JSONL remain separate commit domains. A process death between the DB commit and JSONL append is repaired by rerunning this idempotent recovery; it is not a cross-resource atomic transaction.
+- Network filesystem and Windows sidecar-lock behavior, actual power-loss/disk/fsync failure, backup/restore, recovery scheduling/alerting, named operator ownership and periodic reconciliation remain operational follow-ups. Legacy JSONL rows without remote IDs remain identity-unresolved and are never guessed from symbol/time.
+- The PostgreSQL apply code sub-blocker is **CLOSED LOCALLY / GUARDED DISPOSABLE ACCEPTANCE PASS**. Overall AUD-PUB-005 remains **PARTIALLY REMEDIATED / OPEN** for operational recovery/monitoring and filesystem/restore drills. M21 and the overall project remain **PARTIAL / NOT PRODUCTION-READY / NO-GO**.

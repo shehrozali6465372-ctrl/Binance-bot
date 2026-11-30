@@ -75,6 +75,62 @@ class PublicationPostgresStateMachineTests(unittest.TestCase):
 
 
 class PublicationPostgresMigrationTests(unittest.TestCase):
+    @unittest.skipUnless(__import__("os").environ.get("TEST_POSTGRES_DSN"), "TEST_POSTGRES_DSN is not configured")
+    def test_postgres_projection_recovery_apply_is_idempotent_on_guarded_disposable_database(self):
+        import os
+        import tempfile
+        import uuid
+        from datetime import datetime, timezone
+        from layer1.publication_postgres import PostgresPublicationStore
+        from layer1.publication_projection_recovery import recover_postgres_publication_projections
+        from tests.postgres_test_support import validate_postgres_test_target
+
+        dsn = os.environ["TEST_POSTGRES_DSN"]
+        validate_postgres_test_target(dsn, os.environ.get("TEST_POSTGRES_ALLOWED_HOST", "").strip())
+        store = PostgresPublicationStore(dsn)
+        remote_id = "projection-recovery-" + uuid.uuid4().hex
+        share_link = "https://www.binance.com/square/post/" + remote_id
+        created_at = datetime.now(timezone.utc)
+        metadata = {
+            "remote_post_id": remote_id, "share_link": share_link,
+            "publication_status": "PUBLISHED_CONFIRMED", "catalyst": "market_move",
+        }
+        post = None
+        try:
+            post = store.conn.execute(
+                "INSERT INTO posts(created_at,coin_symbol,content,metadata) VALUES (%s,%s,%s,%s::jsonb) RETURNING id",
+                (created_at, "ETH", "ETH projection recovery test #ETH " + remote_id,
+                 __import__("json").dumps(metadata, sort_keys=True)),
+            ).fetchone()
+            with tempfile.TemporaryDirectory() as directory:
+                history = Path(directory) / "published_posts.jsonl"
+                first = recover_postgres_publication_projections(
+                    store.conn, history_path=history, apply=True,
+                )
+                self.assertEqual(first["mode"], "APPLIED")
+                self.assertEqual(first["summary"]["analytics_rebuilt"], 1)
+                self.assertEqual(first["summary"]["jsonl_appended"], 1)
+                analytics = store.conn.execute(
+                    "SELECT post_id,coin_symbol,remote_post_id,square_post_link FROM post_analytics WHERE remote_post_id=%s",
+                    (remote_id,),
+                ).fetchall()
+                self.assertEqual(len(analytics), 1)
+                self.assertEqual(analytics[0]["post_id"], post["id"])
+                self.assertEqual(analytics[0]["coin_symbol"], "ETH")
+                record = __import__("json").loads(history.read_text(encoding="utf-8").strip())
+                self.assertEqual(record["remote_post_id"], remote_id)
+                second = recover_postgres_publication_projections(
+                    store.conn, history_path=history, apply=True,
+                )
+                self.assertEqual(second["summary"]["analytics_rebuilt"], 0)
+                self.assertEqual(second["summary"]["jsonl_appended"], 0)
+                self.assertEqual(len(history.read_text(encoding="utf-8").splitlines()), 1)
+        finally:
+            if post is not None:
+                store.conn.execute("DELETE FROM post_analytics WHERE remote_post_id=%s", (remote_id,))
+                store.conn.execute("DELETE FROM posts WHERE id=%s", (post["id"],))
+            store.close()
+
     def test_media_upload_terminal_failure_migration_is_fenced_and_preserves_put_ack(self):
         path = (Path(__file__).resolve().parents[1] / "layer1" / "migrations"
                 / "publication_postgresql" / "0010_media_upload_terminal_failure.sql")

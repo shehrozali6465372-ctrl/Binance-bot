@@ -40,24 +40,6 @@ class PublicationProjectionRecoveryTests(unittest.TestCase):
         self.connection.close()
         self.tmp.cleanup()
 
-    def test_postgres_apply_is_disabled_until_disposable_database_acceptance(self):
-        class NoQueryConnection:
-            def __init__(self):
-                self.queries = 0
-            def execute(self, query, params=None):
-                self.queries += 1
-                raise AssertionError("database must not be queried when PostgreSQL apply is disabled")
-            def transaction(self):
-                raise AssertionError("transaction must not start when PostgreSQL apply is disabled")
-
-        connection = NoQueryConnection()
-        with self.assertRaisesRegex(NotImplementedError, "PostgreSQL projection recovery apply is disabled"):
-            recover_postgres_publication_projections(
-                connection, history_path=self.history, apply=True,
-            )
-        self.assertEqual(connection.queries, 0)
-        self.assertFalse(self.history.exists())
-
     def test_postgres_recovery_dry_run_reports_legacy_link_conflict_without_writes(self):
         class Cursor(list):
             def fetchall(self): return list(self)
@@ -118,6 +100,105 @@ class PublicationProjectionRecoveryTests(unittest.TestCase):
         self.assertEqual(connection.analytics, [])
         self.assertEqual(self.history.read_bytes(), original_history)
         self.assertFalse(any("LOCK TABLE post_analytics" in query for query, _ in connection.queries))
+
+    def test_postgres_apply_rebuilds_missing_projections_and_is_idempotent(self):
+        from types import SimpleNamespace
+        from psycopg.pq import TransactionStatus
+
+        class Cursor(list):
+            def fetchall(self): return list(self)
+            def fetchone(self): return self[0] if self else None
+
+        class Transaction:
+            def __init__(self, connection): self.connection = connection
+            def __enter__(self):
+                self.connection.info.transaction_status = TransactionStatus.INTRANS
+                return self
+            def __exit__(self, exc_type, exc, tb):
+                self.connection.info.transaction_status = TransactionStatus.IDLE
+                return False
+
+        class FakePostgres:
+            def __init__(self):
+                self.info = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
+                self.posts = [{
+                    "id": 11, "created_at": "2026-11-28T10:00:00+00:00",
+                    "coin_symbol": "ETH", "content": "ETH outlook #ETH",
+                    "metadata": {"remote_post_id": "pg-eth", "publication_status": "PUBLISHED_CONFIRMED",
+                                 "share_link": "https://square.example/pg-eth", "catalyst": "market_move"},
+                }]
+                self.analytics = []
+                self.queries = []
+            def transaction(self): return Transaction(self)
+            def execute(self, query, params=None):
+                self.queries.append((query, params))
+                if "information_schema.columns" in query:
+                    columns = {
+                        "posts": ("id", "created_at", "coin_symbol", "content", "metadata"),
+                        "post_analytics": ("id", "post_id", "coin_symbol", "created_at", "remote_post_id",
+                            "catalyst_type", "narrative", "hook_style", "trade_setup_style", "decision_reason",
+                            "word_count", "hashtags", "square_post_link"),
+                    }
+                    return Cursor([{"table_name": table, "column_name": column}
+                        for table, values in columns.items() for column in values])
+                if "LOCK TABLE posts IN SHARE MODE" in query or "LOCK TABLE post_analytics IN SHARE ROW EXCLUSIVE MODE" in query:
+                    return Cursor([])
+                if "FROM posts ORDER BY id" in query:
+                    return Cursor(self.posts)
+                if "GROUP BY remote_post_id" in query:
+                    counts = {}
+                    for row in self.analytics:
+                        counts[row["remote_post_id"]] = counts.get(row["remote_post_id"], 0) + 1
+                    return Cursor([{"remote_post_id": key, "count": value} for key, value in counts.items()])
+                if "COUNT(*) AS count FROM posts" in query:
+                    return Cursor([{"count": len(self.posts)}])
+                if "INSERT INTO post_analytics" in query:
+                    self.analytics.append({"post_id": params[0], "remote_post_id": params[-1],
+                                           "coin_symbol": params[1], "square_post_link": params[-2]})
+                    return Cursor([])
+                raise AssertionError("unexpected PostgreSQL recovery query: " + query)
+
+        connection = FakePostgres()
+        first = recover_postgres_publication_projections(
+            connection, history_path=self.history, apply=True,
+        )
+        self.assertEqual(first["mode"], "APPLIED")
+        self.assertEqual(first["summary"]["analytics_rebuilt"], 1)
+        self.assertEqual(first["summary"]["jsonl_appended"], 1)
+        self.assertEqual(len(connection.analytics), 1)
+        self.assertTrue(any("LOCK TABLE posts IN SHARE MODE" in query for query, _ in connection.queries))
+        self.assertTrue(any("LOCK TABLE post_analytics IN SHARE ROW EXCLUSIVE MODE" in query for query, _ in connection.queries))
+        record = json.loads(self.history.read_text(encoding="utf-8").strip())
+        self.assertEqual(record["remote_post_id"], "pg-eth")
+
+        second = recover_postgres_publication_projections(
+            connection, history_path=self.history, apply=True,
+        )
+        self.assertEqual(second["summary"]["analytics_rebuilt"], 0)
+        self.assertEqual(second["summary"]["jsonl_appended"], 0)
+        self.assertEqual(len(connection.analytics), 1)
+        self.assertEqual(len(self.history.read_text(encoding="utf-8").splitlines()), 1)
+
+    def test_postgres_apply_refuses_connection_with_active_transaction(self):
+        from types import SimpleNamespace
+        from psycopg.pq import TransactionStatus
+
+        class NoQueryConnection:
+            info = SimpleNamespace(transaction_status=TransactionStatus.INTRANS)
+            def __init__(self): self.queries = 0
+            def execute(self, query, params=None):
+                self.queries += 1
+                raise AssertionError("active transaction must be rejected before SQL")
+            def transaction(self):
+                raise AssertionError("active transaction must be rejected before nested transaction")
+
+        connection = NoQueryConnection()
+        with self.assertRaisesRegex(ValueError, "no active transaction"):
+            recover_postgres_publication_projections(
+                connection, history_path=self.history, apply=True,
+            )
+        self.assertEqual(connection.queries, 0)
+        self.assertFalse(self.history.exists())
 
     def test_recovery_rebuilds_only_missing_secondary_projections_from_posts(self):
         report = recover_sqlite_publication_projections(
@@ -554,3 +635,50 @@ with exclusive_jsonl_lock(sys.argv[1]):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PublicationProjectionRecoveryCliTests(unittest.TestCase):
+    def test_postgres_apply_does_not_fall_back_to_generic_postgres_dsn(self):
+        import os
+        import sys
+        from unittest.mock import patch
+        from scripts import recover_publication_projections as cli
+
+        with patch.dict(os.environ, {"POSTGRES_DSN": "postgresql://production.invalid/db"}, clear=True):
+            with patch.object(sys, "argv", ["recover_publication_projections.py"]):
+                with self.assertRaises(SystemExit) as error:
+                    cli.main([
+                        "--backend", "postgresql", "--history-path", "/tmp/test-history.jsonl",
+                        "--apply",
+                    ])
+        self.assertEqual(error.exception.code, 2)
+
+    def test_postgres_apply_routes_through_disposable_database_guard(self):
+        import sys
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from scripts import recover_publication_projections as cli
+
+        class FakeConnection:
+            info = SimpleNamespace(transaction_status=0)
+            def __init__(self): self.closed=False
+            def close(self): self.closed=True
+
+        connection=FakeConnection()
+        report={"mode":"APPLIED","authority":"posts","secondary_projections":[],"actions":[],"summary":{}}
+        with patch.dict("os.environ", {"TEST_POSTGRES_ALLOWED_HOST":"db.example"}, clear=True):
+            with patch("tests.postgres_test_support.validate_postgres_test_target") as guard, \
+                 patch("psycopg.connect", return_value=connection) as connect, \
+                 patch.object(cli, "recover_postgres_publication_projections", return_value=report) as recover, \
+                 patch.object(sys, "argv", ["recover_publication_projections.py"]), \
+                 redirect_stdout(StringIO()):
+                result=cli.main([
+                    "--backend", "postgresql", "--postgres-dsn", "disposable-test-dsn",
+                    "--history-path", "/tmp/test-history.jsonl", "--apply",
+                ])
+        self.assertEqual(result, 0)
+        guard.assert_called_once_with("disposable-test-dsn", "db.example")
+        self.assertTrue(connect.call_args.kwargs["autocommit"])
+        recover.assert_called_once_with(connection, history_path="/tmp/test-history.jsonl", apply=True)
+        self.assertTrue(connection.closed)

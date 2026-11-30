@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Recover secondary publication projections from canonical posts rows.
 
-Default is a no-write dry run. SQLite apply requires --apply. PostgreSQL is
-currently diagnostic-only until guarded disposable-database acceptance exists.
-This command never contacts Binance or retries a publication.
+Default is a no-write dry run. Apply requires --apply. PostgreSQL apply is
+restricted to the guarded disposable binance_onchain_test database and requires
+an explicit --postgres-dsn or TEST_POSTGRES_DSN. This command never contacts
+Binance or retries a publication.
 """
 from __future__ import annotations
 
@@ -26,8 +27,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=("sqlite", "postgresql"), required=True)
     parser.add_argument("--db-path", help="Explicit SQLite database path")
-    parser.add_argument("--postgres-dsn", default=os.environ.get("POSTGRES_DSN", ""),
-                        help="Explicit PostgreSQL DSN or POSTGRES_DSN environment variable")
+    parser.add_argument("--postgres-dsn", default="",
+                        help="Explicit PostgreSQL DSN; dry-run may fall back to POSTGRES_DSN, apply to TEST_POSTGRES_DSN")
     parser.add_argument("--history-path", required=True, help="Explicit JSONL projection path")
     parser.add_argument("--apply", action="store_true", help="Apply missing projections; default is dry-run")
     args = parser.parse_args(argv)
@@ -51,13 +52,30 @@ def main(argv=None) -> int:
             connection.close()
         return 0
 
-    if args.apply:
-        parser.error("PostgreSQL apply is disabled until guarded disposable-database acceptance and explicit migration review")
-    if not args.postgres_dsn.strip():
-        parser.error("--postgres-dsn or POSTGRES_DSN is required for --backend postgresql")
     import psycopg
     from psycopg.rows import dict_row
-    connection = psycopg.connect(args.postgres_dsn.strip(), row_factory=dict_row)
+    if args.apply:
+        dsn = args.postgres_dsn.strip() or os.environ.get("TEST_POSTGRES_DSN", "").strip()
+        if not dsn:
+            parser.error("--postgres-dsn or TEST_POSTGRES_DSN is required for guarded PostgreSQL --apply")
+        from tests.postgres_test_support import validate_postgres_test_target
+        validate_postgres_test_target(
+            dsn, os.environ.get("TEST_POSTGRES_ALLOWED_HOST", "").strip(),
+        )
+        connection = psycopg.connect(dsn, autocommit=True, row_factory=dict_row)
+        try:
+            report = recover_postgres_publication_projections(
+                connection, history_path=args.history_path, apply=True,
+            )
+            print(json.dumps(report, indent=2, sort_keys=True, default=str))
+        finally:
+            connection.close()
+        return 0
+
+    dsn = args.postgres_dsn.strip() or os.environ.get("POSTGRES_DSN", "").strip()
+    if not dsn:
+        parser.error("--postgres-dsn or POSTGRES_DSN is required for --backend postgresql")
+    connection = psycopg.connect(dsn, row_factory=dict_row)
     try:
         connection.execute("SET TRANSACTION READ ONLY")
         report = recover_postgres_publication_projections(

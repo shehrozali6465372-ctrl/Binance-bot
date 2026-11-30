@@ -1276,3 +1276,11 @@ Hosting audit found a mismatch: the unactivated GitHub Actions recovery workflow
 - AUD-ONCHAIN-013's shared mapping validator and worker both restrict EVM token standards to ERC20/ERC-20; tests 48 passed.
 - Current AUD-M14-003: both SQLite/PostgreSQL opportunity-decision save/load boundaries reject PROCEED until authenticated evaluator-issued proof exists. This is a defensive DEFER-only persistence guard, not scoring-policy approval. Four new regressions pass; combined opportunity/publication tests 158 passed, 31 skipped. Full isolated repository suite 1,512 passed, 78 skipped, 0 failures/errors; hosted CI remains pending.
 - Production release remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production DB, migration, live provider, secrets, media PUT, Square publication, Render setting or Cron activation occurred.
+
+## Continuation update — 2026-11-30 (PostgreSQL projection apply)
+
+- Last pushed SHA before current uncommitted change: `13b5dc784f66bb41e68a9972d438a8a729375656` on `work/module9-continuation-local`; current worktree `/tmp/binance-integration-review` contains uncommitted PostgreSQL projection apply/CLI work.
+- PostgreSQL `recover_postgres_publication_projections(apply=True)` now locks canonical `posts` and secondary `post_analytics`, re-reads under lock, rebuilds missing analytics, then appends JSONL under the shared cross-process lock. DB/file split commit remains recoverable by rerun.
+- CLI PostgreSQL apply is restricted to explicit DSN / `TEST_POSTGRES_DSN` validated against `binance_onchain_test`, host allowlist, verify-full TLS and channel binding; generic `POSTGRES_DSN` is dry-run only.
+- Guarded disposable DB acceptance: combined publication PG + projection recovery tests 90 passed, 0 failed, 0 skipped. New real test rebuilt one analytics row and JSONL projection, reran idempotently and cleaned up. Read-only cleanup check: 0 matching posts, 0 matching analytics. No migrations applied. Full local suite after apply/CLI changes: 1,516 passed, 79 skipped, 0 failures/errors; compileall and diff-check pass.
+- Remaining AUD-PUB-005 work: recovery scheduling, alerting/operator, backup/restore and untested network filesystem/Windows/power-loss behaviors. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
