@@ -8461,3 +8461,14 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Strict guarded client connection: private env mode 0600, exact DB/host allowlist, `sslmode=verify-full`, `channel_binding=require`, and transaction read-only. Results: 0 encrypted-ticket rows, 0 key-ID mismatches, 0 malformed envelopes on this disposable DB.
 - This is query/schema preflight only. It is not production inventory or proof of production key retirement, key ownership, custodian, backup or restore. Blocker #13 remains OPEN; never infer production key can be retired from disposable DB zero counts.
 - No code/schema/migration, production DB, secret, key material, Render setting, deployment or recovery activation was changed.
+
+
+# LATEST CONTINUATION OVERRIDE — 2026-11-30 (AUD-KEY-014 Render 3500 disabled-path and deployed-SHA reconciliation)
+
+- User confirmed inspection of Render account `3rd render 3500`; workspace `My Workspace` ID `tea-db8u854s728c73b3pr60`.
+- Exact Cron: `binance-media-upload-recovery`, ID `crn-dc67756c6qcc73bao9gg`, repo `shehrozali6465372-ctrl/Binance-bot`, branch `work/module9-continuation-local`, schedule `*/15 * * * *`, Singapore, starter, Python; build `pip install -r requirements-onchain-postgres.txt`; command `python scripts/recover_media_upload_tickets.py --limit 5`.
+- Auto-deploy is OFF. Live deploy `dep-dc6cm4t6e07s73dhup30` uses SHA `c8760021508dd3881158bc72a2f0d43aa04b9a59`, which is an ancestor of reviewed HEAD `98f7659c164ee67992c4cd037c7dc0b425453b19`. Exact diff of the deployed and reviewed recovery script plus its two relevant test files is empty. Newer commits in that interval are documentation-only for these paths.
+- Render's `lastSuccessfulRunAt` is `2026-11-30T16:00:53Z`; latest inspected scheduled run started/ended successfully. Logs explicitly show `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. This is a successful no-op disabled-path tick, not recovery acceptance or proof of database/provider access.
+- Local regression run: media ticket polling + recovery target guard + runtime contract = **19 passed**.
+- Available read-only Render service metadata does not reveal environment-variable presence/names. No secret values were read. Required DB/Square/keyring/alert configuration remains unverified; do not infer provisioning. No environment update, manual Cron run, deployment, DB/provider/media/Square operation or recovery enablement occurred.
+- Remote `work/module9-continuation-local` ref was checked before this documentation update and matched `98f7659c164ee67992c4cd037c7dc0b425453b19`. Full evidence is in master audit Section 421. Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
