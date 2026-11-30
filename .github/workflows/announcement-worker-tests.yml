@@ -27,6 +27,21 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22.12.0"
+      - name: Verify announcement worker package exists
+        id: worker_package
+        shell: bash
+        run: |
+          if [ -f announcement-worker/package.json ] && [ -f announcement-worker/package-lock.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Announcement worker package is not part of this ref; skipping its isolated test job."
+          fi
+      - name: Install locked announcement worker dependencies
+        if: steps.worker_package.outputs.present == 'true'
+        working-directory: announcement-worker
+        run: npm ci
       - name: Run offline mocked tests
+        if: steps.worker_package.outputs.present == 'true'
         working-directory: announcement-worker
         run: npm test
