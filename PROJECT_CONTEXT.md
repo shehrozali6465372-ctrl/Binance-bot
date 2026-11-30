@@ -8472,3 +8472,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Local regression run: media ticket polling + recovery target guard + runtime contract = **19 passed**.
 - Available read-only Render service metadata does not reveal environment-variable presence/names. No secret values were read. Required DB/Square/keyring/alert configuration remains unverified; do not infer provisioning. No environment update, manual Cron run, deployment, DB/provider/media/Square operation or recovery enablement occurred.
 - Remote `work/module9-continuation-local` ref was checked before this documentation update and matched `98f7659c164ee67992c4cd037c7dc0b425453b19`. Full evidence is in master audit Section 421. Project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+# LATEST CONTINUATION OVERRIDE — 2026-11-30 (AUD-CI-015 exact-SHA CI and PR-stack reconciliation)
+
+- Canonical worktree: `/tmp/binance-integration-review`; branch `integration/review-original-dirty-2026-11-30`; HEAD `ef2713920e5c67141391ac9e5e0c0a8215ceeddc`. Worktree clean; remote `work/module9-continuation-local` independently verified at the same SHA; `git diff --check` passed.
+- Exact-SHA push workflow run **46457188123** (run 387) completed SUCCESS for `ef2713920e5c67141391ac9e5e0c0a8215ceeddc`. Both jobs passed: isolated PostgreSQL integration acceptance and mocked safety tests. The PostgreSQL job used ephemeral CI containers and passed its target guard and integration test step. This is CI evidence, not production acceptance. Run: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/46457188123.
+- Open PR #14 is still DRAFT / OPEN / UNMERGED and its head remains `layer-1/module9-onchain-continuation` at `34bbe5b959ea6196b750529e67129af8c68b7590`, not the current `work/module9-continuation-local` branch. Its description has older 18-Nov verification state. Do not assume the current work-branch commits are included in PR #14; do not retarget, merge, close, or replace the PR without resolving the existing PR stack and intended branch topology.
+- Main currently reports `895b42403aa676f2b509aba8d0e31321a14a1e4f` and `protected=false`. Main was not changed. Release integration and branch protection remain open.
+- No source/schema, production DB, secret, Render config, deployment, live Binance/media/Square action, Cron activation or recovery enablement occurred. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
