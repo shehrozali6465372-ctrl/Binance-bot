@@ -8481,3 +8481,11 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Open PR #14 is still DRAFT / OPEN / UNMERGED and its head remains `layer-1/module9-onchain-continuation` at `34bbe5b959ea6196b750529e67129af8c68b7590`, not the current `work/module9-continuation-local` branch. Its description has older 18-Nov verification state. Do not assume the current work-branch commits are included in PR #14; do not retarget, merge, close, or replace the PR without resolving the existing PR stack and intended branch topology.
 - Main currently reports `895b42403aa676f2b509aba8d0e31321a14a1e4f` and `protected=false`. Main was not changed. Release integration and branch protection remain open.
 - No source/schema, production DB, secret, Render config, deployment, live Binance/media/Square action, Cron activation or recovery enablement occurred. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+# LATEST CONTINUATION OVERRIDE — 2026-11-30 (AUD-CI-016 CI and PR stack inventory)
+
+- Exact current work-branch commit `cd60a32f18b52c0e4badd75066f2cab7c549e3d1` passed GitHub Actions run **46458016410** (run 388): mocked safety tests and isolated PostgreSQL integration acceptance both SUCCESS. PostgreSQL target guard and real adapter/recovery integration test step passed using ephemeral CI PostgreSQL. Run: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/46458016410. Not production acceptance.
+- GitHub PR stack read-only inventory: #12 OPEN/non-draft/unmerged (`layer-1/module8-market-analysis` head `f7e6fc5`); #13 OPEN/Draft/unmerged, based on #12, head `layer-1/module9-onchain-intelligence` at `3afed37`; #14 OPEN/Draft/unmerged, based on #13, head `layer-1/module9-onchain-continuation` at `34bbe5b`.
+- Current work branch `work/module9-continuation-local` is at `cd60a32f18b52c0e4badd75066f2cab7c549e3d1` and is not PR #14's head branch. Do not assume CI or docs on this work branch are present in PR #14. Do not retarget, rebase, cherry-pick, merge, close or create PRs until branch topology/preservation strategy is resolved.
+- No PR/main/original dirty worktree mutation; no code/schema, production DB, secret, Render, deployment, live provider/publication or recovery setting change. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
