@@ -42,7 +42,8 @@ class SolanaAddressIngestionWorker:
     ):
         require_mapping_store(mapping_store)
         require_ingestion_store(ingestion_store)
-        if not callable(getattr(ingestion_store, "list_pending_solana_quarantine", None)):
+        if (not callable(getattr(ingestion_store, "list_pending_solana_quarantine", None))
+                or not callable(getattr(ingestion_store, "advance_checkpoint", None))):
             raise ValueError("Solana ingestion store must support durable quarantine recovery")
         if not isinstance(monitored_addresses, dict) or not monitored_addresses:
             raise ValueError("explicit monitored Solana address seeds are required")
@@ -222,10 +223,32 @@ class SolanaAddressIngestionWorker:
             earliest = slot if earliest is None else min(earliest, slot)
         return tombstoned, earliest, changed, current
 
+    @staticmethod
+    def _preserve_quarantine_replay_cursor(next_cursor: dict, prior_cursor) -> dict:
+        """Carry independent recovery progress across ordinary slot checkpoints."""
+        if isinstance(prior_cursor, dict) and prior_cursor.get("quarantine_replay_after") is not None:
+            next_cursor["quarantine_replay_after"] = list(prior_cursor["quarantine_replay_after"])
+        return next_cursor
+
     def _replay_pending_quarantine(self, mapping, address: str, scope: str,
-                                   cursor_key: str, cursor, summary: dict) -> None:
+                                   cursor_key: str, cursor, summary: dict):
+        replay_after = (cursor or {}).get("quarantine_replay_after")
         pending = self.ingestion_store.list_pending_solana_quarantine(
-            "solana-mainnet", "alchemy", scope, limit=self.page_size)
+            "solana-mainnet", "alchemy", scope, limit=self.page_size, after=replay_after)
+        if not pending and replay_after is not None:
+            replay_after = None
+            pending = self.ingestion_store.list_pending_solana_quarantine(
+                "solana-mainnet", "alchemy", scope, limit=self.page_size)
+        if not pending:
+            return cursor
+        current_cursor = dict(cursor) if isinstance(cursor, dict) else {
+            "next_slot": self.start_slots[mapping.mapping_id], "from_slot": None,
+            "to_slot": None, "pagination_token": None, "seen_tokens": [],
+            "last_position": None, "exhausted": False,
+        }
+        if replay_after is None:
+            current_cursor.pop("quarantine_replay_after", None)
+        expected_checkpoint = cursor
         for item in pending:
             states = self._slot_state(item["slot"], item["slot"])
             state = states[item["slot"]]
@@ -238,7 +261,16 @@ class SolanaAddressIngestionWorker:
                     "SOLANA_QUARANTINE_BLOCK_HASH_MISMATCH",
                     "quarantined transaction no longer matches the finalized slot hash",
                 )
+            position = [item["slot"], item["transaction_index"], item["signature"]]
+            next_cursor = dict(current_cursor)
+            next_cursor["quarantine_replay_after"] = position
             if state["block_time"] is None:
+                self.ingestion_store.advance_checkpoint(
+                    cursor_key, next_cursor, expected_cursor=expected_checkpoint,
+                    scope_identity=("solana-mainnet", "alchemy", scope),
+                )
+                current_cursor = next_cursor
+                expected_checkpoint = next_cursor
                 drain_provider_run_receipts()
                 continue
             signatures = state["transaction_signatures"]
@@ -274,19 +306,23 @@ class SolanaAddressIngestionWorker:
                 "block_time": state["block_time"],
             },)
             committed = self.ingestion_store.commit_page(
-                cursor_key, cursor, events, allow_recanonicalized=True,
+                cursor_key, next_cursor, events, allow_recanonicalized=True,
                 canonical_blocks=canonical_block,
                 canonical_slots=self._journal_payload(scope, states),
-                expected_cursor=cursor,
+                expected_cursor=expected_checkpoint,
                 scope_identity=("solana-mainnet", "alchemy", scope),
                 provider_receipts=drain_provider_run_receipts(),
                 solana_quarantine_replayed=(item["signature"],),
             )
+            current_cursor = next_cursor
+            expected_checkpoint = next_cursor
             summary["events_inserted"] += committed["inserted"]
             summary["duplicates"] += committed["duplicates"]
             summary["tombstoned"] += committed["tombstoned"]
             summary["quarantine_replayed"] += 1
             summary["pages_committed"] += 1
+
+        return current_cursor
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
         result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store)
@@ -353,6 +389,16 @@ class SolanaAddressIngestionWorker:
                         raise ValueError("stored Solana pagination-token history is malformed or exceeds 4 KiB")
                     if len(seen_tokens) > MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES:
                         raise ValueError("stored Solana pagination-token history exceeds the approved 10,000-entry limit")
+                    replay_after = cursor.get("quarantine_replay_after")
+                    if replay_after is not None and (
+                        not isinstance(replay_after, list) or len(replay_after) != 3
+                        or isinstance(replay_after[0], bool) or not isinstance(replay_after[0], int)
+                        or replay_after[0] < 0
+                        or isinstance(replay_after[1], bool) or not isinstance(replay_after[1], int)
+                        or replay_after[1] < 0
+                        or not isinstance(replay_after[2], str) or not _is_base58_signature(replay_after[2])
+                    ):
+                        raise ValueError("stored Solana quarantine replay continuation is malformed")
                     if last_position is not None and (
                         not isinstance(last_position, list) or len(last_position) != 2
                         or any(isinstance(value, bool) or not isinstance(value, int) or value < 0
@@ -376,7 +422,7 @@ class SolanaAddressIngestionWorker:
                     ):
                         raise ValueError("stored Solana checkpoint is malformed")
 
-                self._replay_pending_quarantine(
+                cursor = self._replay_pending_quarantine(
                     mapping, address, scope, cursor_key, cursor, summary,
                 )
                 # A pending-slot retry may have drained the current run's provider
@@ -393,8 +439,10 @@ class SolanaAddressIngestionWorker:
                     summary["reorg_events_tombstoned"] += tombstones
                     summary["reorg_slots_detected"] += changed
                     if rewind is not None:
-                        rewind_cursor = {"next_slot": rewind, "from_slot": None,
-                                         "to_slot": None, "pagination_token": None}
+                        rewind_cursor = self._preserve_quarantine_replay_cursor(
+                            {"next_slot": rewind, "from_slot": None,
+                             "to_slot": None, "pagination_token": None}, cursor,
+                        )
                         self.ingestion_store.commit_page(
                             cursor_key, rewind_cursor, (), expected_cursor=cursor,
                             scope_identity=("solana-mainnet", "alchemy", scope),
@@ -577,7 +625,7 @@ class SolanaAddressIngestionWorker:
                     next_seen_tokens = []
                 next_last_position = list(positions[-1]) if positions else last_position
                 exhausted = not has_more and range_end == SOLANA_MAX_PERSISTABLE_SLOT
-                next_cursor = {
+                next_cursor = self._preserve_quarantine_replay_cursor({
                     "mapping_id": mapping.mapping_id, "network_id": "solana-mainnet",
                     "address": address, "from_slot": range_start if has_more else None,
                     "to_slot": range_end if has_more else None,
@@ -589,7 +637,7 @@ class SolanaAddressIngestionWorker:
                     "exhausted": exhausted,
                     "finality_reference": "commitment=finalized",
                     "finalized_slot": finalized_slot,
-                }
+                }, cursor)
                 canonical_slots = self._journal_payload(scope, active)
                 canonical_blocks = tuple({
                     "network_id": "solana-mainnet", "provider": "alchemy", "scope": scope,

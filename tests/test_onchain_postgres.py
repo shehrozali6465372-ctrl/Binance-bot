@@ -54,6 +54,43 @@ class PostgresAdapterContractTests(unittest.TestCase):
             store.save_verified(object(), object(), object(), provenance=object())
         self.assertIs(engine.ingestion_store, ingestion)
 
+    def test_postgres_pending_solana_quarantine_query_uses_full_keyset_order(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class Result:
+            def fetchall(self):
+                return [("signature", 12, 3, "block-hash", {}, "a" * 64)]
+
+        class Connection:
+            def execute(self, query, params):
+                self.query, self.params = query, params
+                return Result()
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        result = store.list_pending_solana_quarantine(
+            "solana-mainnet", "alchemy", "scope", limit=7,
+            after=(11, 2, "prior-signature"),
+        )
+        self.assertEqual(result[0]["slot"], 12)
+        self.assertIn('signature COLLATE "C") > (%s, %s, %s)', store.conn.query)
+        self.assertIn('ORDER BY slot, transaction_index, signature COLLATE "C" LIMIT %s', store.conn.query)
+        self.assertEqual(store.conn.params, ["solana-mainnet", "alchemy", "scope", 11, 2, "prior-signature", 7])
+
+    def test_postgres_pending_solana_quarantine_rejects_malformed_keyset_before_sql(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class Connection:
+            def execute(self, *args, **kwargs):
+                raise AssertionError("invalid continuation must be rejected before SQL")
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        with self.assertRaisesRegex(ValueError, "continuation key"):
+            store.list_pending_solana_quarantine(
+                "solana-mainnet", "alchemy", "scope", after=(True, 0, "signature"),
+            )
+
     def test_postgres_pending_query_surfaces_unreceipted_evidence_pages(self):
         from layer1.onchain_postgres import PostgresOnChainIngestionStore
 

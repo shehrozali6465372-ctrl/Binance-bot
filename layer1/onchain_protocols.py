@@ -66,6 +66,11 @@ class OnChainIngestionStoreProtocol(Protocol):
         solana_quarantine_replayed: Iterable[str] = (),
     ) -> dict: ...
 
+    def advance_checkpoint(
+        self, cursor_key: str, next_cursor: Any, *, expected_cursor: Any,
+        scope_identity: tuple[str, str, str],
+    ) -> None: ...
+
     def list_page_receipts(
         self, cursor_key: str,
     ) -> tuple[ProviderResponseReceipt, ...]: ...
@@ -101,6 +106,7 @@ class OnChainIngestionStoreProtocol(Protocol):
 
     def list_pending_solana_quarantine(
         self, network_id: str, provider: str, scope: str, limit: int = 100,
+        after: Optional[tuple[int, int, str]] = None,
     ) -> list[dict]: ...
 
     def get_event(

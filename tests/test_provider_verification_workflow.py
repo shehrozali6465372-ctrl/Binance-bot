@@ -28,6 +28,16 @@ class ProviderVerificationWorkflowSafetyTests(unittest.TestCase):
         self.assertIn("ref: ${{ steps.target.outputs.sha }}", self.source)
         self.assertNotIn("ref: layer-1/module9-onchain-continuation", self.source)
 
+    def test_dispatch_is_restricted_to_default_branch_and_exact_workflow_sha(self):
+        validate = self.source.index("name: Validate requested immutable provider code SHA")
+        checkout = self.source.index("name: Checkout provider implementation")
+        guard = self.source[validate:checkout]
+        self.assertIn("GITHUB_REF: ${{ github.ref }}", guard)
+        self.assertIn("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}", guard)
+        self.assertIn("WORKFLOW_SHA: ${{ github.sha }}", guard)
+        self.assertIn('refs/heads/${DEFAULT_BRANCH}', guard)
+        self.assertIn('"$PROVIDER_CODE_SHA" != "$WORKFLOW_SHA"', guard)
+
     def test_secret_bearing_step_requires_checkout_sha_validation_first(self):
         checkout = self.source.index("name: Checkout provider implementation")
         verify = self.source.index("name: Verify checked-out provider code SHA")

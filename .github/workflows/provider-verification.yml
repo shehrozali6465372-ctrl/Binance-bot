@@ -26,10 +26,21 @@ jobs:
         shell: bash
         env:
           PROVIDER_CODE_SHA: ${{ inputs.provider_code_sha }}
+          GITHUB_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          WORKFLOW_SHA: ${{ github.sha }}
         run: |
           set -eu
+          if [[ "$GITHUB_REF" != "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            echo "Provider verification blocked: dispatch must originate from the repository default branch"
+            exit 2
+          fi
           if [[ ! "$PROVIDER_CODE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Provider verification blocked: provider_code_sha must be a full 40-character lowercase commit SHA"
+            exit 2
+          fi
+          if [[ "$PROVIDER_CODE_SHA" != "$WORKFLOW_SHA" ]]; then
+            echo "Provider verification blocked: requested provider SHA must equal the workflow source SHA"
             exit 2
           fi
           echo "sha=$PROVIDER_CODE_SHA" >> "$GITHUB_OUTPUT"

@@ -341,6 +341,65 @@ class SolanaAddressIngestionWorkerTests(unittest.TestCase):
         self.assertEqual(len(pages), 2)
         self.assertEqual(len(self.ingestion_store.list_pending_page_acceptances()), 2)
 
+    def test_quarantine_replay_cursor_survives_regular_and_reorg_checkpoints(self):
+        prior = {"next_slot": 500, "quarantine_replay_after": [42, 3, "sig-cursor"]}
+        normal = self.worker._preserve_quarantine_replay_cursor(
+            {"next_slot": 501, "from_slot": None}, prior,
+        )
+        rewind = self.worker._preserve_quarantine_replay_cursor(
+            {"next_slot": 490, "from_slot": None}, prior,
+        )
+        self.assertEqual(normal["quarantine_replay_after"], [42, 3, "sig-cursor"])
+        self.assertEqual(rewind["quarantine_replay_after"], [42, 3, "sig-cursor"])
+        self.assertIsNot(normal["quarantine_replay_after"], prior["quarantine_replay_after"])
+
+    def test_quarantine_replay_keyset_continuation_visits_rows_beyond_first_batch(self):
+        from tests.test_solana_normalization import b58encode
+
+        scope = f"address:{WALLET}:mapping:{MAPPING_ID}"
+        cursor_key = self.worker._cursor_key(WALLET, MAPPING_ID)
+        signatures = [b58encode(bytes([index]) * 64) for index in range(1, 102)]
+        for slot, signature in enumerate(signatures, 1):
+            self.ingestion_store.conn.execute(
+                """INSERT INTO layer1_onchain_solana_quarantine
+                   (network_id, provider, scope, signature, slot, transaction_index,
+                    block_hash, payload_json, source_page_id, status, created_at, updated_at)
+                   VALUES ('solana-mainnet', 'alchemy', ?, ?, ?, 0, ?, '{}', ?, 'PENDING', ?, ?)""",
+                (scope, signature, slot, BLOCKHASH, "a" * 64, NOW.isoformat(), NOW.isoformat()),
+            )
+        self.ingestion_store.conn.commit()
+        visited = []
+        def unresolved_slot(slot, end_slot):
+            visited.append(slot)
+            return {slot: {"block_hash": BLOCKHASH, "block_time": None,
+                           "transaction_signatures": ()}}
+        self.worker._slot_state = unresolved_slot
+        summary = {"events_inserted": 0, "duplicates": 0, "tombstoned": 0,
+                   "quarantine_replayed": 0, "pages_committed": 0}
+
+        from unittest.mock import patch
+        with patch("layer1.onchain_solana_worker.drain_provider_run_receipts", return_value=None):
+            first_cursor = self.worker._replay_pending_quarantine(
+                self.mapping, WALLET, scope, cursor_key, None, summary)
+            persisted_cursor = self.ingestion_store.get_checkpoint(cursor_key)
+            self.assertEqual(persisted_cursor, first_cursor)
+            with self.assertRaisesRegex(RuntimeError, "checkpoint changed"):
+                self.ingestion_store.advance_checkpoint(
+                    cursor_key, {"next_slot": 999}, expected_cursor=None,
+                    scope_identity=("solana-mainnet", "alchemy", scope),
+                )
+            self.assertEqual(self.ingestion_store.get_checkpoint(cursor_key), first_cursor)
+            second_cursor = self.worker._replay_pending_quarantine(
+                self.mapping, WALLET, scope, cursor_key, persisted_cursor, summary)
+
+        self.assertEqual(len(visited), 101)
+        self.assertEqual(visited[0], 1)
+        self.assertEqual(visited[-1], 101)
+        self.assertEqual(len(set(visited)), 101)
+        self.assertEqual(len(self.ingestion_store.list_pending_solana_quarantine(
+            "solana-mainnet", "alchemy", scope, limit=200)), 101)
+        self.assertEqual(second_cursor["quarantine_replay_after"], [101, 0, signatures[-1]])
+
     def test_quarantine_replay_detects_block_hash_change_even_when_new_time_is_unknown(self):
         self.provider.finalized_slot = 304
         self.provider.pages = {None: ((history(),), None)}

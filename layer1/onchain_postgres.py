@@ -703,6 +703,50 @@ class PostgresOnChainIngestionStore:
             )
         return {"inserted": inserted, "duplicates": duplicates, "tombstoned": tombstoned}
 
+    def advance_checkpoint(self, cursor_key: str, next_cursor: Any, *,
+                           expected_cursor: Any, scope_identity: tuple[str, str, str]) -> None:
+        """Persist recovery progress under the same scope lock as page commits."""
+        if not isinstance(cursor_key, str) or not cursor_key.strip():
+            raise ValueError("cursor_key must be a non-empty string")
+        network_id, provider, scope = self._identity(scope_identity)
+        _enforce_onchain_json_budget(
+            next_cursor, maximum=MAX_ONCHAIN_CHECKPOINT_BYTES, label="checkpoint"
+        )
+        from psycopg.types.json import Jsonb
+        now = datetime.datetime.now(datetime.timezone.utc)
+        with self.conn.transaction():
+            self.conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                ("\x1f".join((network_id, provider, scope)),),
+            )
+            row = self.conn.execute(
+                """SELECT cursor_key, cursor_json, revision
+                   FROM layer1_onchain_ingestion_checkpoints
+                   WHERE network_id=%s AND provider=%s AND scope=%s FOR UPDATE""",
+                (network_id, provider, scope),
+            ).fetchone()
+            if row is None:
+                if expected_cursor is not None:
+                    raise RuntimeError("checkpoint changed before recovery progress update")
+                self.conn.execute(
+                    """INSERT INTO layer1_onchain_ingestion_checkpoints
+                       (cursor_key, network_id, provider, scope, cursor_json, revision)
+                       VALUES (%s, %s, %s, %s, NULL, 0)""",
+                    (cursor_key, network_id, provider, scope),
+                )
+                stored_cursor, revision = None, 0
+            else:
+                if row[0] != cursor_key:
+                    raise CheckpointIdentityConflict("scope already belongs to a different cursor_key")
+                stored_cursor, revision = row[1], row[2]
+            if stored_cursor != expected_cursor:
+                raise StaleCheckpointError("checkpoint changed before recovery progress update")
+            self.conn.execute(
+                """UPDATE layer1_onchain_ingestion_checkpoints
+                   SET cursor_json=%s, revision=%s, updated_at=%s WHERE cursor_key=%s""",
+                (Jsonb(next_cursor), revision + 1, now, cursor_key),
+            )
+
     def list_page_receipts(self, cursor_key: str) -> tuple[ProviderResponseReceipt, ...]:
         if not isinstance(cursor_key, str) or not cursor_key.strip():
             raise ValueError("cursor_key must be a non-empty string")
@@ -1131,18 +1175,28 @@ class PostgresOnChainIngestionStore:
         }
 
     def list_pending_solana_quarantine(self, network_id: str, provider: str, scope: str,
-                                       limit: int = 100) -> list[dict]:
+                                       limit: int = 100,
+                                       after: Optional[tuple[int, int, str]] = None) -> list[dict]:
         if (network_id != "solana-mainnet" or not isinstance(provider, str) or not provider.strip()
                 or not isinstance(scope, str) or not scope.strip()
-                or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000):
-            raise ValueError("Solana quarantine query identity or limit is invalid")
-        rows = self.conn.execute(
-            """SELECT signature, slot, transaction_index, block_hash, payload_json, source_page_id
-               FROM layer1_onchain_solana_quarantine
-               WHERE network_id=%s AND provider=%s AND scope=%s AND status='PENDING'
-               ORDER BY slot, transaction_index, signature LIMIT %s""",
-            (network_id, provider, scope, limit),
-        ).fetchall()
+                or isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000
+                or (after is not None and (
+                    not isinstance(after, (tuple, list)) or len(after) != 3
+                    or isinstance(after[0], bool) or not isinstance(after[0], int) or after[0] < 0
+                    or isinstance(after[1], bool) or not isinstance(after[1], int) or after[1] < 0
+                    or not isinstance(after[2], str) or not after[2].strip()
+                ))):
+            raise ValueError("Solana quarantine query identity, limit or continuation key is invalid")
+        query = """SELECT signature, slot, transaction_index, block_hash, payload_json, source_page_id
+                   FROM layer1_onchain_solana_quarantine
+                   WHERE network_id=%s AND provider=%s AND scope=%s AND status='PENDING'"""
+        values = [network_id, provider, scope]
+        if after is not None:
+            query += ' AND (slot, transaction_index, signature COLLATE "C") > (%s, %s, %s)'
+            values.extend(after)
+        query += ' ORDER BY slot, transaction_index, signature COLLATE "C" LIMIT %s'
+        values.append(limit)
+        rows = self.conn.execute(query, values).fetchall()
         return [{"signature": row[0], "slot": row[1], "transaction_index": row[2],
                  "block_hash": row[3], "payload": row[4],
                  "source_page_id": row[5]} for row in rows]
