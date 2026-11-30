@@ -8871,3 +8871,15 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Step-level inspection for all three runs confirms Python source compilation and mocked publication safety tests passed. The PostgreSQL job initialized and stopped its isolated containers successfully, verified the isolated database target before migrations, and passed the real PostgreSQL adapter/recovery integration test step. This is isolated hosted CI, not production database acceptance.
 - PR #14 independently rechecked: OPEN / DRAFT / UNMERGED; head `b728294edb1292c77848d37fb00e589564d60faa`; base `layer-1/module9-onchain-intelligence` unchanged at `3afed37192b66c57aba2f17ba841a84a60227cda`; 163 changed files, 310 commits. PR #12/#13 remain untouched.
 - No source code/schema, production DB/migration, production secret, Render configuration/deployment, live provider request, media PUT, Square publication, recovery activation, PR merge, ready-for-review transition, or main-branch change occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## Section 428 — AUD-CI-020 exact current PR-head CI completion (2026-11-30)
+
+**Disposition: BOTH CURRENT BRANCH PUSH RUNS PASS ON EXACT SHA 68b76fa / PR #14 REMAINS DRAFT AND UNMERGED / NO PRODUCTION GATE CLOSED.**
+
+- Canonical review worktree /tmp/binance-integration-review was rechecked after the CI runs: branch integration/review-original-dirty-2026-11-30, HEAD 68b76fa3a1a4083d7d524b805d2b541f5b7027f2, clean status, and git diff --check exit 0. Both remote refs work/module9-continuation-local and layer-1/module9-onchain-continuation independently resolve to this exact SHA.
+- GitHub Actions run **46462698812** (run 399, push to work branch) completed SUCCESS on exact SHA. Both mocked-safety-tests and Isolated PostgreSQL integration acceptance completed successfully.
+- GitHub Actions run **46462717229** (run 400, push to PR-head branch) completed SUCCESS on the same exact SHA. Both jobs completed successfully.
+- Step-level inspection of both runs confirms Python source compilation, mocked publication-safety tests, isolated database target verification before migrations, real PostgreSQL adapter/recovery integration step, and PostgreSQL container cleanup all completed successfully. This is hosted isolated-CI evidence, not production database acceptance.
+- PR #14 metadata independently rechecked: OPEN / DRAFT / UNMERGED; head branch layer-1/module9-onchain-continuation at 68b76fa3a1a4083d7d524b805d2b541f5b7027f2; base layer-1/module9-onchain-intelligence unchanged at 3afed37192b66c57aba2f17ba841a84a60227cda; 163 changed files. PR #12/#13 remain untouched. PR #14 body still contains older verification prose; no body or draft-state change was made.
+- No application source/schema, production DB/migration, secret, Render configuration/deployment, live provider request, media PUT, Square publication, Cron enablement, recovery activation, PR merge, ready-for-review transition or main-branch change occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
