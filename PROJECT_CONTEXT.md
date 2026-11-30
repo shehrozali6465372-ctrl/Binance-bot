@@ -8498,3 +8498,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - This is hosted CI evidence only, not production DB, live provider, media upload or Square publication acceptance.
 - PR #12–#14 stack remains open/unmerged; current `work/module9-continuation-local` branch is not PR #14's `layer-1/module9-onchain-continuation` head. Do not retarget/rebase/cherry-pick/merge until the branch topology is explicitly resolved. Main and original dirty worktree remain untouched.
 - No source/schema, production DB/migration, secret, Render configuration/deployment, provider/media/Square action or recovery activation occurred. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+# LATEST CONTINUATION OVERRIDE — 2026-11-30 (AUD-PR-014 approved PR #14 fast-forward)
+
+- User explicitly approved fast-forwarding PR #14 to the current reviewed branch. Verified old PR head `34bbe5b959ea6196b750529e67129af8c68b7590` was an ancestor of target `c8cd775ec5ebb93f8f6988092474c60d948a73b8`; remote PR head and work branch refs were checked against exact expected SHAs before push.
+- Normal non-force push advanced `layer-1/module9-onchain-continuation` from `34bbe5b959ea6196b750529e67129af8c68b7590` to `c8cd775ec5ebb93f8f6988092474c60d948a73b8`. Remote ref verified after push. No rebase, force push, cherry-pick or merge commit.
+- PR #14 metadata now confirms head `c8cd775ec5ebb93f8f6988092474c60d948a73b8`, base unchanged at `3afed37192b66c57aba2f17ba841a84a60227cda`, state OPEN / DRAFT / UNMERGED. PR #12/#13 and main unchanged. PR description was not edited and still has old verification text.
+- Exact updated PR-head CI run **46460519421** completed SUCCESS on `c8cd775ec5ebb93f8f6988092474c60d948a73b8`: mocked-safety-tests and isolated PostgreSQL integration acceptance both passed. PostgreSQL job passed ephemeral container setup, exact isolated DB target guard, real adapter/recovery integration step and cleanup. Run: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/46460519421.
+- Hosted CI is not production acceptance. No PR merge, ready-for-review transition, production DB/migration, secret, Render change/deployment, live provider/media/Square action or recovery enablement occurred. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
