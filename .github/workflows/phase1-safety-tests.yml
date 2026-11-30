@@ -2,9 +2,9 @@ name: Phase 1 Safety Tests
 
 on:
   pull_request:
-    branches: [main, "layer-1/**"]
+    branches: [main, "layer-1/**", "work/module9-continuation-local"]
   push:
-    branches: [main, "phase-1/**", "layer-1/**"]
+    branches: [main, "phase-1/**", "layer-1/**", "work/module9-continuation-local"]
 
 permissions:
   contents: read
