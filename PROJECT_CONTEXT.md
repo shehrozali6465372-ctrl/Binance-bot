@@ -8517,3 +8517,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Companion push run **46460704199** on the same SHA also completed SUCCESS with both jobs passing. These are separate triggers on the same commit.
 - PR #14 remains OPEN / DRAFT / UNMERGED; base unchanged. PR #12/#13 untouched. Read-only review inventory showed no submitted reviews or inline review threads. Existing PR #14 diff contains 163 files.
 - CI is not production acceptance. No source code/schema, production DB/migration, secret, Render configuration/deployment, live provider/media/Square action, Cron activation, PR merge, ready-for-review transition or main-branch change occurred. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Full detail: master audit Section 426.
+
+
+# LATEST CONTINUATION OVERRIDE — 2026-11-30 (AUD-CI-019 exact current PR-head CI completion)
+
+- Exact current commit `b728294edb1292c77848d37fb00e589564d60faa` is verified on both `work/module9-continuation-local` and `layer-1/module9-onchain-continuation`.
+- Runs **46461799584** (run 396, work-branch push), **46461815207** (run 397, PR-head push), and **46461834559** (run 398, PR #14 event) all completed SUCCESS. Each passed mocked safety tests and isolated PostgreSQL integration acceptance.
+- Step-level inspection confirms Python compilation, mocked publication safety tests, isolated database target verification before migrations, real PostgreSQL adapter/recovery integration step, and container cleanup all passed in each run. Hosted isolated CI is not production DB acceptance.
+- PR #14 remains OPEN / DRAFT / UNMERGED; head `b728294edb1292c77848d37fb00e589564d60faa`, base unchanged at `3afed37192b66c57aba2f17ba841a84a60227cda`, 163 changed files and 310 commits. PR #12/#13 untouched.
+- No source/schema, production DB/migration, secret, Render change/deployment, live provider/media/Square action, recovery activation, PR merge, ready-for-review transition or main change. Overall **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Full detail: master audit Section 427.

@@ -8861,3 +8861,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - The companion push run **46460704199** (run 393) on `work/module9-continuation-local` had already completed SUCCESS on the same exact SHA; both jobs passed. These three runs are independent CI triggers against the same commit, not three separate source changes.
 - PR #14 remains OPEN / DRAFT / UNMERGED, with base `layer-1/module9-onchain-intelligence` unchanged. PR #12 and #13 remain untouched. Read-only PR review inspection found no submitted reviews and no inline review threads at the time checked. Changed-file inventory remains 163 files; this is the existing PR diff, not a new diff introduced by this documentation-only audit.
 - Hosted CI success is not production acceptance. No production DB/migration, production secret, Render configuration/deployment, provider request, media PUT, Square publication, Cron enablement, PR merge, ready-for-review transition, or main-branch change occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## Section 427 — AUD-CI-019 exact current PR-head CI completion (2026-11-30)
+
+**Disposition: ALL THREE HOSTED CI TRIGGERS PASS ON EXACT SHA b728294 / DOCUMENTATION-ONLY CHANGE / PR #14 STILL DRAFT AND UNMERGED.**
+
+- Exact commit `b728294edb1292c77848d37fb00e589564d60faa` was independently verified as the head of both `work/module9-continuation-local` and `layer-1/module9-onchain-continuation`.
+- GitHub Actions run **46461799584** (run 396, work-branch push), **46461815207** (run 397, PR-head branch push), and **46461834559** (run 398, PR #14 event) all completed SUCCESS. Each run passed both `mocked-safety-tests` and `Isolated PostgreSQL integration acceptance`.
+- Step-level inspection for all three runs confirms Python source compilation and mocked publication safety tests passed. The PostgreSQL job initialized and stopped its isolated containers successfully, verified the isolated database target before migrations, and passed the real PostgreSQL adapter/recovery integration test step. This is isolated hosted CI, not production database acceptance.
+- PR #14 independently rechecked: OPEN / DRAFT / UNMERGED; head `b728294edb1292c77848d37fb00e589564d60faa`; base `layer-1/module9-onchain-intelligence` unchanged at `3afed37192b66c57aba2f17ba841a84a60227cda`; 163 changed files, 310 commits. PR #12/#13 remain untouched.
+- No source code/schema, production DB/migration, production secret, Render configuration/deployment, live provider request, media PUT, Square publication, recovery activation, PR merge, ready-for-review transition, or main-branch change occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
