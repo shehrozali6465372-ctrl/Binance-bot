@@ -1666,7 +1666,7 @@ class PublicationPostgresResearchPackageTests(unittest.TestCase):
         source_hash = hashlib.sha256(("source:" + suffix).encode()).hexdigest()
         decision_snapshot = json.dumps({"policy": {"version": "process-test-v1"}, "inputs": {"quality": 0.91}}, sort_keys=True, separators=(",", ":"))
         reasons = ("PROCESS_RESTART_TEST",)
-        decision_id = _decision_digest(state="PROCEED", score=91.0, reasons=reasons, policy_version="process-test-v1", input_snapshot_json=decision_snapshot)
+        decision_id = _decision_digest(state="DEFER", score=None, reasons=reasons, policy_version="process-test-v1", input_snapshot_json=decision_snapshot)
         artifact_metadata = {
             "provider": "cloudflare_workers_ai", "model": "@cf/black-forest-labs/flux-2-klein-4b",
             "generated_at": "2026-11-18T00:00:00Z", "prompt_hash": prompt_hash,
@@ -1682,7 +1682,7 @@ class PublicationPostgresResearchPackageTests(unittest.TestCase):
             text_validation_id = store.save_text_validation(draft_hash=content_hash, status="PASS", reasons=["PROCESS_RESTART_TEST"], validation_version="content-verification-v2-claim-attribution", verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(content, reasons=("PROCESS_RESTART_TEST",), asset_id="coingecko:bitcoin", symbol="BTC"))
             visual_validation_id = store.save_visual_validation(draft_hash=content_hash, image_hash=image_hash, status="PASS", reasons=["legible"], validation_version="process-visual-v1")
             artifact_id = store.save_image_artifact(artifact_metadata, image_path="/tmp/fresh-process-image-fixture.png")
-            decision = OpportunityDecision("PROCEED", 91.0, reasons, "process-test-v1", decision_id, decision_snapshot)
+            decision = OpportunityDecision("DEFER", None, reasons, "process-test-v1", decision_id, decision_snapshot)
             store.save_opportunity_decision(research["package_id"], decision)
             draft_key = draft.draft_key
             store.close()
@@ -2068,13 +2068,13 @@ class PublicationPostgresOpportunityTests(unittest.TestCase):
         snapshot = {"policy": {"version": "legacy-v1"}, "inputs": {"factor": 0.9}}
         reasons = ["REPLAY_TEST"]
         decision_id = _decision_digest(
-            state="PROCEED", score=90.0, reasons=tuple(reasons),
+            state="DEFER", score=None, reasons=tuple(reasons),
             policy_version="legacy-v1",
             input_snapshot_json='{"inputs":{"factor":0.9},"policy":{"version":"legacy-v1"}}',
         )
         row = {
             "decision_id": decision_id, "research_package_id": "package:1",
-            "state": "PROCEED", "score": Decimal("90.0"), "reasons_json": reasons,
+            "state": "DEFER", "score": None, "reasons_json": reasons,
             "policy_version": "legacy-v1", "input_snapshot_json": snapshot,
             "created_at": datetime.now(timezone.utc),
         }
@@ -2187,8 +2187,8 @@ class PublicationPostgresOpportunityTests(unittest.TestCase):
             package = store.save_research_package(research_key=research_key, package_hash=package_hash, cutoff_at="2026-11-15T00:00:00Z", payload=payload)
             snapshot = json.dumps({"policy": {"version": "test-v1"}, "inputs": {"factor": 0.9}}, sort_keys=True, separators=(",", ":"))
             reasons = ("TEST_POLICY",)
-            decision_id = _decision_digest(state="PROCEED", score=90.0, reasons=reasons, policy_version="test-v1", input_snapshot_json=snapshot)
-            decision = OpportunityDecision("PROCEED", 90.0, reasons, "test-v1", decision_id, snapshot)
+            decision_id = _decision_digest(state="DEFER", score=None, reasons=reasons, policy_version="test-v1", input_snapshot_json=snapshot)
+            decision = OpportunityDecision("DEFER", None, reasons, "test-v1", decision_id, snapshot)
             first = store.save_opportunity_decision(package["package_id"], decision)
             replay = store.save_opportunity_decision(package["package_id"], decision)
             self.assertEqual(first, replay)

@@ -161,6 +161,98 @@ class OpportunityEvaluationEngineTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_sqlite_decision_store_rejects_caller_forged_proceed_with_recomputed_digest(self):
+        import sqlite3
+        import json
+        from layer1.opportunity import OpportunityDecision, OpportunityDecisionStore, _decision_digest
+
+        base = self.evaluate(policy=None)
+        reasons = ("SYNTHETIC_FORGED_PROCEED",)
+        decision_id = _decision_digest(
+            state="PROCEED", score=99.0, reasons=reasons,
+            policy_version=base.policy_version,
+            input_snapshot_json=base.input_snapshot_json,
+        )
+        forged = OpportunityDecision(
+            "PROCEED", 99.0, reasons, base.policy_version,
+            decision_id, base.input_snapshot_json,
+        )
+        connection = sqlite3.connect(":memory:")
+        try:
+            store = OpportunityDecisionStore(connection)
+            with self.assertRaisesRegex(ValueError, "PROCEED persistence is disabled"):
+                store.save("research:package:forged", forged)
+        finally:
+            connection.close()
+
+    def test_sqlite_decision_store_rejects_existing_forged_proceed_on_load(self):
+        import sqlite3
+        from layer1.opportunity import OpportunityDecisionStore, _decision_digest
+
+        base = self.evaluate(policy=None)
+        reasons = ("SYNTHETIC_FORGED_PROCEED",)
+        decision_id = _decision_digest(
+            state="PROCEED", score=99.0, reasons=reasons,
+            policy_version=base.policy_version,
+            input_snapshot_json=base.input_snapshot_json,
+        )
+        connection = sqlite3.connect(":memory:")
+        try:
+            store = OpportunityDecisionStore(connection)
+            connection.execute(
+                "INSERT INTO opportunity_decisions "
+                "(decision_id,research_package_id,state,score,reasons_json,policy_version,created_at,input_snapshot_json) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (decision_id,"research:package:forged","PROCEED",99.0,
+                 '["SYNTHETIC_FORGED_PROCEED"]',base.policy_version,
+                 now(),base.input_snapshot_json),
+            )
+            connection.commit()
+            with self.assertRaisesRegex(ValueError, "PROCEED persistence is disabled"):
+                store.load(decision_id)
+        finally:
+            connection.close()
+
+    def test_postgres_opportunity_validator_rejects_caller_forged_proceed(self):
+        from layer1.opportunity import OpportunityDecision, _decision_digest
+        from layer1.publication_postgres import validate_opportunity_decision_input
+
+        base = self.evaluate(policy=None)
+        reasons = ("SYNTHETIC_FORGED_PROCEED",)
+        decision_id = _decision_digest(
+            state="PROCEED", score=99.0, reasons=reasons,
+            policy_version=base.policy_version,
+            input_snapshot_json=base.input_snapshot_json,
+        )
+        forged = OpportunityDecision(
+            "PROCEED", 99.0, reasons, base.policy_version,
+            decision_id, base.input_snapshot_json,
+        )
+        with self.assertRaisesRegex(ValueError, "PROCEED persistence is disabled"):
+            validate_opportunity_decision_input("research:package:forged", forged)
+
+    def test_postgres_opportunity_load_rejects_existing_forged_proceed(self):
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        class FakeConnection:
+            def execute(self, query, params):
+                return self
+            def fetchone(self):
+                return {
+                    "decision_id": "a" * 64,
+                    "research_package_id": "research:package:forged",
+                    "state": "PROCEED", "score": 99.0,
+                    "reasons_json": ["SYNTHETIC_FORGED_PROCEED"],
+                    "policy_version": "UNCONFIGURED",
+                    "input_snapshot_json": {"policy": None, "inputs": {}},
+                    "created_at": now(),
+                }
+
+        store = object.__new__(PostgresPublicationStore)
+        store.conn = FakeConnection()
+        with self.assertRaisesRegex(ValueError, "PROCEED persistence is disabled"):
+            store.load_opportunity_decision("a" * 64)
+
     def test_decision_store_rejects_id_collision_with_different_decision_payload(self):
         import sqlite3
         from dataclasses import replace

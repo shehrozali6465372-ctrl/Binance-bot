@@ -1267,3 +1267,12 @@ Hosting audit found a mismatch: the unactivated GitHub Actions recovery workflow
 - AUD-ONCHAIN-013 current status reconciled: shared validator and EVM worker restrict supported token standard to ERC20/ERC-20. Intelligence tests: 48 passed.
 - No production/disposable DB, live provider, secret, migration, media upload, Square post, Render configuration, Cron activation, deployment or main-branch change occurred during this continuation. Main remains separate; no production certification is implied.
 - Release decision remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Remaining human/operational gates include production target/roles/migrations/TLS, media key custody and recovery, alert/operator ownership, source authenticity and mapping freshness, approved cursor/response budgets, controlled provider/media/Square acceptance, and repository governance.
+
+## Continuation update — 2026-11-30 (opportunity decision persistence hardening)
+
+- Current branch/worktree: `/tmp/binance-integration-review`, `integration/review-original-dirty-2026-11-30`; last pushed SHA before current uncommitted change `91b859a05e956d74b2df4c37b8ab724405d5d76f`.
+- `db48d8c`: SQLite media receipt requires persisted fenced upload intent. `4ac74d5`: visual PASS revalidation at durable upload-start linearization point; hosted CI passed run `46405736209`. AUD-IMG-002 remains partial because post-start rejection may orphan in-flight media.
+- `91b859a`: removed EVM old-fork logs are ignored before canonical transaction-index binding; prior events are tombstoned through canonical reorg reconciliation. EVM worker/provider suite 165 passed; full local suite 1,508 passed/78 skipped; hosted CI run `46406735037` passed.
+- AUD-ONCHAIN-013's shared mapping validator and worker both restrict EVM token standards to ERC20/ERC-20; tests 48 passed.
+- Current AUD-M14-003: both SQLite/PostgreSQL opportunity-decision save/load boundaries reject PROCEED until authenticated evaluator-issued proof exists. This is a defensive DEFER-only persistence guard, not scoring-policy approval. Four new regressions pass; combined opportunity/publication tests 158 passed, 31 skipped. Full isolated repository suite 1,512 passed, 78 skipped, 0 failures/errors; hosted CI remains pending.
+- Production release remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production DB, migration, live provider, secrets, media PUT, Square publication, Render setting or Cron activation occurred.

@@ -1053,6 +1053,17 @@ class OpportunityEvaluationEngine:
         )
 
 
+def validate_persistable_opportunity_decision_state(state: str) -> None:
+    """Keep caller-forgeable PROCEED decisions out of durable authorization records.
+
+    The current production evaluator is intentionally fail-closed and no
+    evaluator-issued authenticated proof is persisted. Until that proof and an
+    approved scoring policy exist, PROCEED is not a persistable state.
+    """
+    if state == "PROCEED":
+        raise ValueError("PROCEED persistence is disabled until evaluator-issued decision proof is implemented")
+
+
 class OpportunityDecisionStore:
     """Append-only opportunity decisions linked to exact research package IDs."""
 
@@ -1097,6 +1108,7 @@ class OpportunityDecisionStore:
             or any(char not in "0123456789abcdef" for char in decision.decision_id)
         ):
             raise ValueError("opportunity decision requires valid research package provenance and decision ID")
+        validate_persistable_opportunity_decision_state(decision.state)
         if (
             decision.state not in {"PROCEED", "RESEARCH_MORE", "DEFER", "REJECT"}
             or (
@@ -1176,6 +1188,7 @@ class OpportunityDecisionStore:
         ).fetchone()
         if row is None:
             return None
+        validate_persistable_opportunity_decision_state(row[2])
         reasons = json.loads(row[4])
         snapshot = json.loads(row[6])
         verify_opportunity_decision_digest(

@@ -8501,3 +8501,27 @@ AUD-ONCHAIN-031 is **REMEDIATED LOCALLY / HOSTED ACCEPTANCE PENDING**. This cont
 - Existing regressions `test_evm_token_mapping_rejects_unsupported_token_standard` and `test_worker_rejects_non_erc20_mapping_standard` cover shared validator and worker boundaries. The full `tests.test_onchain_intelligence` suite passed (**48 tests**); the EVM worker/provider suites passed (**165 tests**).
 - No code change was required in this reconciliation; no mapping data, database, provider, migration, secret or runtime activation was changed.
 - AUD-ONCHAIN-013 is **REMEDIATED IN CURRENT LOCAL BRANCH / HOSTED ACCEPTANCE PENDING**. This only closes decoder/token-standard semantic mismatch; it does not close source authority/freshness (AUD-ONCHAIN-002), provider authenticity or Module 9 production activation. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+## Section 406 — AUD-M14-003 block caller-forged PROCEED at both persistence adapters (2026-11-30)
+
+**Disposition: TDD RED→GREEN / REMEDIATED LOCALLY / HOSTED ACCEPTANCE PENDING. Module 14 remains fail-closed DEFER; this does not approve scoring policy.**
+
+### Finding
+The evaluator correctly returns `DEFER` while approved scoring policy and registry-bound factor assessments are unavailable, but both SQLite and PostgreSQL persistence accepted a caller-constructed `OpportunityDecision(state="PROCEED")` if the caller recomputed the public unkeyed SHA-256 decision digest. The read paths then returned that stored `PROCEED` as if it were evaluator-issued. A digest detects accidental payload mismatch; it does not authenticate who created the decision.
+
+### TDD and remediation
+- Added four RED regressions: caller-forged SQLite PROCEED with recomputed digest; a raw inserted legacy SQLite PROCEED row on load; PostgreSQL input validator acceptance of a forged PROCEED; and PostgreSQL loader acceptance of an existing forged PROCEED row.
+- Added shared `validate_persistable_opportunity_decision_state()`. Until an evaluator-issued authenticated proof and approved scoring policy exist, it rejects `PROCEED` at SQLite save/load and PostgreSQL save-validation/load boundaries.
+- Kept `RESEARCH_MORE`, `DEFER` and `REJECT` diagnostic decisions available. No scoring weights, thresholds, evaluator outputs or runtime behavior were changed. The production evaluator remains `factors=None`, `policy=None` and returns `DEFER`.
+- Updated two PostgreSQL persistence/restart test fixtures from synthetic PROCEED to DEFER because they test immutable diagnostic persistence, not scoring authorization. A test that previously loaded a fake PROCEED row now uses DEFER to continue testing digest-tamper rejection.
+- No schema/migration change. Direct SQL can still physically insert a row because the historical schema constraint allows PROCEED, but all current application read/write boundaries reject it; no consumer should treat raw SQL rows as authorization.
+
+### Verification
+- Four new RED/GREEN regressions pass.
+- Combined `tests.test_publication_postgres`, `tests.test_opportunity`, `tests.test_opportunity_registry_resolution`, `tests.test_publication_runtime`: **158 passed, 31 skipped, 0 failures/errors**. The skipped PostgreSQL runtime cases require a configured test DSN; no PostgreSQL server was contacted in this run.
+- Full isolated repository suite after this implementation: **1,512 passed, 78 skipped, 0 failures/errors** (108.781 seconds). All guarded PostgreSQL tests remained skipped because the local test process had no PostgreSQL DSN; no PostgreSQL server was contacted.
+- `compileall` and `git diff --check` passed after implementation.
+- No database, migration, provider, secret, publisher, deployment or live publication operation occurred.
+
+### Disposition and limits
+AUD-M14-003 is **REMEDIATED LOCALLY / HOSTED ACCEPTANCE PENDING** by disabling persisted PROCEED until authenticated evaluator-issued proof exists. This deliberately preserves the current DEFER-only policy; it is not a substitute for an approved calibrated scoring policy, and it does not make Module 14 ready. AUD-M14-001 remains HIGH / OPEN. Module 14 remains FAIL / DEFER; overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

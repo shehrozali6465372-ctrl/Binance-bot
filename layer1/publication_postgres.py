@@ -1240,6 +1240,8 @@ class PostgresPublicationStore:
             (decision_id,),
         ).fetchone()
         if row is None: return None
+        from layer1.opportunity import validate_persistable_opportunity_decision_state
+        validate_persistable_opportunity_decision_state(row["state"])
         reasons = row["reasons_json"] if isinstance(row["reasons_json"], list) else json.loads(row["reasons_json"])
         snapshot = row["input_snapshot_json"] if isinstance(row["input_snapshot_json"], dict) else json.loads(row["input_snapshot_json"])
         from layer1.opportunity import verify_opportunity_decision_digest
@@ -2483,11 +2485,15 @@ def validation_advisory_lock_key(draft_hash: str, image_hash: Optional[str]) -> 
 
 
 def validate_opportunity_decision_input(research_package_id: str, decision) -> None:
-    from layer1.opportunity import OpportunityDecision, validate_opportunity_input_snapshot
+    from layer1.opportunity import (
+        OpportunityDecision, validate_opportunity_input_snapshot,
+        validate_persistable_opportunity_decision_state,
+    )
     if not isinstance(research_package_id, str) or not research_package_id.strip():
         raise ValueError("opportunity decision requires a research package ID")
     if not isinstance(decision, OpportunityDecision):
         raise ValueError("opportunity decision payload is invalid")
+    validate_persistable_opportunity_decision_state(decision.state)
     if (decision.state not in {"PROCEED", "RESEARCH_MORE", "DEFER", "REJECT"}
             or (decision.score is not None and (isinstance(decision.score, bool)
                 or not isinstance(decision.score, (int, float)) or not math.isfinite(decision.score)
