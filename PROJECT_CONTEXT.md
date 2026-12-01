@@ -1,3 +1,14 @@
+# 2026-12-01 continuation — Module 2 market-analysis integrity follow-up
+
+- Code commits pushed to PR #14: `4a831fc830d8323fd3b4566665b654eb73404caf` (complete analysis-input fingerprint; `market-analysis-v2`) and `1584049` (benchmark quote timestamp alignment; `market-analysis-v3`).
+- AUD-MARKET-002: analysis IDs now include sorted canonical JSON snapshots of every analysis input, not only optional data hashes. This prevents distinct market values at the same asset/provider/currency/time from colliding and overwriting each other in the analysis upsert store.
+- AUD-MARKET-003: benchmark-relative returns now require the benchmark current quote timestamp to be within 300 seconds of the asset current quote, matching the existing same-asset cross-provider comparison tolerance. A benchmark one hour out of alignment previously produced a misleading relative return; it now leaves benchmark return/relative return unavailable and records an explicit timestamp-alignment unknown. Analysis version bumped to `market-analysis-v3`.
+- TDD: both regressions were observed RED before their fixes and GREEN after. Focused market/foundation/PostgreSQL batch: **122 tests, 119 passed, 3 skipped**. Full suite: **1,578 tests, 0 failures/errors, 82 skipped** (110.250 seconds). Compileall and diff-check PASS.
+- Exact-head hosted CI for `4a831fc` passed mocked-safety and isolated PostgreSQL integration jobs (run `46679521156`). Latest code commit `1584049` awaits its own exact-head CI. PR #14 remains OPEN / DRAFT / UNMERGED.
+- AUD-MARKET-001 remains MEDIUM / OPEN pending approved durable cross-run history and multi-run acceptance. AUD-EVID-003 remains PARTIALLY REMEDIATED / OPEN pending owner-controlled production signer-key provisioning. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secrets, provider calls, deployment or publication used.
+
+---
+
 # 2026-12-01 continuation — Module 2 analysis identity collision fix
 
 - Worktree: `/tmp/binance-w2e-remote-current`; branch `work/module9-remote-current-2026-12-01`; code commit `4a831fc830d8323fd3b4566665b654eb73404caf` pushed to PR #14 branch `layer-1/module9-onchain-continuation`.

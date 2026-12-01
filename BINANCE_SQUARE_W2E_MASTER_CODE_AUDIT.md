@@ -9051,3 +9051,30 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - AUD-MARKET-001: MEDIUM / OPEN. Scheduled GitHub Actions SQLite history is ephemeral across hosted jobs unless an approved durable backend is configured and multi-run acceptance proves run A observations are available to run B.
 - AUD-EVID-003 remains PARTIALLY REMEDIATED / OPEN until owner provisions separate production CoinGecko signer keys and trusted allowlists through the approved secret/configuration control plane.
 - Module 2/Module 11 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secrets, live provider request, deployment, media upload, merge or Square publication was used.
+
+
+## Section 405 — AUD-MARKET-003 benchmark quote timestamp alignment (1 December 2026)
+
+**Disposition: FIXED IN CODE COMMIT `1584049`; FULL LOCAL SUITE PASS; EXACT-HEAD HOSTED CI PENDING.**
+
+### Root cause
+- `MarketAnalysisEngine.analyze()` required a benchmark to be a distinct asset from the same provider and currency with a fresh price, but it did not require the benchmark current quote timestamp to align with the asset current quote timestamp.
+- Each 24h return could be individually calculated from a valid baseline while the two return windows ended at different times. Subtracting those returns can misstate the asset's relative performance.
+
+### TDD fix
+- Added `test_benchmark_relative_return_rejects_misaligned_quote_timestamps`. It constructs an asset quote at 12:00 and benchmark quote at 11:00, each with valid 24h baselines. Before the fix the engine returned a misleading +5 percentage-point relative return; the regression failed.
+- Added `MarketAnalysisEngine.MAX_COMPARISON_SKEW_SECONDS = 300`, matching the existing peer quote alignment tolerance. Benchmark current timestamps outside this window now produce an explicit unknown and leave benchmark asset ID, benchmark return and relative return unavailable.
+- Bumped `ANALYSIS_VERSION` to `market-analysis-v3`, ensuring new semantics have a distinct deterministic analysis identity. Existing canonical input snapshot fingerprint from AUD-MARKET-002 remains in place.
+
+### Verification
+- Regression RED before fix, GREEN after. Market analysis tests: **10 PASS**.
+- Combined market/foundation/PostgreSQL batch: **122 tests, 119 passed, 3 skipped** (local PostgreSQL DSN absent).
+- Full repository suite after both AUD-MARKET-002 and AUD-MARKET-003: **1,578 tests, 0 failures/errors, 82 skipped** (110.250 seconds). Compileall and `git diff --check` PASS.
+- Code commit `1584049` pushed to existing PR #14. Prior fingerprint commit `4a831fc` passed exact-head hosted Phase 1 run `46679521156` (mocked-safety and isolated PostgreSQL integration both PASS). Latest commit `1584049` awaits exact-head CI.
+
+### Remaining status
+- AUD-MARKET-003: FIXED IN CODE / HOSTED CI PENDING.
+- AUD-MARKET-002: FIXED IN CODE / exact-head hosted CI PASS at `4a831fc`.
+- AUD-MARKET-001: MEDIUM / OPEN; scheduled GitHub Actions still needs an approved durable cross-run history backend and multi-run acceptance.
+- AUD-EVID-003: PARTIALLY REMEDIATED / OPEN pending owner-controlled production CoinGecko signer-key/allowlist provisioning.
+- Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secret, live provider request, deployment, merge or publication used.
