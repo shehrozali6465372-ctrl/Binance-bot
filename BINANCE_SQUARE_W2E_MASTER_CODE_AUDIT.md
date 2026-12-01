@@ -957,15 +957,15 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-CONTENT-002 | MEDIUM | PARTIALLY REMEDIATED / OPEN — deterministic content gate now requires exact supporting-publisher attribution |
 | AUD-PUB-001 | HIGH | IMPLEMENTED — HOSTED CI VERIFIED (run `45041348631`); production multiprocess/SLO acceptance remains open |
 | AUD-PUB-002 | HIGH | IMPLEMENTED — HOSTED CI VERIFIED (run `45041348631`); production multiprocess/SLO acceptance remains open |
-| AUD-VIS-001 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — visual-quality-v3 re-renders approved font glyph masks and checks actual final-image pixels; generated-background OCR remains outside this finding |
+| AUD-VIS-001 | HIGH | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — visual-quality-v3 verifies actual final-image glyph pixels; blank, shifted and solid-fill spoof regressions passed; generated-background OCR remains outside scope |
 | AUD-WF-002 | CRITICAL | FIXED — workflow cache restore/save actions removed in commit `5c0a320`; hosted CI verified (run `45039365667`) |
 | AUD-GIT-001 | CRITICAL (original) | FIXED LOCALLY / HOSTED CI PENDING — GitHub Actions requires exact GITHUB_REF == checked-out branch and explicit non-main GIT_HISTORY_ALLOWED_REFS; empty/mismatched refs fail closed |
 | AUD-GIT-002 | HIGH (original) | CLOSED for active `_try_git_push()` path — explicit pathspec prevents unrelated staged files entering its commit; does not close legacy image uploader path |
-| AUD-GIT-003 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — startup retry checks exact origin/current-branch upstream, detects clean ahead commits, validates every ahead commit path, rejects unrelated/behind/mismatched states, retries and verifies ls-remote HEAD |
+| AUD-GIT-003 | HIGH | FIXED IN PR #14 / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — clean-ahead recovery and unrelated-path refusal regressions passed; live authenticated GitHub push/branch-protection behavior remains unverified |
 | AUD-GIT-006 | MEDIUM | OPEN — scheduled-run delivery far below configured cadence; cause not isolated |
 | AUD-GIT-007 | HIGH | REMEDIATED IN PR #14 WORKTREE / HOSTED CI PENDING / DEFAULT MAIN NOT ALIGNED — PR code has independent default-off gate; scheduled workflow now explicitly sets PUBLISHER_ENABLED=0 locally |
-| AUD-IMG-001 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — legacy GitHub REST/Git repository-write uploader interfaces are disabled; active authorized Binance media flow unchanged |
-| AUD-SCORE-001 | MEDIUM | REMEDIATED LOCALLY / HOSTED CI PENDING — unsupported fallback coefficients removed; MarketScanner candidates retain discovery order and route to review without a synthetic score |
+| AUD-IMG-001 | HIGH | FIXED IN PR #14 / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — legacy GitHub repository upload paths reject without side effects; default `main`/release alignment remains open |
+| AUD-SCORE-001 | MEDIUM | REMEDIATED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — synthetic fallback score removed; MarketScanner candidates retain discovery order and route to review; separate Skills Hub path remains unverified |
 | AUD-CODE-001 | MEDIUM | REVIEW / CLEANUP — Skills Hub scoring/provider subsystem appears unreachable from current runtime; not independently established as a direct production exploit |
 | AUD-WF-001 | — | SUPERSEDED by AUD-WF-002; do not count separately as an active blocker |
 
@@ -1034,7 +1034,7 @@ Reasons production readiness cannot be approved:
 | M4 Announcement intelligence | PARTIAL | `AUD-EVID-002` append-only receipt-observation recovery is implemented and hosted PostgreSQL CI verified on PR #2/#14; `AUD-ANN-001` historical replay/backfill, production worker/key deployment and feed completeness remain open |
 | M5 Trend intelligence | PARTIAL | one-shot wiring restored; provider coverage, trend provenance and production acceptance remain unverified |
 | M6 Candidate discovery | NOT VERIFIED | Full module and cross-layer behavior not completed |
-| M7 Relevance / scoring | PARTIAL | `AUD-SCORE-001` fallback heuristic removed locally; Skills Hub policy/provider path and broader module acceptance remain unverified |
+| M7 Relevance / scoring | PARTIAL | `AUD-SCORE-001` fallback heuristic exact PR-head hosted verified; Skills Hub policy/provider path and broader module acceptance remain unverified |
 | M8 Market analysis | PARTIAL | `AUD-MARKET-001` historical baseline coverage incomplete |
 | M9 On-chain intelligence | FAIL / PARTIAL | `AUD-ONCHAIN-005` fixed locally with all four PostgreSQL-backed workers + aggregator tested; `AUD-ONCHAIN-001`, `002`, `004` and runtime activation remain open; `AUD-ONCHAIN-003` closed as documented summary-only ClaimRegistry design |
 | M10 Event graph | PARTIALLY REMEDIATED | `AUD-GRAPH-001` exact PR-head hosted mocked-safety suite PASS; broader graph/provider and durable replay acceptance remain pending |
@@ -1047,7 +1047,7 @@ Reasons production readiness cannot be approved:
 | M17 Content generation | PARTIAL | `AUD-DRAFT-001` CLOSED after SQLite + PostgreSQL sequence-based gate acceptance; live DeepSeek and semantic quality gaps remain |
 | M18 Content verification / safety | PARTIALLY REMEDIATED | `AUD-CONTENT-001/002` allowlist and source attribution gates added; persisted-validation trust and hosted acceptance remain |
 | M19 Cloudflare image generation | PARTIAL | Provider docs cross-checked; no authenticated runtime/account smoke test; Pillow unavailable |
-| M20 Visual QA | PARTIAL | AUD-VIS-001 deterministic overlay pixel proof v3 fixed locally; generated-background OCR and live acceptance remain open |
+| M20 Visual QA | PARTIAL | `AUD-VIS-001` deterministic overlay pixel proof v3 exact PR-head hosted verified; generated-background OCR and live generated-image acceptance remain open |
 | M21 Publication / persistence / recovery | PARTIAL | Dedicated PostgreSQL publication suite 55/55 and additional atomicity/scheduled/legacy/claim-registry suites 15/15 passed; broader crash/recovery and hosted CI evidence remain open |
 
 ### Ordered closure plan
@@ -9366,3 +9366,14 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Exact PR-head mocked-safety run explicitly passed `test_response_limit_is_mandatory_and_positive`, `test_declared_oversized_response_is_rejected_before_body_read`, `test_malformed_content_length_is_rejected_before_body_read`, `test_chunked_or_undeclared_oversized_response_is_stopped_at_limit` and `test_response_at_exact_byte_limit_is_accepted`.
 - The complete mocked suite ran **1,596 tests** with no failures. The tests cover early Content-Length rejection, malformed lengths, bounded incremental reads for chunked/undeclared bodies and exact-boundary acceptance.
 - **AUD-LLM-001: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS** for bounded transport behavior. M15 remains PARTIAL: no live DeepSeek request was made, no provider account/model entitlement was validated, and no production `DEEPSEEK_MAX_RESPONSE_BYTES` value was provisioned. If `DEEPSEEK_API_KEY` is set without a valid cap, configuration continues to fail closed.
+
+
+## Addendum — AUD-GIT-003 / AUD-IMG-001 / AUD-SCORE-001 / AUD-VIS-001 exact hosted regression verification (1 December 2026)
+
+**Disposition: CODE-LEVEL REGRESSIONS PASS IN EXACT PR-HEAD MOCKED-SAFETY CI (`46697659375`); RELEASE/OPERATIONAL LIMITS REMAIN.**
+
+- **AUD-GIT-003:** hosted full-suite log passed `test_retry_pushes_clean_worktree_when_history_commit_is_ahead_of_origin` and `test_retry_refuses_clean_ahead_commit_that_changes_unrelated_file`. This verifies the local/PR retry policy and path restrictions. It does not exercise live authenticated GitHub push, branch protection or default-branch governance; those remain unverified.
+- **AUD-IMG-001:** hosted full-suite log passed `test_legacy_github_repository_upload_paths_are_disabled_without_side_effects`. The legacy repository upload APIs are disabled in PR #14. The default `main` branch is a separate release path and has not been changed by this PR; do not describe the production/default branch as fixed until reviewed release alignment occurs.
+- **AUD-SCORE-001:** hosted full-suite log passed `test_market_scanner_candidates_are_review_only_without_fabricated_scores`. Unsupported fallback coefficients no longer create a synthetic ranking; candidates preserve discovery order and route to review. The separate Skills Hub policy/provider path remains outside this closure.
+- **AUD-VIS-001:** hosted full-suite log passed `test_blank_image_with_matching_sidecar_hash_is_rejected`, `test_exact_cloudflare_image_and_draft_pair_passes`, `test_shifted_text_pixels_are_rejected_even_when_sidecar_hash_matches`, and `test_solid_fill_rectangles_do_not_substitute_for_rendered_glyph_shapes`. This verifies deterministic overlay pixel proof v3. Generated-background OCR is outside this finding and M20 remains PARTIAL.
+- All four tests were executed by the exact PR-head full mocked-safety suite `46697659375` (1,596 tests, success). No live GitHub push, media upload, generated provider image, deployment, merge or publication was performed.

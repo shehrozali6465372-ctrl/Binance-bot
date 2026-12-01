@@ -1,3 +1,15 @@
+# 2026-12-01 continuation — Git, image uploader, scoring fallback and visual QA hosted verification
+
+- Exact PR-head Phase 1 run `46697659375` (full mocked suite: **1,596 tests**) explicitly passed:
+  - `AUD-GIT-003`: clean-ahead commit retry and unrelated-path refusal regressions.
+  - `AUD-IMG-001`: legacy GitHub repository upload interfaces reject without side effects.
+  - `AUD-SCORE-001`: MarketScanner candidates remain review-only without synthetic fallback scores.
+  - `AUD-VIS-001`: blank image, shifted text pixels and solid-fill glyph spoof regressions; exact Cloudflare image/draft pair also passes.
+- These code-level regressions are now exact PR-head hosted verified. Important limits: live authenticated GitHub push/branch protection remains untested; `AUD-IMG-001` default `main` release path remains unaligned; Skills Hub scoring path remains unverified; generated-background OCR remains outside AUD-VIS-001. M7/M20 remain PARTIAL.
+- No live GitHub push beyond the reviewed PR branch, remote media upload, generated provider image, deployment, merge or publication was performed.
+
+---
+
 # 2026-12-01 continuation — AUD-MKT-001 and AUD-LLM-001 exact hosted verification
 
 - `AUD-MKT-001`: exact PR-head Phase 1 run `46697659375` passed `test_module2_coingecko_turnover_is_typed_as_percentage_not_volume_multiple` and both freshness/turnover analysis regressions. The 24h turnover-to-market-cap percentage and its unit are now FIXED / exact hosted mocked-safety verified. It is not a historical volume spike. `AUD-MARKET-001` durable historical baseline and production PostgreSQL configuration remain open.
