@@ -1,6 +1,6 @@
 # Binance Square Write-to-Earn Agent — Canonical Project Context
 
-Last updated: 2026-11-10 (UTC)
+Last updated: 2026-12-01 (UTC)
 
 This is the canonical working context for continuing the Binance Square Write-to-Earn Agent project. Keep this file in this GitHub repository and update it as work progresses. Do not use ChatGPT Library or create a parallel Library copy.
 
@@ -563,3 +563,68 @@ This section supersedes earlier status/gap statements above where they conflict.
 ### Change-safety record
 - This update records findings and pending work only. No application code, database rows/schema/credentials, Render configuration, GitHub Actions workflow, publisher workflow, schedule, or deployment was changed.
 - No Codex was used. No real Binance Square post was published.
+## Progress update — Render/GitHub configuration verification (2026-12-01 UTC)
+
+### Scope and safety
+- This update records a read-only verification of the existing 3rd Render account/workspace and GitHub repository configuration.
+- No application code, database schema/data, credentials, Render environment settings, GitHub secrets/variables, Actions workflows, publisher schedule, deployment, or PR state was changed during this verification.
+- No production database was accessed or migrated. No real Binance Square post was published.
+- Secret values and database URLs must never be copied into this file. Only configuration names and non-sensitive status are recorded.
+
+### Render — verified current service
+- Render account link: 3rd Render 3500 (link_6ae47df96bc881918da5794d3b3747b4).
+- Workspace: My Workspace, ID tea-db8u854s728c73b3pr60.
+- Service: binance-cms-announcement-worker, ID srv-dbrr6ctg1s2s73dbi0cg.
+- Service type: Web Service (Node.js), Free plan, Singapore region; not suspended; one instance.
+- Repository: https://github.com/shehrozali6465372-ctrl/Binance-bot.
+- Branch: feature/binance-cms-announcement-worker.
+- Build command: cd announcement-worker && npm ci; start command: cd announcement-worker && npm start.
+- Auto-deploy is enabled for commits.
+- Latest deployment observed: dep-dc6s2759fdbs73f3l4mg, status live, completed 2026-11-30T18:32:27Z.
+- Deployed commit: 9f91646a398d95765072b300c462987f4350fc5e, message feat: add signed CMS ingestion receipts.
+- Runtime logs showed repeated 'Binance CMS heartbeat pong received'; latest returned log sample was timestamped 2026-11-30T23:56:26Z.
+- This proves process/heartbeat responsiveness at the sampled time only. It does NOT prove receipt of a real announcement, successful PostgreSQL persistence, complete feed coverage, or current live health after the sampled log.
+- Render connector did not expose environment variable names or values. Render-side configuration remains NOT VERIFIED.
+- The service is a Free Web Service, not a persistent Background Worker. Do not represent it as guaranteed always-on production ingestion.
+
+### GitHub — PR and workflow state
+- Repository: shehrozali6465372-ctrl/Binance-bot.
+- PR #2: OPEN, Draft, not merged; base layer-1/completion-hardening; head feature/binance-cms-announcement-worker.
+- PR head SHA at verification: 9f91646a398d95765072b300c462987f4350fc5e, matching the latest Render deployment SHA.
+- The PR description explicitly says the CMS worker/importer deployment gates remain and instructs not to merge/deploy without separate approval.
+- Latest repository Actions sample included CMS announcement worker tests PASS on layer-1/module9-onchain-continuation at SHA e2eef069ef92b8f0bdbbba6a0db95aa0a97e8ead; this is not the PR #2 head SHA and must not be described as fresh CI proof for PR #2 current head.
+- An earlier CMS worker test run on that other branch/SHA 2d3f24af7f65421628e64a88f4ea3740ca349c24 failed, followed by a successful run at the later SHA above.
+- Latest sampled Binance Square Auto Poster scheduled run on main (SHA 895b42403aa676f2b509aba8d0e31321a14a1e4f) completed with conclusion skipped. This is not evidence of a new post. Existing publisher workflow must remain untouched.
+- GitHub workflow .github/workflows/binance-cms-announcement-ingestion.yml reads the following exact configuration names:
+  - Secrets: BINANCE_API_KEY, BINANCE_API_SECRET, BINANCE_ANNOUNCEMENT_DATABASE_URL, BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON.
+  - Variables: BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID, BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS.
+- The workflow requires PostgreSQL URL protocol and sslmode=verify-full, validates receipt signing configuration, then runs the CMS listener for a bounded 240-second window. The scheduled workflow exists on the feature branch; GitHub schedule events run only from the default branch, so it is not activated by its current branch location. Manual dispatch was not performed.
+
+### GitHub Actions configuration — screenshot evidence
+- User-provided repository Actions Secrets screenshot shows repository secret BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON exists (last updated 2026-11-30). Its value was not viewed.
+- The same screenshot shows BINANCE_API_KEY and BINANCE_API_SECRET repository secrets exist.
+- The screenshot shows ANNOUNCEMENT_DATABASE_URL, but does NOT show the workflow-required exact secret name BINANCE_ANNOUNCEMENT_DATABASE_URL. Treat the required name as MISSING/NOT VERIFIED; do not assume the two differently named secrets are interchangeable.
+- User-provided Actions Variables screenshot/editor confirms exact variable BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS exists. Its visible value is cms-render-2026-v1. This is a key ID, not a secret.
+- The variables screenshot does NOT show BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID; treat it as MISSING/NOT VERIFIED.
+- The screenshot of the HMAC keyring secret proves only the secret name exists. Its JSON content was not exposed and was not validated. It remains unverified whether the keyring contains cms-render-2026-v1 and a valid >=32-byte hex key.
+- The code in announcement-worker/src/receipts.js requires all three receipt settings: keyring JSON, active key ID, and trusted key IDs. The active key must exist in the keyring and be included in the trusted ID list.
+- Do not ask the user to reveal secret values. If values need validation, use a workflow that validates them in-process and prints only pass/fail without logging values.
+
+### Current blockers and next actions
+1. Add repository Actions variable BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID with value cms-render-2026-v1 only after confirming that ID exists in the secret keyring JSON. Never share the keyring value in chat.
+2. Configure the exact repository Actions secret BINANCE_ANNOUNCEMENT_DATABASE_URL with the dedicated worker-role PostgreSQL URL and sslmode=verify-full, only after confirming the existing ANNOUNCEMENT_DATABASE_URL is the correct dedicated worker-role connection. Do not rename/delete existing secrets blindly.
+3. Confirm the configured keyring JSON includes the trusted/active key ID and valid key material using the workflow validation step; never print the secret.
+4. Separately verify Render required runtime environment names and safe configuration through Render environment UI or a non-secret diagnostic. The current Render connector cannot read those values.
+5. Obtain a successful CMS ingestion workflow run on the exact feature commit after required configuration is complete. Do not claim live event persistence based on heartbeat-only logs.
+6. Continue to keep PR #2 Draft/open/unmerged until the project-domain approval authority explicitly approves merge/deployment. Do not alter the existing Square publisher workflow or schedule.
+7. Before any further implementation or deployment, re-fetch the current branch HEAD, this context file, PR state, latest Actions runs, and Render service/deploy/log state. Avoid repeating completed inspections.
+
+### Verification verdict (2026-12-01 UTC)
+- Render deployment: VERIFIED LIVE at the recorded commit.
+- Render heartbeat: VERIFIED in sampled logs; event delivery and database persistence NOT VERIFIED.
+- GitHub HMAC keyring secret name: VERIFIED present by screenshot; secret contents NOT VERIFIED.
+- GitHub trusted key IDs variable: VERIFIED present by screenshot.
+- GitHub active key ID variable: NOT VERIFIED / appears absent in screenshot.
+- Workflow-required BINANCE_ANNOUNCEMENT_DATABASE_URL secret: NOT VERIFIED / appears absent in screenshot; only ANNOUNCEMENT_DATABASE_URL is visible.
+- PR #2: OPEN, Draft, unmerged.
+- Current overall status: NOT PRODUCTION READY / NO-GO.
