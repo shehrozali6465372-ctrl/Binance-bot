@@ -1,3 +1,11 @@
+# 2026-12-01 continuation — AUD-MAIN-002 exact hosted one-shot trend wiring
+
+- Exact PR-head Phase 1 run `46700794473` passed `test_one_shot_main_passes_the_constructed_hot_search_engine_to_run_once`; the test verifies the same constructed `HotSearchEngine` object reaches one-shot `run_once()` by identity.
+- `AUD-MAIN-002` is now FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS. M5 remains PARTIAL because live trend-source coverage, provider freshness and provenance are separate open matters.
+- No live trend provider request or publication occurred.
+
+---
+
 # 2026-12-01 continuation — GitHub workflow branch and publisher-default guards hosted verified
 
 - Exact PR-head Phase 1 run `46700794473` passed Git safety tests for exact checked-out ref matching, explicit non-main history-writer allowlisting, fail-closed missing/mismatched refs and never committing/pushing `main` (`AUD-GIT-001`).

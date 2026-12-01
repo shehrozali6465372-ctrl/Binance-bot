@@ -444,7 +444,7 @@ This matrix supersedes the preliminary matrix in section 7. Status reflects the 
 | M2 Market intelligence / provider normalization | PARTIAL | Canonical identity and market normalization tests pass; historical baseline coverage and live provider verification remain incomplete |
 | M3 Binance listing eligibility | PARTIAL | Exact Spot eligibility and fail-closed mock tests pass; live official metadata and independent identity proof not verified |
 | M4 Announcement intelligence | PARTIAL | Importer/runtime tests pass; no historical replay and unstable provider revision IDs limit completeness |
-| M5 Trend intelligence | PARTIAL | One-shot trend-engine wiring restored; turnover metric semantics exact PR-head hosted verified; live trend-source coverage remains open |
+| M5 Trend intelligence | PARTIAL | `AUD-MAIN-002` one-shot engine wiring and turnover metric semantics exact PR-head hosted verified; live trend-source coverage remains open |
 | M6 Candidate discovery / filtering | PARTIAL | Discovery tests and source path reviewed; depends on partial announcement/market coverage and currently defers downstream scoring |
 | M7 Relevance scoring | PARTIAL / DEFERRED | All five runtime components are passed as None; hard-coded weights lack evidence-backed calibration and are not active |
 | M8 Market analysis | PARTIAL | Timestamped same-provider history logic exists and tests pass; runtime reports baseline unavailable, so analysis remains partial for current data |
@@ -867,7 +867,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | Finding ID | Severity | Latest disposition |
 |---|---:|---|
 | AUD-MAIN-001 | CRITICAL | FIXED — commit `5c0a320`; hosted CI verified (run `45039365667`); 11 focused integrity tests pass locally |
-| AUD-MAIN-002 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — one-shot `main()` passes its constructed HotSearchEngine to `run_once`; identity regression passes; full trend-provider acceptance remains separate |
+| AUD-MAIN-002 | MEDIUM | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46700794473`) — one-shot `main()` passes the exact constructed HotSearchEngine instance to `run_once`; identity regression passed |
 | AUD-ONCHAIN-001 | HIGH | OPEN — caller-forgeable acceptance API; not currently wired into the production runtime |
 | AUD-ONCHAIN-002 | HIGH | OPEN — mapping VERIFIED state lacks reproducible source proof/freshness |
 | AUD-ONCHAIN-003 | HIGH | CLOSED — documented summary-only corroboration interface; no defect in the intended main path |
@@ -9407,3 +9407,12 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - **AUD-GIT-007:** exact hosted suite passed `test_dry_run_github_actions_can_remain_sqlite_without_live_publishing`, `test_scheduled_workflow_exposes_explicit_postgresql_backend_without_enabling_live_mode`, `test_scheduled_workflow_has_no_repository_write_credentials`, and `test_scheduled_workflow_refuses_ephemeral_sqlite_without_git_history_writer`.
 - The exact Phase 1 run `46700794473` full mocked-safety job passed (**1,596 tests**). The PR #14 workflow now verifies explicit PostgreSQL backend selection for live-run readiness while preserving `PUBLISHER_ENABLED=0` and removing repository write credentials.
 - This verifies the PR #14 branch only. Default `main` remains unaligned/unprotected as separately documented; no branch protection or default-branch settings were changed, and no live GitHub push was attempted. Do not treat PR verification as production/default-branch containment.
+
+
+## Addendum — AUD-MAIN-002 exact PR-head one-shot trend-engine wiring verification (1 December 2026)
+
+**Disposition: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46700794473`).**
+
+- The exact PR-head mocked suite explicitly passed `test_one_shot_main_passes_the_constructed_hot_search_engine_to_run_once`. The regression captures the object constructed by `main()` and asserts that the same instance is passed by identity as `hot_search_engine` to `run_once()`.
+- This closes the one-shot entrypoint omission only. It does not establish current CoinGecko Trending coverage/availability, provider freshness or source provenance quality, nor does it turn trend signals into event proof. M5 remains PARTIAL.
+- No live trend provider call or publication was made.
