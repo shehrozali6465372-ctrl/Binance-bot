@@ -134,6 +134,70 @@ class PostgresLayer1StoreIntegrationTests(unittest.TestCase):
             self.owner = PostgresPublicationStore(_LAYER1_TEST_DSN)
             self.layer1 = PostgresLayer1Store(self.owner.conn)
 
+    def test_market_history_from_prior_process_produces_return_in_next_process(self):
+        import json
+        import subprocess
+        import sys
+        from datetime import datetime, timedelta, timezone
+        from pathlib import Path
+
+        from layer1.foundation import MarketObservation
+
+        provider = "integration-market-provider"
+        baseline_time = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        baseline = MarketObservation(
+            asset_id=self.asset_id,
+            provider=provider,
+            endpoint="/scheduled-run-a",
+            observed_at=baseline_time,
+            source_timestamp=baseline_time,
+            price=100.0,
+            currency="USD",
+            freshness_by_field={"price": "FRESH"},
+        )
+        # Simulate scheduled run A: persist the timestamped baseline and exit.
+        self.layer1.save_market(baseline)
+        self.owner.close()
+
+        child_code = "\n".join((
+            "import json, os, sys",
+            "from layer1.foundation import MarketAnalysisEngine, MarketObservation, utc_now",
+            "from layer1.publication_postgres import PostgresPublicationStore",
+            "from layer1.layer1_postgres import PostgresLayer1Store",
+            "dsn = os.environ['TEST_POSTGRES_DSN']",
+            "owner = PostgresPublicationStore(dsn)",
+            "try:",
+            "    store = PostgresLayer1Store(owner.conn)",
+            "    history = store.get_market_history(sys.argv[1], provider=sys.argv[2], currency='USD')",
+            "    assert len(history) == 1, 'scheduled run B did not recover run A market baseline'",
+            "    now = utc_now()",
+            "    current = MarketObservation(sys.argv[1], sys.argv[2], '/scheduled-run-b', now, price=110.0, currency='USD', source_timestamp=now, freshness_by_field={'price': 'FRESH'})",
+            "    result = MarketAnalysisEngine().analyze(current, history)",
+            "    assert result.return_24h_pct is not None and abs(result.return_24h_pct - 10.0) < 1e-8, result.return_24h_pct",
+            "    store.save_market(current)",
+            "    store.save_market_analysis(result)",
+            "    print(json.dumps({'history_count': len(history), 'return_24h_pct': result.return_24h_pct, 'analysis_id': result.analysis_id}))",
+            "finally:",
+            "    owner.close()",
+        ))
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", child_code, self.asset_id, provider],
+                cwd=str(Path(__file__).resolve().parents[1]),
+                env=os.environ.copy(), capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(result.stdout.strip().splitlines()[-1])
+            self.analysis_id = payload["analysis_id"]
+            self.assertEqual(payload["history_count"], 1)
+            self.assertAlmostEqual(payload["return_24h_pct"], 10.0)
+            self.assertRegex(payload["analysis_id"], r"^[0-9a-f]{64}$")
+        finally:
+            from layer1.publication_postgres import PostgresPublicationStore
+            from layer1.layer1_postgres import PostgresLayer1Store
+            self.owner = PostgresPublicationStore(_LAYER1_TEST_DSN)
+            self.layer1 = PostgresLayer1Store(self.owner.conn)
+
     def test_postgres_layer1_store_round_trips_source_records_and_writes_atomically(self):
         from layer1.foundation import (
             AnnouncementEvidence, AssetIdentity, AssetIdentityProof, Candidate,
