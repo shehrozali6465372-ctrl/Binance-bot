@@ -2,6 +2,8 @@ name: Module 9 Safe Validation
 
 on:
   workflow_dispatch:
+  push:
+    branches: ["layer-1/module9-onchain-continuation"]
 
 permissions:
   contents: read
