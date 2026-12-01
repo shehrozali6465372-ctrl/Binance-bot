@@ -19,6 +19,12 @@ jobs:
     timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      ALCHEMY_API_KEY: ${{ secrets.ALCHEMY_API_KEY || vars.ALCHEMY_API_KEY }}
+      CHAINSTACK_XRPL_ENDPOINT: ${{ secrets.CHAINSTACK_XRPL_ENDPOINT || vars.CHAINSTACK_XRPL_ENDPOINT }}
+      ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES: ${{ vars.ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES || secrets.ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES }}
+      ONCHAIN_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.ONCHAIN_RECEIPT_HMAC_KEYRING_JSON || vars.ONCHAIN_RECEIPT_HMAC_KEYRING_JSON }}
+      ONCHAIN_RECEIPT_ACTIVE_KEY_ID: ${{ secrets.ONCHAIN_RECEIPT_ACTIVE_KEY_ID || vars.ONCHAIN_RECEIPT_ACTIVE_KEY_ID }}
+      ONCHAIN_RECEIPT_TRUSTED_KEY_IDS: ${{ secrets.ONCHAIN_RECEIPT_TRUSTED_KEY_IDS || vars.ONCHAIN_RECEIPT_TRUSTED_KEY_IDS }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -54,6 +60,8 @@ jobs:
           assert report["runtime_activation"] == "NOT_VERIFIED"
           print("Fail-closed preflight: PASS (zero provider calls, DB connections, writes)")
           PY
+      - name: Validate configured GitHub Actions runtime settings (values never printed)
+        run: python scripts/preflight_onchain_runtime.py
       - name: Run mocked Module 9 provider, worker, receipt and ingestion tests
         run: >-
           python -m unittest -v
