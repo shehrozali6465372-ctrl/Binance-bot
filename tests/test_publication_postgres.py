@@ -2152,6 +2152,65 @@ class PublicationPostgresOpportunityTests(unittest.TestCase):
             store.load_opportunity_decision(decision_id)
 
     @unittest.skipUnless(__import__("os").environ.get("TEST_POSTGRES_DSN"), "TEST_POSTGRES_DSN is not configured")
+    def test_postgres_opportunity_store_rejects_forged_proceed_on_save_and_load(self):
+        import hashlib
+        import json
+        import os
+        import uuid
+        from layer1.opportunity import OpportunityDecision, _decision_digest
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        store = PostgresPublicationStore(os.environ["TEST_POSTGRES_DSN"])
+        suffix = uuid.uuid4().hex
+        research_key = "test-forged-proceed:" + suffix
+        package_payload = {"asset_id": "coingecko:bitcoin", "fixture": suffix}
+        package_hash = hashlib.sha256(
+            json.dumps(package_payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        snapshot = json.dumps(
+            {"policy": None, "inputs": {"schema_version": 1, "fixture": suffix}},
+            sort_keys=True, separators=(",", ":"),
+        )
+        reasons = ("SYNTHETIC_FORGED_PROCEED",)
+        decision_id = _decision_digest(
+            state="PROCEED", score=99.0, reasons=reasons,
+            policy_version="UNCONFIGURED", input_snapshot_json=snapshot,
+        )
+        forged = OpportunityDecision(
+            "PROCEED", 99.0, reasons, "UNCONFIGURED", decision_id, snapshot,
+        )
+        try:
+            package = store.save_research_package(
+                research_key=research_key, package_hash=package_hash,
+                cutoff_at="2026-12-01T00:00:00Z", payload=package_payload,
+            )
+            with self.assertRaisesRegex(ValueError, "PROCEED persistence is disabled"):
+                store.save_opportunity_decision(package["package_id"], forged)
+
+            # Simulate a legacy/direct-SQL row: the historical schema still
+            # admits PROCEED, so every application read path must reject it.
+            store.conn.execute(
+                "INSERT INTO opportunity_decisions "
+                "(decision_id,research_package_id,state,score,reasons_json,policy_version,created_at,input_snapshot_json) "
+                "VALUES (%s,%s,'PROCEED',99.0,%s::jsonb,%s,now(),%s::jsonb)",
+                (decision_id, package["package_id"], json.dumps(list(reasons)),
+                 "UNCONFIGURED", snapshot),
+            )
+            with self.assertRaisesRegex(ValueError, "PROCEED persistence is disabled"):
+                store.load_opportunity_decision(decision_id)
+        finally:
+            store.conn.execute(
+                "DELETE FROM opportunity_decisions WHERE research_package_id IN "
+                "(SELECT package_id FROM layer1_research_package_versions WHERE research_key=%s)",
+                (research_key,),
+            )
+            store.conn.execute(
+                "DELETE FROM layer1_research_package_versions WHERE research_key=%s",
+                (research_key,),
+            )
+            store.close()
+
+    @unittest.skipUnless(__import__("os").environ.get("TEST_POSTGRES_DSN"), "TEST_POSTGRES_DSN is not configured")
     def test_versioned_factor_provenance_decision_roundtrips_in_postgres(self):
         import hashlib, json, os, uuid
         from layer1.opportunity import FACTOR_NAMES, OpportunityDecision, _decision_digest

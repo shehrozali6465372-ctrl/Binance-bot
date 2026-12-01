@@ -1,3 +1,11 @@
+## 2026-12-01 — AUD-M14-003 real PostgreSQL forged-PROCEED acceptance regression added
+
+- Added a DSN-gated PostgreSQL integration test that uses the guarded test database, creates a unique research package, verifies forged `PROCEED` is rejected by the save API even with a recomputed unkeyed SHA-256 digest, inserts a legacy/direct-SQL `PROCEED` row allowed by the historical schema, and verifies the load API rejects it. Fixture cleanup runs in `finally`.
+- Existing local SQLite + PostgreSQL validator/loader regressions: **4 PASS**. Full suite **1,596 tests, 0 failures/errors, 87 skipped** (115.379s); the new DB-backed test is skipped locally because `TEST_POSTGRES_DSN` is not configured. `compileall` and `git diff --check` PASS.
+- Disposition pending exact PR-head hosted run: AUD-M14-003 remains REMEDIATED LOCALLY / HOSTED REAL-POSTGRESQL ACCEPTANCE PENDING. Module 14 remains FAIL / DEFER because `AUD-M14-001` approved scoring policy is not calibrated or activated. No production DB, secret, score policy, PROCEED activation or publication used.
+
+---
+
 ## 2026-12-01 — AUD-LIFE-004 stale-transition TOCTOU race (FIXED; EXACT PR-HEAD POSTGRESQL CI PASS)
 
 - Root cause: SQLite and PostgreSQL `mark_stale()` checked age from a record read before acquiring the write/event lock, then transitioned based only on prior state. A concurrent fresh revision could update `last_updated_at` after the check but before the transition, resulting in a false STALE state.
