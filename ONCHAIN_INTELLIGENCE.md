@@ -1710,3 +1710,13 @@ Render service metadata did not expose environment-variable names or values, so 
 - TDD regression first failed on the old materializer path, then passed with the indexed lookup. Added SQLite projection-tamper and PostgreSQL SQL-contract tests plus a real disposable-PostgreSQL round-trip assertion. `list_verified_mappings()` now remains only as a compatibility API/test surface; no production Module 9 call site uses it.
 - Full repository suite after implementation and protocol-fixture correction: **1,640 tests, 0 failures/errors, 91 skipped**. Focused aggregator/intelligence/PostgreSQL adapter suite: **144 tests, 30 skipped, 0 failures**. `compileall` and `git diff --check` PASS. The real PostgreSQL round-trip assertion is gated and must be confirmed by hosted isolated PostgreSQL CI.
 - These aggregator lookup changes are local/uncommitted. Previous streaming commit `5a674e402b4fa14ab8256dd4199ca712d6938160` remains pushed and hosted CI PASS. No live provider, production DB, Render, publisher or merge action.
+
+
+## AUD-ONCHAIN-107 operational-budget gate — 2 December 2026
+
+- Worker code review confirms per-scope bounds exist (e.g. block/slot range caps, page-size caps, retries; XRPL additionally caps pages per run at 20), but there is no consistent global `max_scopes_per_run`, `max_provider_requests_per_run`, or `max_run_duration_seconds` across Bitcoin/EVM/Solana/XRPL. Bitcoin and Solana pagination are not governed by a uniform page-count budget; EVM work is bounded by block spans but total requests still scale with all configured mappings/scopes.
+- Checkpoint compare-and-swap and PostgreSQL scope advisory locks protect durable commits, but do not prevent duplicate concurrent provider reads before one worker wins the commit. There is no Module 9 runtime scheduler/worker deployment currently authorized.
+- `AcceptedEventKeyIndex` and `AggregationEventSpool` use temporary SQLite directories and clean them on normal/exception paths. They still have no configured per-run scratch-byte ceiling or low-disk alert; disk demand scales with accepted page/event history processed by a full aggregation pass.
+- These are owner policy decisions, not safe defaults to invent. AUD-ONCHAIN-107 remains OPEN pending approved per-chain/global request and time budgets, maximum concurrent workers, scratch capacity/alert thresholds, backlog/recovery and retention/compaction policies.
+
+- Hosted verification for code commit `80266551cccbd8f11118bbd51e59819bd9221690`: Module 9 Safe Validation run `46761722643` SUCCESS; Phase 1 Safety runs `46761722713` and `46761741671` SUCCESS (isolated PostgreSQL integration acceptance included); CMS worker run `46761741697` SUCCESS. PR #14 remains open/draft/unmerged.

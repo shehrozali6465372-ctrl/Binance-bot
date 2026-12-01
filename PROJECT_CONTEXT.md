@@ -9022,3 +9022,13 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Aggregator constructor validates threshold coverage by streaming verified mapping IDs. Event validation resolves mappings by PK; mapping and eligibility LRU caches are each capped at 128 entries; group summary mapping is re-read by PK. Compatibility list API remains but has no production Module 9 call sites.
 - TDD RED/GREEN regression: the new aggregator test failed against old list materialization, then passed. Full repo: **1,640 tests / 91 skipped / 0 failures**. Focused aggregator/intelligence/PG adapter: **144 tests / 30 skipped / 0 failures**. Compileall/diff-check PASS. Real PG mapping lookup round-trip assertion is added to the disposable-DB test and awaits hosted CI.
 - Next: finish diff review, run final checks, commit/push same branch to PR #14, verify exact-head Module 9 + Phase 1 mocked + isolated PostgreSQL workflows. Do not merge/deploy.
+
+
+## OPERATIONAL HUMAN-DECISION GATE — AUD-ONCHAIN-107 (2 December 2026)
+
+- Verified code gap: per-chain local range/page-size/retry bounds exist, but no uniform global `max_scopes_per_run`, `max_provider_requests_per_run`, or `max_run_duration_seconds`. XRPL caps pages per run at 20; Bitcoin/Solana lack the same page-count cap; EVM is bounded by block chunks but total provider calls still scale with configured mappings/scopes.
+- Scope checkpoint CAS and PostgreSQL advisory locks protect commits, not duplicate provider reads from concurrent workers. No Module 9 scheduler/worker runtime is authorized or deployed.
+- Temp SQLite aggregation indexes/spools clean up on success/failure but have no configured scratch-byte ceiling or low-disk alert. Scratch use scales with the full accepted page/event history scanned.
+- Do not pick budgets unilaterally. Human policy approval is needed for per-chain/global request ceilings, run-duration ceiling, max concurrent workers, scratch capacity and alert threshold, backlog/recovery limits, retention and compaction. Existing five Module 9 secret/trust settings are still NOT_CONFIGURED; runtime remains NO-GO.
+
+- Hosted CI on code SHA `80266551cccbd8f11118bbd51e59819bd9221690` fully PASS: Module 9 Safe Validation run `46761722643`; Phase 1 Safety runs `46761722713` and `46761741671` (isolated PostgreSQL integration acceptance); CMS worker run `46761741697`. PR #14 still open/draft/unmerged. Current local edits after this SHA are documentation-only operational-budget notes.

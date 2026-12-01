@@ -3287,3 +3287,11 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Removed aggregator list materialization: constructor streams verified mappings for exact threshold coverage; event processing performs indexed primary-key mapping lookup with denormalized identity/status/engine revalidation.
 - Mapping and eligibility caches are LRU-bounded to 128 entries. Group summaries re-read mapping by primary key. `list_verified_mappings()` remains only as compatibility API; no production Module 9 call sites use it.
 - Full repo **1,640 tests / 91 skipped / 0 failures**; focused aggregator/on-chain/PG adapter **144 / 30 skipped / 0 failures**. Real PostgreSQL round-trip assertion added; hosted CI pending. Operational budgets, scratch-disk capacity/cleanup and worker lifecycle guarantees remain open.
+
+
+## 2026-12-02 — AUD-ONCHAIN-107 operational budgets and worker lifecycle (OPEN / OWNER DECISION)
+
+- No uniform global scope/request/time cap across chain workers. XRPL caps 20 pages per run; Bitcoin/Solana lack equivalent page-count caps; EVM uses 10-block provider spans and max-block bounds, but total calls scale with configured mappings/scopes.
+- Scope checkpoint CAS/advisory locks do not suppress duplicate concurrent provider reads. Module 9 scheduler/worker runtime remains unauthorized/un-deployed.
+- Temp SQLite aggregation indexes/spools clean up on success/failure but have no scratch-byte ceiling or low-disk alert. Usage scales with the full accepted page/event history scan.
+- Requires owner-approved per-chain/global request budgets, max run duration, concurrency, scratch ceiling/alert threshold, recovery/backlog, retention and compaction policy. No guessed values applied.

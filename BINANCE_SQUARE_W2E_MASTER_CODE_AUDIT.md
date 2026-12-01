@@ -9618,3 +9618,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - RED/GREEN regression proves aggregator works with `list_verified_mappings()` disabled. SQLite tamper check, PostgreSQL adapter query contract and gated real PostgreSQL round-trip assertion added.
 - Local full suite **1,640 / 91 skipped / 0 failures**; focused aggregator + on-chain intelligence + PG adapter suite **144 / 30 skipped / 0 failures**; compileall/diff-check PASS. Real PostgreSQL round-trip assertion awaits hosted CI.
 - Changes are local/uncommitted; previous mapping-streaming commit `5a674e4` is pushed and exact-head CI passed. Runtime remains NO-GO.
+
+
+## Section 440 — AUD-ONCHAIN-107 worker and scratch operational-budget audit (2 December 2026)
+
+- Confirmed gap: workers have local range/page-size/retry caps, but no consistent global scope, request-count or wall-clock budget across all chains. XRPL has a 20-page per-run cap; Bitcoin/Solana do not expose the same page-count cap; EVM's block span is capped but total work scales with mappings/scopes.
+- Per-scope checkpoint CAS/advisory locks protect commit correctness but do not stop duplicate concurrent provider reads. No Module 9 worker scheduler/runtime has been authorized or deployed.
+- Temporary aggregation SQLite stores clean up on success/failure but lack owner-approved max scratch bytes and low-disk alerts; total scratch scales with accepted page/event history.
+- Do not invent operational values. Await owner-approved per-chain/global request and duration budgets, concurrency, scratch/disk alert limits, backlog/recovery/retention/compaction policy. AUD-ONCHAIN-107 stays OPEN.
+
+- Exact-head CI for `80266551cccbd8f11118bbd51e59819bd9221690` is green: Module 9 Safe Validation `46761722643`, Phase 1 Safety `46761722713` + `46761741671` (both isolated PG acceptance jobs), CMS worker `46761741697`. PR #14 stays draft/open/unmerged.
