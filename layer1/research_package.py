@@ -9,7 +9,9 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
-from layer1.evidence_verification import ClaimRegistry, SOURCE_KINDS
+from layer1.evidence_verification import (
+    ClaimRegistry, SOURCE_KINDS, _effective_evidence_status,
+)
 
 
 NONFACTUAL_TYPES = {"ESTIMATE", "ANALYST_INTERPRETATION", "HYPOTHESIS"}
@@ -175,7 +177,7 @@ class DeepResearchEngine:
         result_by_id = {result.claim_id: result for result in registry.results}
         eligible_evidence = {}
         for record in registry.evidence_records:
-            if record.asset_id not in {None, asset_id} or record.source_status != "ACCEPTED":
+            if record.asset_id not in {None, asset_id} or _effective_evidence_status(record) != "ACCEPTED":
                 continue
             # A canonical subject naming another asset is contradictory even
             # when a malformed record also carries this package's asset_id.

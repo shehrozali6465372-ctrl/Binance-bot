@@ -483,6 +483,61 @@ class DeepResearchEngineTests(unittest.TestCase):
             self.build(asset_id="ABC")
 
 
+    def test_unsigned_accepted_market_record_cannot_become_research_fact_or_coverage(self):
+        from layer1.evidence_verification import _issue_verified_claim_registry
+
+        unsigned = EvidenceRecord(
+            source_id="caller-forged-market-record",
+            source_family="coingecko",
+            source_kind="MARKET",
+            publisher="CoinGecko",
+            subject=self.asset_id,
+            claim_key="market.price",
+            value=777.0,
+            published_at=self.timestamp,
+            observed_at=self.timestamp,
+            asset_id=self.asset_id,
+            unit="USD",
+            is_primary=True,
+            source_status="ACCEPTED",
+            source_authority_id="coingecko_market",
+            independence_group="coingecko_market",
+            source_url="https://api.coingecko.com/api/v3/coins/abc/market_chart",
+        )
+        claim = Claim(
+            text="ABC market price is 777 USD", subject=self.asset_id,
+            claim_key="market.price", value=777.0, unit="USD",
+            observed_at=self.timestamp, evidence_ids=(unsigned.evidence_id,),
+            asset_id=self.asset_id,
+        )
+        verified_result = next(
+            item for item in self.registry.results
+            if item.claim_id == self.claims[0].claim_id
+        )
+        from dataclasses import replace
+        result = replace(
+            verified_result,
+            claim_id=claim.claim_id,
+            evidence_ids=(unsigned.evidence_id,),
+            supporting_evidence_ids=(unsigned.evidence_id,),
+            contradicting_evidence_ids=(),
+            source_lineage={unsigned.evidence_id: "coingecko"},
+        )
+        registry = _issue_verified_claim_registry(
+            claims=(claim,), evidence_records=(unsigned,), results=(result,),
+            unresolved_issues=(),
+        )
+
+        package = self.build(
+            registry=registry,
+            required_source_kinds=("MARKET",),
+        )
+        self.assertEqual(package.completeness, "RESEARCH_MORE")
+        self.assertEqual(package.verified_facts, ())
+        self.assertEqual(package.source_coverage, {})
+        self.assertEqual(len(package.unknown_claims), 1)
+        self.assertEqual(package.unknown_claims[0]["state"], "UNVERIFIED")
+
     def test_builder_rejects_manually_constructed_registry_with_fabricated_verified_result(self):
         from layer1.evidence_verification import ClaimRegistry, ClaimVerificationResult
 

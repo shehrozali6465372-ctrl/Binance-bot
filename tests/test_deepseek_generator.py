@@ -105,10 +105,11 @@ class DeepSeekGeneratorTests(unittest.TestCase):
         )
         registry = verifier.verify(claims, evidence)
         rendered = render_claim_registry(registry, asset_id=asset_id)
-        self.assertIn("VERIFIED_COUNT: 5", rendered)
-        self.assertIn("UNRESOLVED_COUNT: 1", rendered)
+        self.assertIn("VERIFIED_COUNT: 1", rendered)
+        self.assertIn("UNRESOLVED_COUNT: 5", rendered)
         self.assertNotIn("[UNCLASSIFIED]", rendered)
         self.assertIn("[UNVERIFIED/SOURCE_ASSERTION] Binance Spot: YES", rendered)
+        self.assertIn("EVIDENCE_PROVENANCE_UNTRUSTED", rendered)
 
     def test_writing_prompt_requires_exact_sentence_claim_ids(self):
         prompt = self.generator._build_writing_prompt(

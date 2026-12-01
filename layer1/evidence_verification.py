@@ -503,22 +503,12 @@ def _restore_evidence_record_proof(record: EvidenceRecord) -> EvidenceRecord:
             )
         ):
             return record
-        if authority_id == "binance_spot_market":
-            if not _https_endpoint_matches(
-                record.source_url, {"api.binance.com", "data-api.binance.vision"},
-                "/api/v3/ticker/24hr",
-            ):
-                return record
-        elif authority_id == "coingecko_market":
-            if not _https_endpoint_matches(
-                record.source_url, {"api.coingecko.com"}, "/api/v3/coins/markets",
-            ):
-                return record
-        elif authority_id == "coingecko_trending":
-            if not _https_endpoint_matches(
-                record.source_url, {"api.coingecko.com"}, "/api/v3/search/trending",
-            ):
-                return record
+        if authority_id in {"binance_spot_market", "coingecko_market", "coingecko_trending"}:
+            # Provider/endpoint labels and the ClaimRegistry's unkeyed digest
+            # are not source-authenticity proofs. These three adapters do not
+            # yet carry an authenticated fetch-boundary receipt, so persisted
+            # records must remain untrusted until that contract is implemented.
+            return record
         elif authority_id == "local_publication_ledger":
             if not record.source_id.startswith("local-publication-ledger:"):
                 return record
@@ -1454,18 +1444,14 @@ class EvidenceVerificationEngine:
                 item.endpoint, {"api.coingecko.com"}, "/api/v3/coins/markets",
             )
         )
+        # Endpoint matching is retained as descriptive source classification,
+        # not as authenticated provider-origin authority. The concrete fetch
+        # path does not yet attach a verifiable ingestion receipt to this record.
+        authority_id = source_family = publisher = independence_group = None
         if endpoint_is_binance:
-            authority_id, source_family, publisher, independence_group = (
-                "binance_spot_market", "binance_spot_market", "Binance Spot market data",
-                "binance_spot_market",
-            )
+            source_family, publisher = "binance_spot_market", "Binance Spot market data"
         elif endpoint_is_coingecko:
-            authority_id, source_family, publisher, independence_group = (
-                "coingecko_market", "coingecko_market", "CoinGecko market data",
-                "coingecko_market",
-            )
-        else:
-            authority_id = source_family = publisher = independence_group = None
+            source_family, publisher = "coingecko_market", "CoinGecko market data"
 
         source_id = item.data_hash or _digest("|".join((item.provider, item.endpoint, item.observed_at)))
         published_at = item.source_timestamp or item.published_at or item.observed_at
@@ -1510,7 +1496,10 @@ class EvidenceVerificationEngine:
     @staticmethod
     def evidence_from_trend_signal(item: TrendSignal) -> tuple[EvidenceRecord, ...]:
         item.validate()
-        trusted_coingecko_trending = (
+        # Source/endpoint labels select display classification only. No signed
+        # transport-boundary receipt is currently persisted for CoinGecko trend
+        # items, so they cannot receive an accepted provenance proof here.
+        coingecko_trending_label = (
             item.source == "coingecko_trending"
             and _https_endpoint_matches(
                 item.source_endpoint, {"api.coingecko.com"},
@@ -1523,12 +1512,12 @@ class EvidenceVerificationEngine:
             record = EvidenceRecord(
                 source_id=item.source_item_id or item.content_hash,
                 source_family=(
-                    "coingecko_trending" if trusted_coingecko_trending
+                    "coingecko_trending" if coingecko_trending_label
                     else "market_scanner_derived" if market_derived
                     else "untrusted_trend:" + item.source.casefold()
                 ),
                 source_kind="SOCIAL" if not market_derived else "MARKET",
-                publisher="CoinGecko trending" if trusted_coingecko_trending else item.source,
+                publisher="CoinGecko trending" if coingecko_trending_label else item.source,
                 subject=asset_id,
                 claim_key="trend.topic:" + _digest(item.topic.casefold())[:16],
                 value=item.topic.strip().casefold(),
@@ -1538,13 +1527,8 @@ class EvidenceVerificationEngine:
                 content_hash_kind=item.content_hash_kind,
                 lineage_id=item.content_hash or item.source_item_id,
                 is_primary=False,
-                source_status="ACCEPTED" if trusted_coingecko_trending else "UNVERIFIED",
+                source_status="UNVERIFIED",
             )
-            if trusted_coingecko_trending:
-                record = _issue_evidence_record(
-                    record, authority_id="coingecko_trending",
-                    independence_group="coingecko_trending",
-                )
             output.append(record)
         return tuple(output)
 

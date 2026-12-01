@@ -1,3 +1,13 @@
+## 2026-12-01 continuation — AUD-EVID-003 fail-closed containment
+
+- Primary worktree: `/tmp/binance-w2e-remote-current`; branch `work/module9-remote-current-2026-12-01`; HEAD at start `a69d53c7e69dbbd9cc63c394b7248bc571c933a7`. It was clean and matched `origin/layer-1/module9-onchain-continuation` before edits.
+- Caller-controlled Binance/CoinGecko market/trend labels no longer grant evidence provenance. Unsigned records remain UNVERIFIED; persisted restoration cannot reissue unsigned provider/trend proof. DeepResearchEngine now checks verifier-issued proof rather than trusting the caller-controlled status string.
+- Full suite: **1,558 passed, 0 failures/errors, 82 skipped**. The 82 skips require guarded PostgreSQL DSN; no PostgreSQL integration acceptance occurred in this pass. Compileall and diff-check passed.
+- AUD-EVID-003 remains **PARTIALLY REMEDIATED / OPEN**: authenticated CoinGecko ingestion receipt issuance/persistence and explicitly provisioned trust keys remain unimplemented; no keys or policy invented. M2/M11 and overall project remain **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+- No production DB, provider network, secret, workflow dispatch, merge, push, deployment, media upload or Square publishing performed.
+
+---
+
 # LATEST CONTINUATION OVERRIDE — 2026-11-30 (post cursor-budget hardening)
 
 This is the current verified checkpoint and supersedes older branch/HEAD/test-count statements in historical blocks below. Preserve all original worktree changes.

@@ -959,8 +959,8 @@ class EvidenceVerificationTests(unittest.TestCase):
         )
         topic_registry = engine.verify(engine._source_assertion_claims(topic_evidence), topic_evidence)
         self.assertEqual(len(topic_registry.results), 1)
-        self.assertEqual(topic_registry.results[0].state, "VERIFIED")
-        self.assertEqual(topic_registry.results[0].independent_source_count, 1)
+        self.assertEqual(topic_registry.results[0].state, "UNVERIFIED")
+        self.assertEqual(topic_registry.results[0].independent_source_count, 0)
 
         minute = datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=1)
         first_time = (minute + timedelta(seconds=10)).isoformat()
@@ -1044,7 +1044,7 @@ class EvidenceVerificationTests(unittest.TestCase):
             "COIN: ABC", evidence,
             subject="coingecko:abc", asset_id="coingecko:abc",
         )
-        self.assertIn("Trend topic: abc", package)
+        self.assertEqual(package, "COIN: ABC")
         self.assertNotIn("On-chain transfer summary ID:", package)
 
         claims = self.engine.claims_from_research_package(
@@ -1055,10 +1055,11 @@ class EvidenceVerificationTests(unittest.TestCase):
         by_key = {item.claim_key: item for item in claims}
         states = {item.claim_id: item.state for item in registry.results}
 
-        self.assertIn("trend.topic:" + hashlib.sha256(b"abc").hexdigest()[:16], by_key)
+        self.assertNotIn("trend.topic:" + hashlib.sha256(b"abc").hexdigest()[:16], by_key)
         self.assertNotIn("onchain.transfer_summary", by_key)
+        self.assertFalse(any(key.startswith("trend.topic:") for key in by_key))
         self.assertTrue(all(item.evidence_ids for item in claims))
-        self.assertTrue(all(states[item.claim_id] in {"VERIFIED", "CORROBORATED"} for item in claims))
+        self.assertTrue(all(states[item.claim_id] == "UNVERIFIED" for item in claims))
 
     def test_asset_evidence_context_does_not_leak_other_asset_records(self):
         trend = TrendSignal(
@@ -1115,7 +1116,7 @@ class EvidenceVerificationTests(unittest.TestCase):
                 self.assertTrue(registry.claims)
                 self.assertTrue(registry.evidence_records)
                 self.assertTrue(all(result.evidence_ids for result in registry.results))
-                self.assertTrue(any(result.state == "VERIFIED" for result in registry.results))
+                self.assertTrue(all(result.state == "UNVERIFIED" for result in registry.results))
             finally:
                 store.close()
 
@@ -1414,6 +1415,80 @@ class ClaimRegistrySnapshotIntegrityTests(unittest.TestCase):
         self.assertTrue(all(item.source_status == "UNVERIFIED" for item in evidence))
         self.assertTrue(all(not item.is_primary for item in evidence))
 
+    def test_caller_constructed_official_market_labels_do_not_mint_provenance(self):
+        from layer1.evidence_verification import _effective_evidence_status, _evidence_proof
+
+        for provider, endpoint in (
+            ("binance_spot", "https://data-api.binance.vision/api/v3/ticker/24hr"),
+            ("coingecko_markets", "https://api.coingecko.com/api/v3/coins/markets"),
+        ):
+            with self.subTest(provider=provider):
+                observed = iso()
+                item = MarketObservation(
+                    asset_id="coingecko:abc", provider=provider, endpoint=endpoint,
+                    observed_at=observed, published_at=observed, source_timestamp=observed,
+                    price=999999.0, currency="USD", data_hash="a" * 64,
+                    data_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+                    freshness_by_field={"price": "FRESH"},
+                )
+                evidence = self.engine.evidence_from_market_observation(item)
+                self.assertTrue(evidence)
+                self.assertTrue(all(_evidence_proof(record) is None for record in evidence))
+                self.assertTrue(all(_effective_evidence_status(record) == "UNVERIFIED" for record in evidence))
+
+    def test_caller_constructed_coingecko_trending_label_does_not_mint_provenance(self):
+        from layer1.evidence_verification import _effective_evidence_status, _evidence_proof
+
+        signal = TrendSignal(
+            topic="CALLER_SELECTED_TOPIC", source="coingecko_trending",
+            observed_at=iso(), asset_ids=("coingecko:abc",),
+            source_item_id="caller-selected-item", content_hash="b" * 64,
+            content_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+            source_endpoint="https://api.coingecko.com/api/v3/search/trending",
+        )
+        evidence = self.engine.evidence_from_trend_signal(signal)
+        self.assertEqual(len(evidence), 1)
+        self.assertIsNone(_evidence_proof(evidence[0]))
+        self.assertEqual(_effective_evidence_status(evidence[0]), "UNVERIFIED")
+
+    def test_unsigned_market_and_trend_provenance_cannot_be_restored_from_registry_fields(self):
+        from dataclasses import fields
+        from layer1.evidence_verification import (
+            _effective_evidence_status, _evidence_proof, _restore_evidence_record_proof,
+        )
+
+        observed = iso()
+        market = EvidenceRecord(
+            source_id="forged-market", source_family="coingecko_market",
+            source_kind="MARKET", publisher="CoinGecko market data",
+            subject="coingecko:abc", claim_key="market.price", value=999999.0,
+            published_at=observed, observed_at=observed, asset_id="coingecko:abc",
+            unit="USD", timeframe="spot", source_url="https://api.coingecko.com/api/v3/coins/markets",
+            content_hash="c" * 64, content_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+            is_primary=False, source_status="ACCEPTED",
+            source_authority_id="coingecko_market", independence_group="coingecko_market",
+        )
+        trend = EvidenceRecord(
+            source_id="forged-trend", source_family="coingecko_trending",
+            source_kind="SOCIAL", publisher="CoinGecko trending",
+            subject="coingecko:abc", claim_key="trend.topic:" + hashlib.sha256(b"caller topic").hexdigest()[:16],
+            value="caller topic", published_at=observed, observed_at=observed,
+            asset_id="coingecko:abc", timeframe="current",
+            source_url="https://api.coingecko.com/api/v3/search/trending",
+            content_hash="d" * 64, content_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+            is_primary=False, source_status="ACCEPTED",
+            source_authority_id="coingecko_trending", independence_group="coingecko_trending",
+        )
+        for record in (market, trend):
+            with self.subTest(authority=record.source_authority_id):
+                restored = EvidenceRecord(**{
+                    item.name: getattr(record, item.name)
+                    for item in fields(record) if item.name != "_provenance_proof"
+                })
+                _restore_evidence_record_proof(restored)
+                self.assertIsNone(_evidence_proof(restored))
+                self.assertEqual(_effective_evidence_status(restored), "UNVERIFIED")
+
     def test_approved_market_provider_endpoints_bind_canonical_authority_groups(self):
         observed = iso()
         published = iso(-30)
@@ -1440,12 +1515,13 @@ class ClaimRegistrySnapshotIntegrityTests(unittest.TestCase):
         self.assertEqual({item.source_family for item in records}, {
             "binance_spot_market", "coingecko_market",
         })
-        self.assertTrue(all(item.source_status == "ACCEPTED" for item in records))
+        self.assertTrue(all(item.source_status == "UNVERIFIED" for item in records))
+        self.assertTrue(all(item.source_authority_id is None for item in records))
         self.assertTrue(all(not item.is_primary for item in records))
         claims = self.engine._source_assertion_claims(records)
         registry = self.engine.verify(claims, records)
-        self.assertEqual(registry.results[0].state, "CORROBORATED")
-        self.assertEqual(registry.results[0].independent_source_count, 2)
+        self.assertNotEqual(registry.results[0].state, "CORROBORATED")
+        self.assertEqual(registry.results[0].independent_source_count, 0)
 
     def test_mutating_an_issued_evidence_record_invalidates_its_provenance_proof(self):
         evidence = trusted_evidence_record(

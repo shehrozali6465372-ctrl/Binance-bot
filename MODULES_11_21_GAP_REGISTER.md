@@ -1,3 +1,15 @@
+## 2026-12-01 — AUD-EVID-003 fail-closed provenance containment (PARTIAL / OPEN)
+
+- TDD reproduced caller-built `MarketObservation` and `TrendSignal` objects with official-looking provider/source and endpoint labels receiving verifier provenance without an authenticated fetch receipt. Serialized `EvidenceRecord` objects with fabricated `source_authority_id`, `independence_group`, `source_status=ACCEPTED` and expected endpoint URL also regained proof on restoration without a receipt.
+- Evidence adapters now preserve recognized provider/source labels only as descriptive metadata; they no longer mint verifier proof for unsigned Binance Spot ticker/CoinGecko market observations or CoinGecko trending. `_restore_evidence_record_proof()` refuses to reissue these unsigned proofs. Unsigned effective status remains UNVERIFIED.
+- `DeepResearchEngine.build()` now filters evidence via `_effective_evidence_status()` rather than trusting `source_status`, blocking fabricated ACCEPTED evidence from research facts/source coverage.
+- Regression tests cover direct caller-built observations/signals, unsigned serialized restoration, and fail-closed effective status. Existing tests were updated to require unreceipted sources remain unresolved and excluded from trend context/corroboration.
+- Verification: evidence 91 PASS; research package 27 PASS (includes downstream unsigned ACCEPTED-record regression); source adapter 16 PASS; trend persistence 8 PASS; Binance Spot receipt integration 3 PASS; DeepSeek 27 PASS; content verification 23 PASS; Layer 1 foundation 105 PASS. Full suite **1,558 PASS, 0 FAIL/ERROR, 82 SKIPPED**. All 82 skips are guarded PostgreSQL tests; `TEST_POSTGRES_DSN` absent, so they were not executed. Compileall and diff check PASS.
+- This is **PARTIAL remediation only**. CoinGecko market/trending fetch paths still do not issue/persist a signed trusted-ingestion receipt; no signer key, allowlist or authority policy was invented or provisioned. These sources remain UNVERIFIED for factual claims until a separately approved fetch-boundary receipt contract and key custody exist. No database, provider network, production secret, workflow, merge, push, deployment, upload or publication was touched.
+- **AUD-EVID-003 PARTIALLY REMEDIATED / OPEN; M2/M11 PARTIAL; project PARTIAL / NOT PRODUCTION-READY / NO-GO.**
+
+---
+
 # LATEST AUTHORITATIVE CONTINUATION OVERRIDE — 2026-11-21 (Fail-closed Layer 1 PostgreSQL outages)
 
 This entry records a second scheduled-runtime persistence correction. Earlier entries remain historical.
