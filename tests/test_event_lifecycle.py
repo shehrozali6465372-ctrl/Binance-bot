@@ -272,6 +272,30 @@ class EventLifecycleStoreTests(unittest.TestCase):
                 resolution_evidence_id="evidence:withdrawal-1",
             )
 
+    def test_mark_stale_rechecks_latest_persisted_timestamp_inside_transaction(self):
+        from unittest.mock import patch
+
+        initial = self.observe_verified(evidence())
+        original_get = self.store.get
+        refreshed = False
+
+        def get_after_concurrent_refresh(event_id):
+            nonlocal refreshed
+            record = original_get(event_id)
+            if not refreshed:
+                refreshed = True
+                self.db.conn.execute(
+                    "UPDATE layer1_event_lifecycle SET last_updated_at=?, updated_at=? WHERE event_id=?",
+                    (iso(950), iso(950), event_id),
+                )
+                self.db.conn.commit()
+            return record
+
+        with patch.object(self.store, "get", side_effect=get_after_concurrent_refresh):
+            with self.assertRaisesRegex(ValueError, "has not exceeded its freshness window"):
+                self.store.mark_stale(initial.event_id, now=iso(1000), max_age_seconds=100)
+        self.assertEqual(original_get(initial.event_id).state, "CONFIRMED")
+
     def test_stale_event_is_explicitly_marked_and_cannot_be_reopened_by_old_source(self):
         old = evidence()
         record = self.observe_verified(old)

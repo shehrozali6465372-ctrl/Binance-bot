@@ -238,21 +238,22 @@ class PostgresEventLifecycleStore(EventLifecycleStore):
         if isinstance(max_age_seconds,bool) or not isinstance(max_age_seconds,int) or max_age_seconds<=0:
             raise ValueError("max_age_seconds must be a positive integer")
         current_time=_time(now)
-        record=self.get(event_id)
-        if record.state in TERMINAL_STATES | {"RESOLVED","STALE","DISPUTED"}:
-            return record
-        if (current_time-_time(record.last_updated_at)).total_seconds()<max_age_seconds:
-            raise ValueError("event has not exceeded its freshness window")
+        # The first read only checks existence; state and freshness are re-read
+        # under the event lock in the following transaction.
+        with self.conn.transaction():
+            self.get(event_id)
         with self.conn.transaction():
             self.conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",("event-lifecycle:"+event_id,),
             )
             row=self.conn.execute(
-                "SELECT state FROM layer1_event_lifecycle WHERE event_id=%s FOR UPDATE",(event_id,),
+                "SELECT state,last_updated_at FROM layer1_event_lifecycle WHERE event_id=%s FOR UPDATE",(event_id,),
             ).fetchone()
             if row is None:
                 raise KeyError("event lifecycle record not found")
             if row["state"] not in TERMINAL_STATES | {"RESOLVED","STALE","DISPUTED"}:
+                if (current_time-_time(row["last_updated_at"])).total_seconds()<max_age_seconds:
+                    raise ValueError("event has not exceeded its freshness window")
                 self._transition(event_id,row["state"],"STALE","FRESHNESS_WINDOW_EXCEEDED",(),
                                  current_time.isoformat())
         return self.get(event_id)

@@ -490,16 +490,28 @@ class EventLifecycleStore:
         if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or max_age_seconds <= 0:
             raise ValueError("max_age_seconds must be a positive integer")
         current_time = _time(now)
-        record = self.get(event_id)
-        if record.state in TERMINAL_STATES | {"RESOLVED", "STALE", "DISPUTED"}:
-            return record
-        last_updated = _time(record.last_updated_at)
-        age = (current_time - last_updated).total_seconds()
-        if age < max_age_seconds:
-            raise ValueError("event has not exceeded its freshness window")
+        if self.conn.in_transaction:
+            raise ValueError("mark_stale cannot run inside an active SQLite transaction")
+        # Preserve an early existence check, but never trust its timestamp/state.
+        self.get(event_id)
         with self.conn:
-            self._transition(event_id, record.state, "STALE", "FRESHNESS_WINDOW_EXCEEDED", (),
-                             current_time.isoformat())
+            # Acquire the write lock before reading state/timestamp so a
+            # concurrent revision cannot refresh the event between check/write.
+            self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute(
+                "SELECT state,last_updated_at FROM layer1_event_lifecycle WHERE event_id=?",
+                (event_id,),
+            ).fetchone()
+            if row is None:
+                raise KeyError("event lifecycle record not found")
+            state = row["state"] if isinstance(row, sqlite3.Row) else row[0]
+            last_updated_at = row["last_updated_at"] if isinstance(row, sqlite3.Row) else row[1]
+            if state not in TERMINAL_STATES | {"RESOLVED", "STALE", "DISPUTED"}:
+                age = (current_time - _time(last_updated_at)).total_seconds()
+                if age < max_age_seconds:
+                    raise ValueError("event has not exceeded its freshness window")
+                self._transition(event_id, state, "STALE", "FRESHNESS_WINDOW_EXCEEDED", (),
+                                 current_time.isoformat())
         return self.get(event_id)
 
     @staticmethod

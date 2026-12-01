@@ -304,6 +304,36 @@ class PostgresEventLifecycleIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.store.history(record.event_id)), 4)
 
 
+    def test_postgres_mark_stale_rechecks_latest_timestamp_under_event_lock(self):
+        from unittest.mock import patch
+
+        initial = self._observe_verified(self._evidence("a"))
+        self.event_id = initial.event_id
+        original_get = self.store.get
+        refreshed = False
+
+        def get_after_concurrent_refresh(event_id):
+            nonlocal refreshed
+            record = original_get(event_id)
+            if not refreshed:
+                refreshed = True
+                fresh_at = (datetime.now(timezone.utc) + timedelta(seconds=950)).isoformat()
+                with self.owner.conn.transaction():
+                    self.owner.conn.execute(
+                        "UPDATE layer1_event_lifecycle SET last_updated_at=%s,updated_at=%s WHERE event_id=%s",
+                        (fresh_at, fresh_at, event_id),
+                    )
+            return record
+
+        with patch.object(self.store, "get", side_effect=get_after_concurrent_refresh):
+            with self.assertRaisesRegex(ValueError, "has not exceeded its freshness window"):
+                self.store.mark_stale(
+                    initial.event_id,
+                    now=(datetime.now(timezone.utc) + timedelta(seconds=1000)).isoformat(),
+                    max_age_seconds=100,
+                )
+        self.assertEqual(original_get(initial.event_id).state, "CONFIRMED")
+
     def test_postgres_non_material_revision_does_not_reopen_stale_event(self):
         initial = self._observe_verified(self._evidence("a"))
         self.event_id = initial.event_id
