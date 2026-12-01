@@ -9082,7 +9082,7 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 ## Section 406 — AUD-MARKET-004 explicit price freshness attestation (1 December 2026)
 
-**Disposition: FIXED IN CODE COMMIT `2ad53bf`; FULL LOCAL SUITE PASS; EXACT-HEAD HOSTED CI PENDING.**
+**Disposition: FIXED IN CODE COMMIT `2ad53bf`; FULL LOCAL SUITE PASS; EXACT PR-HEAD MOCKED-SAFETY AND HOSTED POSTGRESQL CI PASS.**
 
 ### Root cause
 - `MarketAnalysisEngine._fresh_price()` previously rejected explicit `STALE`, `UNKNOWN` and `UNAVAILABLE` but accepted a missing freshness state if the price was numeric. `_return()` used the same permissive rule for historical baselines. A manually constructed, partially restored or otherwise unclassified observation could therefore be consumed as fresh evidence without an explicit field-level freshness attestation.
@@ -9096,10 +9096,10 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Both regressions RED before fix, GREEN after; market-analysis module **12 PASS**.
 - Combined market/foundation/PostgreSQL batch: **124 tests, 121 passed, 3 skipped** (local PostgreSQL DSN absent).
 - Full repository suite: **1,580 tests, 0 failures/errors, 82 skipped** (113.196 seconds). Compileall and `git diff --check` PASS.
-- Code commit `2ad53bf` pushed to PR #14. Prior benchmark alignment commit `1584049` passed exact-head Phase 1 run `46680363599` (mocked-safety and isolated PostgreSQL integration both PASS). Exact-head CI for `2ad53bf` pending.
+- Code commit `2ad53bf` pushed to PR #14. Prior benchmark alignment commit `1584049` passed exact-head Phase 1 run `46680363599`. PR-head run `46681533050` for head `041491a` (including code commit `2ad53bf` and the Module 2 checkpoint docs) completed SUCCESS: mocked publication-safety tests PASS and isolated PostgreSQL integration acceptance PASS.
 
 ### Remaining status
-- AUD-MARKET-004: FIXED IN CODE / HOSTED CI PENDING.
+- AUD-MARKET-004: FIXED IN CODE / EXACT PR-HEAD HOSTED CI PASS (run `46681533050`).
 - AUD-MARKET-003: FIXED IN CODE / exact-head hosted CI PASS (`46680363599`).
 - AUD-MARKET-002: FIXED IN CODE / exact-head hosted CI PASS (`46679521156`).
 - AUD-MARKET-001: MEDIUM / OPEN; durable cross-run market history and multi-run acceptance still require an approved persistence backend/configuration.
