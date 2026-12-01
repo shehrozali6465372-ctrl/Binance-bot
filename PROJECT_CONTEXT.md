@@ -1,3 +1,11 @@
+# 2026-12-01 continuation — AUD-GRAPH-001 exact hosted verification
+
+- The existing equal-timestamp semantic status-priority fix is now verified on the exact PR #14 code head. Hosted Phase 1 run `46697659375` ran **1,596 mocked tests** and explicitly passed `test_equal_timestamp_relationship_deduplication_prefers_stronger_status_before_confidence`.
+- The regression checks both input orders: `CONFIRMED` wins over `UNKNOWN` at equal timestamps even when `UNKNOWN` has higher confidence. `AUD-GRAPH-001` is now FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS.
+- This closes only the tie-break finding. M10 broader graph rebuild, durable replay and provider provenance remain partial. No production DB, provider, deployment, merge or publication used.
+
+---
+
 # 2026-12-01 continuation — AUD-M14-003 real PostgreSQL rejection acceptance added
 
 - Added DSN-gated integration regression `PublicationPostgresOpportunityTests.test_postgres_opportunity_store_rejects_forged_proceed_on_save_and_load`.

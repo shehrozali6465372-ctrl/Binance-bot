@@ -934,7 +934,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-ANN-001 | HIGH | PARTIAL / OPEN — announcement stream has no historical replay guarantee |
 | AUD-MARKET-001 | MEDIUM | PARTIAL / OPEN — incomplete timestamped historical market baselines |
 | AUD-MKT-001 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — renamed and typed as provider-sourced 24h turnover-to-market-cap percentage; all x-volume/spike claims removed; historical surge baseline remains unavailable |
-| AUD-GRAPH-001 | MEDIUM | FIXED LOCALLY / NOT HOSTED-CI VERIFIED — explicit semantic status priority now wins equal-timestamp ties |
+| AUD-GRAPH-001 | MEDIUM | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — equal-timestamp semantic status priority beats confidence and input order; regression passed in full hosted suite |
 | AUD-LIFE-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — caller-asserted confirmation and low-level PostgreSQL terminal-state bypass blocked; exact verifier-issued ClaimRegistry and asset/evidence linkage required; typed resolution/withdrawal proof remains open |
 | AUD-LIFE-002 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46690773153`) — caller-asserted CONTRADICTED/STALE rejected; exact unchanged ClaimRegistry must prove requested material state; SQLite and PostgreSQL positive/negative paths tested |
 | AUD-LIFE-003 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46692554123`) — caller `materially_new` flag no longer trusted; adapters derive materiality from persisted latest revision under event transaction/lock; false-positive and false-negative regressions passed |
@@ -1037,7 +1037,7 @@ Reasons production readiness cannot be approved:
 | M7 Relevance / scoring | PARTIAL | `AUD-SCORE-001` fallback heuristic removed locally; Skills Hub policy/provider path and broader module acceptance remain unverified |
 | M8 Market analysis | PARTIAL | `AUD-MARKET-001` historical baseline coverage incomplete |
 | M9 On-chain intelligence | FAIL / PARTIAL | `AUD-ONCHAIN-005` fixed locally with all four PostgreSQL-backed workers + aggregator tested; `AUD-ONCHAIN-001`, `002`, `004` and runtime activation remain open; `AUD-ONCHAIN-003` closed as documented summary-only ClaimRegistry design |
-| M10 Event graph | PARTIALLY REMEDIATED | `AUD-GRAPH-001` fixed locally; hosted CI and broader graph review pending |
+| M10 Event graph | PARTIALLY REMEDIATED | `AUD-GRAPH-001` exact PR-head hosted mocked-safety suite PASS; broader graph/provider and durable replay acceptance remain pending |
 | M11 Evidence verification | PARTIAL | `AUD-EVID-001` partially remediated; exact provider mapping is enforced, but CMS/Spot/on-chain receipts and durable source authentication remain open |
 | M12 Event lifecycle | PARTIALLY REMEDIATED | `AUD-LIFE-001` caller-asserted confirmation and low-level terminal-state bypass blocked; verifier-issued ClaimRegistry required; typed resolution/withdrawal proof remains unimplemented |
 | M13 Deep research | PARTIALLY REMEDIATED | `AUD-RESEARCH-001` generic typed/legacy payload digest integrity FIXED / exact PR-head PostgreSQL CI PASS (`46684002742`); primary-source completeness still correctly returns `RESEARCH_MORE` when PRIMARY evidence is absent |
@@ -9330,3 +9330,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - CMS workflow `46697659384` completed success; dependency install and mocked worker tests were skipped because the CMS package was unchanged.
 - **AUD-M14-003: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS.** The historical schema still permits direct SQL insertion of the `PROCEED` enum; the tested guarantee is that all current application save/load boundaries reject it until evaluator-issued authenticated proof exists. Do not claim a database CHECK constraint blocks raw SQL.
 - AUD-M14-001 remains HIGH / OPEN: scoring policy is not calibrated, approved or activated. Module 14 remains FAIL / DEFER; no weights, thresholds or `PROCEED` authorization were enabled. No production DB, secret, provider, publication or deployment used.
+
+
+## Addendum — AUD-GRAPH-001 exact PR-head hosted regression verification (1 December 2026)
+
+**Disposition: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`).**
+
+- The semantic priority fix itself was already present in the current PR #14 branch: for duplicate graph relationships with equal observation timestamps, explicit status priority is compared before confidence, so a high-confidence `UNKNOWN` record cannot displace a lower-confidence `CONFIRMED` relationship.
+- Exact PR-head Phase 1 run `46697659375` for code commit `57cae15` ran the full mocked suite (**1,596 tests, OK**) and its log explicitly records `test_equal_timestamp_relationship_deduplication_prefers_stronger_status_before_confidence ... ok`.
+- Both input orders are covered by the regression, so the selected relationship is independent of collection order.
+- **AUD-GRAPH-001: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS.** This closes only the equal-timestamp status-priority defect; it does not certify the broader M10 graph rebuild, durable replay, provider provenance or end-to-end lifecycle. M10 remains PARTIALLY REMEDIATED.
