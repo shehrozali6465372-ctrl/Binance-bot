@@ -51,6 +51,7 @@ The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_on
 - Sequences: `content_draft_validation_sequence_seq`, `layer1_event_transitions_transition_id_seq`, `metrics_id_seq`, `post_analytics_id_seq`, `posts_id_seq`, `publication_attempts_id_seq`, `runs_id_seq`, `visual_validation_sequence_seq` require runtime `USAGE` and `SELECT`; never `UPDATE` (`setval`).
 - Migration owner owns tables and sequences. Application runtime must not own them.
 - The read-only role audit checks PUBLIC ACLs on tables/sequences and the current schema, plus global/schema-specific PUBLIC default table/sequence privileges. PUBLIC schema USAGE is allowed; PUBLIC schema CREATE and all PUBLIC table/sequence grants are rejected.
+- All PostgreSQL audit CLIs require `sslmode=verify-full`, an existing `sslrootcert` CA bundle file, and a read-only transaction before querying.
 
 ## Acceptance evidence required
 

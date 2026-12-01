@@ -308,8 +308,16 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
 def open_postgres_readonly(dsn: str):
     if not isinstance(dsn, str) or not dsn.strip():
         raise ValueError("an explicit PostgreSQL DSN is required")
+    from pathlib import Path
     import psycopg
+    from psycopg.conninfo import conninfo_to_dict
     from psycopg.rows import dict_row
+    options = conninfo_to_dict(dsn.strip())
+    if options.get("sslmode") != "verify-full":
+        raise ValueError("PostgreSQL audit connections require sslmode=verify-full")
+    ca_bundle = options.get("sslrootcert")
+    if not ca_bundle or not Path(ca_bundle).is_file():
+        raise ValueError("PostgreSQL audit connections require an existing sslrootcert CA bundle file")
     connection = psycopg.connect(dsn.strip(), row_factory=dict_row)
     try:
         connection.execute("SET TRANSACTION READ ONLY")

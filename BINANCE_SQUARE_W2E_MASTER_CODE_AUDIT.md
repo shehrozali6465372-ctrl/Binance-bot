@@ -8910,3 +8910,12 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Project settings show public connections allowed, empty IP allowlist, `protected_branches_only=false`, fixed 0.25 CU compute, 6-hour history retention, 1 GiB branch logical-size limit, and `free_v3` account plan.
 - The candidate is consistent with the report's `binance_publisher_production` name, but the actual database name/schema and owner approval remain unverified. `Binance-bot-production` is a separate disposable test project and must not be substituted.
 - No database connection or mutation, settings change, role/grant change, migration, secret operation, recovery activation or deployment occurred. Client-to-proxy strict TLS does not prove proxy-to-backend TLS.
+
+### Section 399 — Strict-TLS media-ticket key inventory (2026-12-01)
+
+**Disposition: READ-ONLY KEY INVENTORY TOOL IMPLEMENTED; PRODUCTION ROTATION/RETIREMENT ACCEPTANCE OPEN.**
+
+- The shared PostgreSQL audit connection helper now rejects any DSN that is not `sslmode=verify-full` with an existing `sslrootcert` CA bundle, and sets the transaction read-only before inspection.
+- Added `scripts/audit_media_ticket_key_usage.py` and 6 tests. It counts persisted encrypted ticket rows by `ticket_key_id`/state, checks embedded key-ID consistency and AES-256-GCM envelope shape, compares persisted IDs with configured IDs, and reports rows still using a retiring key. No ciphertext/plaintext or key material is emitted.
+- Disposable `binance_onchain_test` inventory under strict TLS: zero persisted encrypted tickets, zero key IDs, zero malformed/mismatched envelopes. The test key ID `integration-test-v1` has zero rows in this database only. `full_retirement_proven` remains false because backup/PITR/archive copies and restore acceptance are outside this inventory.
+- Combined focused tests: **50 passed** across role/migration/key-inventory and media ticket/recovery suites. The combined strict-TLS read-only audit returned role FAIL on the disposable role pair, migration ledger FAIL (18/19 exact matches, one source-only 0008, one orphaned historical 0002, zero checksum mismatches), and media-ticket inventory PASS with zero encrypted tickets in this disposable database. No production key owner/custodian, secret provisioning, backup/restore, rotation, retirement or production database operation was performed.
