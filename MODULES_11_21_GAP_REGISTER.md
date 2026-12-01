@@ -1,9 +1,9 @@
-## 2026-12-01 — AUD-LIFE-001 lower-level terminal transition bypass (FIXED IN CODE; HOSTED CI PENDING)
+## 2026-12-01 — AUD-LIFE-001 lower-level terminal transition bypass (FIXED; EXACT PR-HEAD POSTGRESQL CI PASS)
 
 - Reproduced an additional bypass below the already-hardened SQLite/PostgreSQL lifecycle `observe()` adapters: `PostgresPublicationStore.observe_event_lifecycle()` accepted arbitrary caller-authored `RESOLVED`/`WITHDRAWN` transitions because its low-level validator checked legal state edges but did not require verifier-issued proof. The SQLite-to-PostgreSQL `sync_event_lifecycle_snapshot()` mirror likewise accepted manually edited terminal transitions and would import them into the PostgreSQL authorization ledger.
 - Added RED tests for four low-level terminal transition cases and a crafted SQLite snapshot. GREEN fix adds `_require_event_terminal_proof_contract()` to `validate_event_lifecycle_input()` and checks every mirrored SQLite transition before opening a PostgreSQL transaction.
-- Final full suite **1,585 tests, 0 failures/errors, 83 skipped**; lifecycle/publication focused batch **80 tests, 0 failures/errors, 9 skipped**; compileall/diff-check PASS. Exact-head hosted CI pending.
-- Disposition: low-level unproven terminal-state bypass FIXED IN CODE. `AUD-LIFE-001` remains PARTIALLY REMEDIATED / OPEN because no positive typed verifier-issued resolution/withdrawal proof contract exists; terminal transitions remain fail-closed. Do not re-enable them with arbitrary strings or caller assertions.
+- Final full suite **1,585 tests, 0 failures/errors, 83 skipped**; lifecycle/publication focused batch **80 tests, 0 failures/errors, 9 skipped**; compileall/diff-check PASS. Exact PR-head Phase 1 run `46688469752` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **190 tests, OK**, including both new regressions.
+- Disposition: low-level unproven terminal-state bypass FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46688469752`). `AUD-LIFE-001` remains PARTIALLY REMEDIATED / OPEN because no positive typed verifier-issued resolution/withdrawal proof contract exists; terminal transitions remain fail-closed. Do not re-enable them with arbitrary strings or caller assertions.
 
 ---
 

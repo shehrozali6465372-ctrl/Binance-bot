@@ -9193,7 +9193,7 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 ## Section 413 — AUD-LIFE-001 low-level PostgreSQL terminal transition bypass (1 December 2026)
 
-**Disposition: LOW-LEVEL UNPROVEN TERMINAL TRANSITION BYPASS FIXED IN CODE; HOSTED CI PENDING; POSITIVE PROOF CONTRACT REMAINS OPEN.**
+**Disposition: LOW-LEVEL UNPROVEN TERMINAL TRANSITION BYPASS FIXED; EXACT PR-HEAD MOCKED-SAFETY AND POSTGRESQL CI PASS (`46688469752`); POSITIVE PROOF CONTRACT REMAINS OPEN.**
 
 ### Root cause and exploit path
 - Section 53/80 disabled caller-supplied `resolved`, `withdrawn` and arbitrary `resolution_evidence_id` in the high-level SQLite and PostgreSQL `EventLifecycleStore.observe()` APIs. Section 80 also required an exact verifier-issued unchanged `ClaimRegistry` for VERIFIED/CORROBORATED confirmation.
@@ -9210,6 +9210,7 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Final full repository suite: **1,585 tests, 0 failures/errors, 83 skipped** (105.760 seconds).
 - Lifecycle/publication focused batch: **80 tests, 0 failures/errors, 9 skipped**.
 - `compileall` and `git diff --check`: PASS.
-- Local `TEST_POSTGRES_DSN` is absent; DSN-gated PostgreSQL tests are skipped locally. Exact-head hosted Phase 1 CI is required to validate unchanged ordinary lifecycle persistence and authorization behavior.
+- Exact PR-head Phase 1 run `46688469752` for code commit `c8b95c2` completed SUCCESS: mocked publication-safety PASS and isolated PostgreSQL integration job PASS (**190 tests, OK**). Both new bypass regressions passed in that PostgreSQL job, alongside the existing database-backed lifecycle, authorization and recovery acceptance.
+- CMS workflow `46688469602` completed success, but package dependency installation and mocked tests were skipped because the CMS worker package was unchanged. This is not counted as a CMS package test pass.
 - No positive typed resolution/withdrawal proof is implemented. A future contract must bind a verifier-issued result to the exact event and asset, supported resolution/withdrawal claim type, authoritative source, evidence identity/freshness and conflict handling. Until then, `RESOLVED`/`WITHDRAWN` remain unavailable through all current API and mirror paths. Do not treat arbitrary evidence references, reason codes, caller flags or an ordinary ClaimRegistry as terminal proof.
-- `AUD-LIFE-001` remains MEDIUM / PARTIALLY REMEDIATED / OPEN. No production DB, secret, provider, migration, workflow dispatch, deployment, merge or publication used. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+- `AUD-LIFE-001` remains MEDIUM / PARTIALLY REMEDIATED / OPEN; the newly found lower-level bypass is fixed and exact PR-head PostgreSQL CI passed, while the positive typed proof contract remains unimplemented. No production DB, secret, provider, migration, workflow dispatch, deployment, merge or publication used. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

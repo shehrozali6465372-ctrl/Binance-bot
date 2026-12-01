@@ -4,7 +4,8 @@
 - TDD RED: four low-level transition cases (RESOLVED/WITHDRAWN from CONFIRMED/DISPUTED/DEVELOPING) accepted caller-controlled evidence; a crafted SQLite snapshot reached the PostgreSQL connection instead of being rejected before DB access.
 - GREEN: shared `_require_event_terminal_proof_contract()` rejects RESOLVED/WITHDRAWN in `validate_event_lifecycle_input()` and every SQLite snapshot transition is checked before PostgreSQL transaction/connection use. The lower-level writer and mirror can no longer mint terminal state from arbitrary evidence refs. Existing high-level direct terminal flags remain disabled.
 - No positive resolution/withdrawal proof contract was invented. RESOLVED/WITHDRAWN remain unavailable until a future event-scoped verifier-issued proof binds authority, exact event/asset, claim type, evidence identity/freshness and conflict handling.
-- Final full local suite: **1,585 tests, 0 failures/errors, 83 skipped** (105.760s). Lifecycle/publication focused batch: **80 tests, 0 failures/errors, 9 skipped**. `compileall` and `git diff --check` PASS. Local PostgreSQL DSN is not configured; hosted exact-head CI pending.
+- Final full local suite: **1,585 tests, 0 failures/errors, 83 skipped** (105.760s). Lifecycle/publication focused batch: **80 tests, 0 failures/errors, 9 skipped**. `compileall` and `git diff --check` PASS.
+- Code commit `c8b95c2` exact-head Phase 1 run `46688469752` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job PASS (**190 tests, OK**), including both new regressions. CMS workflow `46688469602` completed success; package dependency install and mocked tests were skipped because the CMS package was unchanged.
 - No production DB, secret, provider, deployment, publication, merge or migration used. PR #14 remains the existing continuation branch. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
 
 ---
