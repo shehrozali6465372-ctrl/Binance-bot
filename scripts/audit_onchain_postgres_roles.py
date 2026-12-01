@@ -15,16 +15,30 @@ ASSOCIATION_TABLES = (
     "layer1_onchain_project_domain_association_events",
 )
 PUBLICATION_TABLES = (
+    "layer1_event_lifecycle",
+    "layer1_event_revisions",
+    "layer1_event_transitions",
+    "layer1_research_package_versions",
+    "editorial_brief_versions",
+    "content_draft_versions",
+    "content_draft_validation_results",
+    "visual_validation_results",
+    "image_generation_artifacts",
+    "opportunity_decisions",
+    "layer1_claim_verification_runs",
     "publication_attempts",
     "publication_authorizations",
     "publication_quota_reservations",
+    "publication_reconciliation_events",
     "publication_media_upload_intents",
     "publication_media_upload_receipts",
     "publication_acceptance_receipts",
     "posts",
     "post_analytics",
+    "metrics",
+    "runs",
 )
-LEASE_TABLES = ("layer1_onchain_worker_leases", "layer1_run_lease")
+LEASE_TABLES = ("layer1_run_lease",)
 LEASE_DELETE_ALLOWED = set(LEASE_TABLES)
 AUDIT_TABLES = ASSOCIATION_TABLES + PUBLICATION_TABLES + LEASE_TABLES + ("layer1_runs", "layer1_schema_migrations")
 AUDIT_SEQUENCES = (
@@ -34,19 +48,37 @@ AUDIT_SEQUENCES = (
 )
 REQUIRED_TABLE_PRIVILEGES = {
     **{name: {"SELECT", "INSERT"} for name in ASSOCIATION_TABLES},
+    "layer1_event_lifecycle": {"SELECT", "INSERT", "UPDATE"},
+    "layer1_event_revisions": {"SELECT", "INSERT"},
+    "layer1_event_transitions": {"SELECT", "INSERT"},
+    "layer1_research_package_versions": {"SELECT", "INSERT"},
+    "editorial_brief_versions": {"SELECT", "INSERT"},
+    "content_draft_versions": {"SELECT", "INSERT"},
+    "content_draft_validation_results": {"INSERT"},
+    "visual_validation_results": {"INSERT"},
+    "image_generation_artifacts": {"SELECT", "INSERT"},
+    "opportunity_decisions": {"SELECT", "INSERT"},
+    "layer1_claim_verification_runs": {"SELECT", "INSERT"},
     "publication_attempts": {"SELECT", "INSERT", "UPDATE"},
     "publication_authorizations": {"SELECT", "INSERT"},
     "publication_quota_reservations": {"SELECT", "INSERT", "UPDATE"},
+    "publication_reconciliation_events": {"INSERT"},
     "publication_media_upload_intents": {"SELECT", "INSERT", "UPDATE"},
     "publication_media_upload_receipts": {"SELECT", "INSERT"},
     "publication_acceptance_receipts": {"SELECT", "INSERT"},
     "posts": {"SELECT", "INSERT"},
-    "post_analytics": {"SELECT", "INSERT"},
-    "layer1_onchain_worker_leases": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+    "post_analytics": {"SELECT", "INSERT", "UPDATE"},
+    "metrics": {"INSERT"},
+    "runs": {"INSERT"},
     "layer1_run_lease": {"SELECT", "INSERT", "DELETE"},
     "layer1_runs": {"SELECT", "INSERT", "UPDATE"},
     "layer1_schema_migrations": {"SELECT"},
 }
+UPDATE_ALLOWED_TABLES = {
+    table for table, privileges in REQUIRED_TABLE_PRIVILEGES.items()
+    if "UPDATE" in privileges
+}
+
 
 
 def audit_association_role_boundary(connection, *, migration_role: str, application_role: str):
@@ -125,8 +157,8 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
             violations.append("APPLICATION_ROLE_CAN_REFERENCES")
         if row["can_trigger"]:
             violations.append("APPLICATION_ROLE_CAN_CREATE_TRIGGER")
-        if table in ASSOCIATION_TABLES and row["can_update"]:
-            violations.append("APPLICATION_ROLE_CAN_UPDATE_APPEND_ONLY_ASSOCIATION")
+        if row["can_update"] and table not in UPDATE_ALLOWED_TABLES:
+            violations.append("APPLICATION_ROLE_CAN_UPDATE_IMMUTABLE_TABLE")
         findings.append({
             "table": table,
             "owner": row["owner"],

@@ -60,10 +60,10 @@ class FakeConnection:
             ])
         if "FROM pg_class" in query:
             rows = []
-            update_tables = {"publication_attempts", "publication_quota_reservations",
-                             "publication_media_upload_intents", "layer1_onchain_worker_leases",
-                             "layer1_runs"}
-            delete_tables = {"layer1_onchain_worker_leases", "layer1_run_lease"}
+            update_tables = {"layer1_event_lifecycle", "publication_attempts",
+                             "publication_quota_reservations", "publication_media_upload_intents",
+                             "post_analytics", "layer1_runs"}
+            delete_tables = {"layer1_run_lease"}
             for table in params[-1]:
                 if table in self.missing:
                     continue
@@ -88,7 +88,13 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             "publication_attempts", "publication_authorizations",
             "publication_quota_reservations", "publication_media_upload_intents",
             "publication_media_upload_receipts", "publication_acceptance_receipts",
-            "posts", "post_analytics", "layer1_run_lease", "layer1_runs",
+            "publication_reconciliation_events", "layer1_event_lifecycle",
+            "layer1_event_revisions", "layer1_event_transitions",
+            "layer1_research_package_versions", "editorial_brief_versions",
+            "content_draft_versions", "content_draft_validation_results",
+            "visual_validation_results", "image_generation_artifacts",
+            "opportunity_decisions", "layer1_claim_verification_runs",
+            "posts", "post_analytics", "metrics", "runs", "layer1_run_lease", "layer1_runs",
         }
         self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
 
