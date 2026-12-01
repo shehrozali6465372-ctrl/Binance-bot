@@ -279,7 +279,7 @@ def market_data_http_get(url: str, timeout: int):
             retrieved_at = utc_now()
             final_endpoint = response.geturl()
             status_code = response.status
-            parsed_payload = json.loads(raw_body.decode("utf-8"))
+            parsed_payload = _parse_coingecko_response_json(raw_body)
             return ProviderResponse(
                 parsed_payload, status_code, headers,
                 hashlib.sha256(raw_body).hexdigest(), retrieved_at, final_endpoint,
@@ -338,7 +338,7 @@ def _http_json_with_retry(
                     retrieved_at = utc_now()
                     final_endpoint = response.geturl()
                     status_code = response.status
-                    parsed = json.loads(raw_body.decode("utf-8"))
+                    parsed = _parse_coingecko_response_json(raw_body)
                     from layer1.foundation import ProviderResponse
                     return ProviderResponse(
                         parsed, status_code, {}, hashlib.sha256(raw_body).hexdigest(),
@@ -387,6 +387,27 @@ MAX_COINGECKO_RESPONSE_BYTES = 2 * 1024 * 1024
 
 class _ProviderResponseTooLarge(RuntimeError):
     """A provider response exceeded the bounded parser/receipt input size."""
+
+
+class _ProviderResponseInvalidJSON(RuntimeError):
+    """A CoinGecko JSON response is malformed or has ambiguous duplicate keys."""
+
+
+def _parse_coingecko_response_json(raw_body: bytes) -> Any:
+    def reject_duplicate_object_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON object key")
+            result[key] = value
+        return result
+
+    try:
+        return json.loads(raw_body.decode("utf-8"), object_pairs_hook=reject_duplicate_object_keys)
+    except (TypeError, ValueError, RecursionError):
+        raise _ProviderResponseInvalidJSON(
+            "CoinGecko provider response JSON is invalid or contains duplicate keys"
+        ) from None
 
 
 _MARKET_HTTP_DIAGNOSTIC_HEADERS = frozenset({

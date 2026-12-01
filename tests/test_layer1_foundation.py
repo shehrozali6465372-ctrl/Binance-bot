@@ -430,9 +430,9 @@ class Layer1FoundationTests(unittest.TestCase):
         import hashlib
         original_loads = json.loads
         events = []
-        def tracked_loads(raw_body):
+        def tracked_loads(raw_body, **kwargs):
             events.append("parse")
-            return original_loads(raw_body)
+            return original_loads(raw_body, **kwargs)
         endpoint = "https://api.coingecko.com/api/v3/search/trending"
         payload = {"coins": [{"item": {"id": "bitcoin"}}]}
         raw = json.dumps(payload).encode("utf-8")
@@ -468,6 +468,37 @@ class Layer1FoundationTests(unittest.TestCase):
         self.assertEqual(market_response.retrieved_at, "2026-12-01T10:00:00+00:00")
         self.assertEqual(market_response.response_sha256, hashlib.sha256(raw).hexdigest())
         self.assertEqual(market_response.endpoint, market_endpoint)
+
+    def test_coingecko_transports_reject_duplicate_json_keys_without_retry(self):
+        endpoint = "https://api.coingecko.com/api/v3/search/trending"
+        raw = b'{"coins":[],"coins":[{"item":{"id":"bitcoin"}}]}'
+        class RawResponse:
+            status = 200
+            headers = {}
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self, size=-1):
+                return raw if size is None or size < 0 else raw[:size]
+            def geturl(self):
+                return endpoint
+        with patch("main.urllib.request.urlopen", return_value=RawResponse()) as urlopen:
+            with self.assertRaisesRegex(main._ProviderResponseInvalidJSON, "duplicate keys"):
+                main.http_get_json_with_response(endpoint, 5)
+        urlopen.assert_called_once()
+
+        market_endpoint = "https://api.coingecko.com/api/v3/coins/markets"
+        raw_nested = b'[{"id":"bitcoin","id":"ethereum"}]'
+        class MarketRawResponse(RawResponse):
+            def read(self, size=-1):
+                return raw_nested if size is None or size < 0 else raw_nested[:size]
+            def geturl(self):
+                return market_endpoint
+        with patch("main.urllib.request.urlopen", return_value=MarketRawResponse()) as urlopen:
+            with self.assertRaisesRegex(main._ProviderResponseInvalidJSON, "duplicate keys"):
+                main.market_data_http_get(market_endpoint, 5)
+        urlopen.assert_called_once()
 
     def test_coingecko_market_transport_rejects_oversized_response_without_retry(self):
         endpoint = "https://api.coingecko.com/api/v3/coins/markets"
