@@ -1,0 +1,67 @@
+name: Module 9 Safe Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: module9-safe-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mocked-module9-validation:
+    name: Mocked Module 9 validation (no live providers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --disable-pip-version-check Pillow
+          python -m pip install --disable-pip-version-check -r requirements-onchain-postgres.txt
+      - name: Compile Module 9 sources
+        run: python -m compileall -q layer1 scripts/preflight_onchain_runtime.py
+      - name: Assert isolated preflight is fail-closed and side-effect-free
+        run: |
+          env -u ALCHEMY_API_KEY \
+              -u CHAINSTACK_XRPL_ENDPOINT \
+              -u ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES \
+              -u ONCHAIN_RECEIPT_HMAC_KEYRING_JSON \
+              -u ONCHAIN_RECEIPT_ACTIVE_KEY_ID \
+              -u ONCHAIN_RECEIPT_TRUSTED_KEY_IDS \
+              python - <<'PY'
+          from scripts.preflight_onchain_runtime import audit_onchain_runtime_config
+
+          report = audit_onchain_runtime_config({})
+          assert report["status"] == "BLOCKED", report["status"]
+          assert all(value == "NOT_CONFIGURED" for value in report["checks"].values())
+          assert report["side_effects"] == {
+              "provider_calls": 0,
+              "database_connections": 0,
+              "writes": 0,
+          }
+          assert report["runtime_activation"] == "NOT_VERIFIED"
+          print("Fail-closed preflight: PASS (zero provider calls, DB connections, writes)")
+          PY
+      - name: Run mocked Module 9 provider, worker, receipt and ingestion tests
+        run: >-
+          python -m unittest -v
+          tests.test_onchain_runtime_preflight
+          tests.test_onchain_providers
+          tests.test_onchain_bitcoin_worker
+          tests.test_onchain_evm_worker
+          tests.test_onchain_solana_worker
+          tests.test_onchain_xrpl_worker
+          tests.test_onchain_ingestion
+          tests.test_onchain_acceptance_receipts
+          tests.test_onchain_receipt_config
+          tests.test_onchain_store_protocols
