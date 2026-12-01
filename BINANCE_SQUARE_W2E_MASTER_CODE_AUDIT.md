@@ -929,7 +929,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-ONCHAIN-090 | MEDIUM | FIXED LOCALLY / TDD RED-GREEN — Bitcoin worker anchored resumed fixed ranges to the previous header but treated configured initial scan height as a trust anchor without validating its parent hash against the independently fetched preceding header |
 | AUD-M14-001 | HIGH | OPEN / FAIL-CLOSED DEFER — production scoring policy not calibrated/approved/activated |
 | AUD-M14-002 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — raw numeric mappings now always DEFER with explicit provenance-required reason; no mapping can produce PROCEED |
-| AUD-M14-003 | MEDIUM | REMEDIATED LOCALLY / HOSTED REAL-POSTGRESQL ACCEPTANCE PENDING — SQLite/PostgreSQL application save/load boundaries reject PROCEED until evaluator-issued proof exists; DB-backed PostgreSQL forged-save and legacy-row-load regression added |
+| AUD-M14-003 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46697659375`) — SQLite/PostgreSQL application save/load boundaries reject forged PROCEED; real PostgreSQL save rejection and legacy/direct-SQL row load rejection passed |
 | AUD-M21-001 | HIGH | PARTIAL / OPEN — dedicated PostgreSQL acceptance evidence exists; production crash/recovery/restore/operator drills and hosted CI remain outstanding; Sections 307–311 locally harden upload/text/claim/response boundaries, while PUB-005 projection recovery remains owner-policy blocked |
 | AUD-ANN-001 | HIGH | PARTIAL / OPEN — announcement stream has no historical replay guarantee |
 | AUD-MARKET-001 | MEDIUM | PARTIAL / OPEN — incomplete timestamped historical market baselines |
@@ -9310,7 +9310,7 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 ## Addendum — AUD-M14-003 real PostgreSQL forged-PROCEED persistence acceptance (1 December 2026)
 
-**Disposition: DB-BACKED REGRESSION ADDED / LOCAL FULL SUITE PASS / EXACT PR-HEAD POSTGRESQL ACCEPTANCE PENDING.**
+**Disposition: DB-BACKED REGRESSION ADDED / LOCAL FULL SUITE PASS / EXACT PR-HEAD POSTGRESQL CI PASS (`46697659375`).**
 
 ### Context
 - Section 406 implemented `validate_persistable_opportunity_decision_state()` and applied it at SQLite and PostgreSQL application save/load boundaries. The evaluator remains fail-closed `DEFER`; no authenticated evaluator-issued proof exists and `PROCEED` must not be persisted or consumed.
@@ -9326,5 +9326,7 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - SQLite save/load and PostgreSQL validator/fake-loader focused regressions: **4 PASS**.
 - Full repository suite: **1,596 tests, 0 failures/errors, 87 skipped** (115.379 seconds). Local `TEST_POSTGRES_DSN` is not configured, so the new real-PostgreSQL integration test is skipped locally.
 - `compileall` and `git diff --check`: PASS.
-- Exact PR-head Phase 1 hosted PostgreSQL acceptance is pending; only after that run passes will AUD-M14-003 be marked FIXED / exact-head PostgreSQL verified.
+- Exact PR-head Phase 1 run `46697659375` for commit `57cae15` completed SUCCESS: mocked publication-safety PASS and isolated PostgreSQL job **195 tests, OK**. The new `test_postgres_opportunity_store_rejects_forged_proceed_on_save_and_load` passed against the guarded disposable PostgreSQL service.
+- CMS workflow `46697659384` completed success; dependency install and mocked worker tests were skipped because the CMS package was unchanged.
+- **AUD-M14-003: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS.** The historical schema still permits direct SQL insertion of the `PROCEED` enum; the tested guarantee is that all current application save/load boundaries reject it until evaluator-issued authenticated proof exists. Do not claim a database CHECK constraint blocks raw SQL.
 - AUD-M14-001 remains HIGH / OPEN: scoring policy is not calibrated, approved or activated. Module 14 remains FAIL / DEFER; no weights, thresholds or `PROCEED` authorization were enabled. No production DB, secret, provider, publication or deployment used.

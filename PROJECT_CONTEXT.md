@@ -3,7 +3,8 @@
 - Added DSN-gated integration regression `PublicationPostgresOpportunityTests.test_postgres_opportunity_store_rejects_forged_proceed_on_save_and_load`.
 - Against the isolated PostgreSQL test database, it creates a unique research package, verifies `save_opportunity_decision()` rejects a caller-built `PROCEED` even with a recomputed public SHA-256 digest, then inserts a legacy/direct-SQL `PROCEED` row (the historical schema still permits the enum) and verifies the application loader rejects it. Fixture rows are deleted in `finally`.
 - Existing local focused tests: SQLite save/load and PostgreSQL input-validator/load-guard regressions **4 PASS**. Full local suite: **1,596 tests, 0 failures/errors, 87 skipped** (115.379s). The new live-PostgreSQL integration case is among the skips because local `TEST_POSTGRES_DSN` is not configured; hosted guarded PostgreSQL CI is required to execute it.
-- `AUD-M14-003` remains REMEDIATED LOCALLY / HOSTED REAL-POSTGRESQL ACCEPTANCE PENDING until exact PR-head CI verifies the new integration regression. Module 14 remains FAIL / DEFER because `AUD-M14-001` scoring policy is still uncalibrated, unapproved and disabled. No scoring policy, threshold, weight, `PROCEED` activation, production DB, secret or publisher setting was changed.
+- Exact PR-head Phase 1 run `46697659375` for commit `57cae15` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **195 tests, OK**. The new real-PostgreSQL forged-PROCEED save/load test passed. CMS workflow `46697659384` completed success, but worker dependency installation and tests were skipped because the CMS package was unchanged.
+- `AUD-M14-003` FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. Module 14 remains FAIL / DEFER because `AUD-M14-001` scoring policy is still uncalibrated, unapproved and disabled. No scoring policy, threshold, weight, `PROCEED` activation, production DB, secret or publisher setting was changed.
 
 ---
 
