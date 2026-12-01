@@ -4,7 +4,7 @@
 - Fix: require current asset/benchmark quote timestamps to differ by no more than `MAX_COMPARISON_SKEW_SECONDS = 300`, consistent with the existing peer-provider comparison rule. Misaligned benchmark data remains explicitly unavailable; `benchmark_asset_id`, benchmark return and relative return remain unset, with a timestamp-alignment unknown. Bumped analysis version to `market-analysis-v3`.
 - Regression `test_benchmark_relative_return_rejects_misaligned_quote_timestamps` reproduced the invalid 5 percentage-point relative return from a one-hour-stale benchmark before the fix and passes after.
 - Combined verification for AUD-MARKET-002/003: focused market/foundation/PostgreSQL batch **122 tests, 119 passed, 3 skipped**; full suite **1,578 tests, 0 failures/errors, 82 skipped** (110.250s); compileall and diff-check PASS. Exact-head hosted CI for the prior fingerprint code `4a831fc` passed run `46679521156`; latest code `1584049` hosted CI pending.
-- Disposition: AUD-MARKET-003 FIXED IN CODE / HOSTED CI PENDING. AUD-MARKET-001 remains MEDIUM / OPEN for durable cross-run history. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+- Disposition: AUD-MARKET-003 FIXED IN CODE / EXACT-HEAD HOSTED CI PASS (run `46680363599`). AUD-MARKET-001 remains MEDIUM / OPEN for durable cross-run history. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
 
 ---
 

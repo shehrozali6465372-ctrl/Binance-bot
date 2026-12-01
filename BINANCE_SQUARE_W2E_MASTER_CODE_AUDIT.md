@@ -9055,7 +9055,7 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 ## Section 405 — AUD-MARKET-003 benchmark quote timestamp alignment (1 December 2026)
 
-**Disposition: FIXED IN CODE COMMIT `1584049`; FULL LOCAL SUITE PASS; EXACT-HEAD HOSTED CI PENDING.**
+**Disposition: FIXED IN CODE COMMIT `1584049`; FULL LOCAL SUITE PASS; EXACT-HEAD MOCKED-SAFETY AND HOSTED POSTGRESQL CI PASS.**
 
 ### Root cause
 - `MarketAnalysisEngine.analyze()` required a benchmark to be a distinct asset from the same provider and currency with a fresh price, but it did not require the benchmark current quote timestamp to align with the asset current quote timestamp.
@@ -9070,10 +9070,10 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Regression RED before fix, GREEN after. Market analysis tests: **10 PASS**.
 - Combined market/foundation/PostgreSQL batch: **122 tests, 119 passed, 3 skipped** (local PostgreSQL DSN absent).
 - Full repository suite after both AUD-MARKET-002 and AUD-MARKET-003: **1,578 tests, 0 failures/errors, 82 skipped** (110.250 seconds). Compileall and `git diff --check` PASS.
-- Code commit `1584049` pushed to existing PR #14. Prior fingerprint commit `4a831fc` passed exact-head hosted Phase 1 run `46679521156` (mocked-safety and isolated PostgreSQL integration both PASS). Latest commit `1584049` awaits exact-head CI.
+- Code commit `1584049` pushed to existing PR #14. Prior fingerprint commit `4a831fc` passed exact-head hosted Phase 1 run `46679521156`; latest benchmark-alignment commit `1584049` passed exact-head Phase 1 run `46680363599`. Both runs completed SUCCESS with mocked-safety and isolated PostgreSQL integration jobs PASS. CMS workflow `46680363576` completed SUCCESS, but dependency install and tests were skipped because the CMS package was unchanged.
 
 ### Remaining status
-- AUD-MARKET-003: FIXED IN CODE / HOSTED CI PENDING.
+- AUD-MARKET-003: FIXED IN CODE / EXACT-HEAD HOSTED CI PASS (run `46680363599`).
 - AUD-MARKET-002: FIXED IN CODE / exact-head hosted CI PASS at `4a831fc`.
 - AUD-MARKET-001: MEDIUM / OPEN; scheduled GitHub Actions still needs an approved durable cross-run history backend and multi-run acceptance.
 - AUD-EVID-003: PARTIALLY REMEDIATED / OPEN pending owner-controlled production CoinGecko signer-key/allowlist provisioning.
