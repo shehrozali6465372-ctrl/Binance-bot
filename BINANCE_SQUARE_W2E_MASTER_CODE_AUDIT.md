@@ -9023,3 +9023,31 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Provisioning the two production keys, distinct key IDs and trusted allowlist through the owner's approved secret/configuration control plane remains outstanding. The code defaults to no receipt issuance until that happens.
 - Exact-head hosted PostgreSQL acceptance is now PASS for the strict-JSON code head. Provisioning the two production keys, distinct key IDs and trusted allowlist through the owner's approved secret/configuration control plane remains outstanding. No production DB, production secret, live provider request, deployment, media upload or Square publication was performed.
 - **AUD-EVID-003 PARTIALLY REMEDIATED / OPEN; M2/M11 PARTIAL; overall project PARTIAL / NOT PRODUCTION-READY / NO-GO.**
+
+
+## Section 404 — AUD-MARKET-002 market-analysis identity collision (1 December 2026)
+
+**Disposition: FIXED IN CODE COMMIT `4a831fc`; FULL LOCAL SUITE PASS; EXACT-HEAD MOCKED-SAFETY AND HOSTED POSTGRESQL CI PASS.**
+
+### Root cause
+- `MarketAnalysisEngine.analyze()` previously fingerprinted a result using analysis version, asset/provider/currency, observed time, optional evidence refs (`data_hash`) and benchmark asset ID. `MarketObservation.validate()` permits an empty data hash, and no invariant guarantees a caller-supplied hash uniquely identifies the complete market snapshot.
+- Two valid observations for the same asset/provider/currency and timestamp, with distinct prices but empty source hashes, therefore generated the same analysis ID. Both SQLite and PostgreSQL `save_market_analysis()` upsert on that ID, so a later distinct result could overwrite the prior analysis record.
+
+### TDD fix
+- Added a regression that creates two observations at the same identity/time with prices 100 and 125 and empty `data_hash`. Before the fix both generated `911cd84e140e1f4e072535607b57b7b3ce57d1519430850b004240a6a3977db8`; the regression failed as expected.
+- Bumped `MarketAnalysisEngine.ANALYSIS_VERSION` from `market-analysis-v1` to `market-analysis-v2`.
+- Fingerprint now includes sorted canonical JSON snapshots of every analysis input observation (current, history, peers, benchmark history and benchmark current where supplied), in addition to identity/version/evidence refs. This prevents collisions when optional/reused hashes do not distinguish actual input values; sorting makes identity deterministic regardless of input sequence ordering.
+- No schema migration is required: the existing `analysis_id` key and upsert contract remain intact. Version bump deliberately prevents new results from colliding with prior v1 IDs.
+
+### Verification
+- TDD: regression RED before fix, GREEN after.
+- Focused market/foundation/PostgreSQL batch: **121 tests, 118 passed, 3 skipped** (local `TEST_POSTGRES_DSN` absent).
+- Full repository suite: **1,577 tests, 0 failures/errors, 82 skipped** (112.343 seconds).
+- `python -m compileall -q main.py layer1 tests` and `git diff --check`: PASS.
+- Code commit `4a831fc830d8323fd3b4566665b654eb73404caf` pushed to existing PR #14 branch. Exact-head GitHub Actions run `46679521156` completed SUCCESS: mocked publication-safety tests PASS and isolated PostgreSQL integration acceptance PASS. CMS workflow `46679521840` completed SUCCESS, but package dependency install and tests were skipped because the CMS package was unchanged.
+
+### Remaining status
+- AUD-MARKET-002: FIXED IN CODE / EXACT-HEAD HOSTED CI PASS (run `46679521156`).
+- AUD-MARKET-001: MEDIUM / OPEN. Scheduled GitHub Actions SQLite history is ephemeral across hosted jobs unless an approved durable backend is configured and multi-run acceptance proves run A observations are available to run B.
+- AUD-EVID-003 remains PARTIALLY REMEDIATED / OPEN until owner provisions separate production CoinGecko signer keys and trusted allowlists through the approved secret/configuration control plane.
+- Module 2/Module 11 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secrets, live provider request, deployment, media upload, merge or Square publication was used.

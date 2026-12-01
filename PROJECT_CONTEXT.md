@@ -1,3 +1,14 @@
+# 2026-12-01 continuation — Module 2 analysis identity collision fix
+
+- Worktree: `/tmp/binance-w2e-remote-current`; branch `work/module9-remote-current-2026-12-01`; code commit `4a831fc830d8323fd3b4566665b654eb73404caf` pushed to PR #14 branch `layer-1/module9-onchain-continuation`.
+- AUD-MARKET-002: `MarketAnalysisEngine` previously fingerprinted an analysis from identity/time, optional `data_hash` evidence refs and benchmark ID only. Valid observations with absent/reused hashes but different market values could produce the same `analysis_id`; `save_market_analysis()` uses that ID as its conflict key and could overwrite a distinct analysis.
+- Fixed by bumping `MarketAnalysisEngine.ANALYSIS_VERSION` to `market-analysis-v2` and including sorted canonical JSON snapshots of every analysis input observation in the SHA-256 fingerprint. Sorting preserves deterministic identity independent of input sequence order; full snapshots distinguish values even when optional hashes are absent. Added a regression that first reproduced identical IDs for prices 100 and 125 with empty hashes, then passes with the fix.
+- TDD: regression RED before fix, GREEN after. Focused market/foundation/PostgreSQL batch: **121 tests, 118 passed, 3 skipped** (local `TEST_POSTGRES_DSN` absent). Full repository suite: **1,577 tests, 0 failures/errors, 82 skipped** (112.343 seconds). `compileall` and `git diff --check` PASS.
+- Exact-head GitHub Actions run `46679521156` for `4a831fc` completed SUCCESS: mocked publication-safety tests PASS and isolated PostgreSQL integration acceptance PASS. CMS workflow `46679521840` completed SUCCESS; package dependency install and tests were skipped because the CMS package was unchanged. PR #14 remains OPEN / DRAFT / UNMERGED. No production DB, secret, provider, deployment, media upload or publication was used. AUD-MARKET-001 durable cross-run history remains OPEN; AUD-MARKET-002 fingerprint collision is fixed in code, subject to hosted CI.
+- Overall status remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Continue with the next independent audit item; do not merge or deploy.
+
+---
+
 ## 2026-12-01 continuation — CoinGecko split-authority ingestion receipts
 
 - Canonical worktree: `/tmp/binance-w2e-remote-current`; branch `work/module9-remote-current-2026-12-01`; PR #14 target branch `layer-1/module9-onchain-continuation`.

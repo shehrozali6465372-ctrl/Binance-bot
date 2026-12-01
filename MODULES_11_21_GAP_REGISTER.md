@@ -1,3 +1,13 @@
+## 2026-12-01 — AUD-MARKET-002 analysis identity collision (FIXED IN CODE; HOSTED CI PENDING)
+
+- Root cause: `MarketAnalysisEngine` built `analysis_id` from asset/provider/currency/time, benchmark asset ID and optional source `data_hash` references. `MarketObservation.validate()` permits an empty `data_hash`; therefore two distinct valid market snapshots at the same identity/time could produce the same analysis ID. SQLite/PostgreSQL `save_market_analysis()` upserts by `analysis_id`, allowing a different result to overwrite the prior analysis.
+- Fix in `layer1/foundation.py`: bump `ANALYSIS_VERSION` to `market-analysis-v2` and include sorted canonical JSON snapshots of every analysis input observation in the fingerprint. The identity now distinguishes actual input values even when source hashes are absent and is deterministic for differently ordered input sequences.
+- Regression test `test_analysis_id_changes_when_market_values_change_without_source_hashes` reproduced the collision before the fix (price 100 vs 125, same timestamp/identity, empty hashes) and passes after the fix.
+- Verification: focused market/foundation/PostgreSQL batch **121 tests, 118 passed, 3 skipped**; full suite **1,577 tests, 0 failures/errors, 82 skipped** (112.343s); compileall and diff-check PASS. Local PostgreSQL integration skips because `TEST_POSTGRES_DSN` is not configured. Exact-head GitHub Actions run `46679521156` completed SUCCESS: mocked-safety tests and isolated PostgreSQL integration acceptance both PASS.
+- Disposition: AUD-MARKET-002 FIXED IN CODE / EXACT-HEAD HOSTED CI PASS (run `46679521156`). AUD-MARKET-001 remains MEDIUM / OPEN pending approved durable cross-run history and multi-run acceptance. Module 2 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 ## 2026-12-01 — AUD-EVID-003 split-authority CoinGecko receipt plumbing (PARTIAL / OPEN)
 
 - User approved separate CoinGecko market and trending authority IDs and separate signer key IDs/material. Implemented `coingecko_market` and `coingecko_trending` as distinct trust authorities, each with its own required env key ID. Both IDs must exist in the shared source-receipt keyring and explicit trusted-ID allowlist; authority-specific verification allowlists are disjoint, support old-key verification during rotation, and reject shared IDs/material. Binance Spot active key ID/material reuse is rejected. Duplicate JSON key IDs in the shared keyring fail closed.
