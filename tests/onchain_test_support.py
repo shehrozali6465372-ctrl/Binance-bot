@@ -15,6 +15,9 @@ class MappingStoreStub:
             if network_id is None or mapping.network_id == network_id
         ]
 
+    def iter_verified_mappings(self, network_id=None, *, page_size=100):
+        yield from self.list_verified_mappings(network_id)
+
     def get_latest_accepted_observation(self, mapping_id):
         return None
 

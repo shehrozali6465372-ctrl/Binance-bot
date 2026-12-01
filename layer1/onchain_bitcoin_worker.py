@@ -138,7 +138,7 @@ class BitcoinAddressIngestionWorker:
 
     @_capture_provider_run_receipts
     def run_once(self) -> dict:
-        mappings = self.mapping_store.list_verified_mappings("bitcoin-mainnet")
+        mappings = self.mapping_store.iter_verified_mappings("bitcoin-mainnet")
         summary = {"mappings": 0, "addresses": 0, "blocks_scanned": 0,
                    "events_inserted": 0, "transactions_skipped_orphaned": 0,
                    "duplicates": 0, "tombstoned": 0,

@@ -9002,3 +9002,15 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Exact-head CI: Module 9 Safe Validation run `46749507990` SUCCESS; Phase 1 run `46749507863` SUCCESS — mocked **1,635 / 91 skipped** and isolated PostgreSQL **206 tests**. PostgreSQL tests include migration chain and current 237-row reorg and bounded observation regressions.
 - Latest runtime config audit (from the Actions runner; values never printed): response-size cap PASS. Remaining NOT_CONFIGURED: `ALCHEMY_API_KEY`, `CHAINSTACK_XRPL_ENDPOINT`, `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON`, `ONCHAIN_RECEIPT_ACTIVE_KEY_ID`, `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS`. The repository has one environment, `Binance bot`; its environment secret/variable name lists are empty. Repository-level secret names do not include those five Module 9 settings. Existing Binance/CMS credentials are not interchangeable with Alchemy/Chainstack or Module 9 receipt signer material. No secret values were accessed.
 - Runtime stays BLOCKED / NO-GO: no provider calls, no DB connections/writes in preflight, no production DB, no Render deployment, no Binance publication. Human action required only to add the five Module 9-specific GitHub Actions settings under the repository or its `Binance bot` environment. Do not send secret values in chat.
+
+
+## ACTIVE LOCAL WORK — 2026-12-02 — AUD-ONCHAIN-107 mapping streaming
+
+- Current pushed head remains `9964e96cf046c69492acdb0311db172b2a258f47`; local branch `work/module9-remote-current-2026-12-01` contains uncommitted mapping-iterator changes. Preserve this worktree; do not reset or create another PR.
+- SQLite/PostgreSQL stores now expose `iter_verified_mappings()` with exclusive `mapping_id` keyset batches (100 default, 1,000 max). Bitcoin/EVM/BNB/Solana/XRPL workers consume the iterator. No migration required.
+- Verified locally: worker tests **134 PASS**; focused on-chain suite **558 tests, 31 skipped, 0 failures**; compileall and diff-check PASS. Full repository suite currently running (PID 6842); retrieve output before any commit.
+- Remaining `list_verified_mappings()` materialization in `onchain_aggregation.py` (two call sites) requires separate bounded join/validation design. AUD-ONCHAIN-107 remains PARTIAL/OPEN.
+- After full suite passes: review diff, update audit notes with exact final count, rerun checks if docs changed, commit on the same continuation branch, push to existing PR #14, verify exact-head GitHub Actions. Do not merge/deploy.
+- Runtime remains NO-GO. No live providers, production DB, Render, publisher or PR merge.
+
+- Full repository suite completed successfully: **1,637 tests, 91 skipped, 0 failures/errors**. Worker suite 134 PASS; focused on-chain 558 tests / 31 skipped / 0 failures. Next: inspect final diff, run post-doc checks, then commit/push same PR branch and verify hosted CI.

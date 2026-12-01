@@ -157,7 +157,7 @@ class XrplIssuedCurrencyIngestionWorker:
 
     @_capture_provider_run_receipts
     def run_once(self) -> dict:
-        mappings = self.mapping_store.list_verified_mappings("xrpl-mainnet")
+        mappings = self.mapping_store.iter_verified_mappings("xrpl-mainnet")
         summary = {"mappings": 0, "accounts": 0, "ledgers_scanned": 0,
                    "pages_committed": 0, "events_inserted": 0, "duplicates": 0,
                    "reorg_ledgers_detected": 0, "reorg_events_tombstoned": 0,

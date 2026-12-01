@@ -332,7 +332,7 @@ class SolanaAddressIngestionWorker:
 
     @_capture_provider_run_receipts
     def run_once(self) -> dict:
-        mappings = self.mapping_store.list_verified_mappings("solana-mainnet")
+        mappings = self.mapping_store.iter_verified_mappings("solana-mainnet")
         summary = {"mappings": 0, "mappings_skipped": 0, "addresses": 0, "slots_scanned": 0,
                    "events_inserted": 0, "duplicates": 0, "tombstoned": 0,
                    "reorg_slots_detected": 0, "reorg_events_tombstoned": 0,

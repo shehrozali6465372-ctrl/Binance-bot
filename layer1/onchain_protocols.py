@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Mapping as MappingABC
-from typing import Any, Iterable, Mapping, Optional, Protocol
+from typing import Any, Iterable, Iterator, Mapping, Optional, Protocol
 
 from .foundation import EligibilityDecision
 from .onchain import OnChainAssetMapping, OnChainObservation
@@ -36,6 +36,10 @@ class OnChainMappingStoreProtocol(Protocol):
     def list_verified_mappings(
         self, network_id: Optional[str] = None,
     ) -> list[OnChainAssetMapping]: ...
+
+    def iter_verified_mappings(
+        self, network_id: Optional[str] = None, *, page_size: int = 100,
+    ) -> Iterator[OnChainAssetMapping]: ...
 
     def get_latest_accepted_observation(
         self, mapping_id: str,
@@ -141,7 +145,8 @@ class OnChainIngestionStoreProtocol(Protocol):
 
 
 _MAPPING_METHODS = (
-    "list_verified_mappings", "get_latest_accepted_observation", "get_observation",
+    "list_verified_mappings", "iter_verified_mappings",
+    "get_latest_accepted_observation", "get_observation",
 )
 _INGESTION_METHODS = (
     "get_checkpoint", "commit_page", "get_block_hash", "reconcile_block",

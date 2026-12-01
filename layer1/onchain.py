@@ -13,7 +13,7 @@ import sqlite3
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Iterator, Mapping, Optional
 from urllib.parse import urlparse
 
 from .onchain_providers import (
@@ -1130,25 +1130,52 @@ class OnChainStore:
                 )
         return observation, validation
 
+    def iter_verified_mappings(
+        self, network_id: Optional[str] = None, *, page_size: int = 100,
+    ) -> Iterator[OnChainAssetMapping]:
+        """Yield verified mappings using bounded exclusive mapping-ID pages."""
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1000:
+            raise ValueError("page_size must be an integer between 1 and 1000")
+        after_mapping_id = None
+        while True:
+            query = "SELECT mapping_id, asset_id, network_id, payload_json FROM layer1_onchain_asset_mappings"
+            clauses = []
+            params = []
+            if network_id is not None:
+                clauses.append("network_id=?")
+                params.append(network_id)
+            if after_mapping_id is not None:
+                clauses.append("mapping_id > ?")
+                params.append(after_mapping_id)
+            if clauses:
+                query += " WHERE " + " AND ".join(clauses)
+            query += " ORDER BY mapping_id LIMIT ?"
+            params.append(page_size)
+            rows = self.conn.execute(query, params).fetchall()
+            if not rows:
+                break
+            for stored_mapping_id, stored_asset_id, stored_network_id, payload in rows:
+                try:
+                    mapping = OnChainAssetMapping(**json.loads(payload))
+                    if (mapping.mapping_id, mapping.asset_id, mapping.network_id) != (
+                        stored_mapping_id, stored_asset_id, stored_network_id,
+                    ):
+                        continue
+                    if mapping.mapping_status != "VERIFIED" or self.engine._validate_mapping(mapping) is not None:
+                        continue
+                except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+                    continue
+                yield mapping
+            next_after = rows[-1][0]
+            if next_after == after_mapping_id:
+                raise RuntimeError("verified mapping keyset did not advance")
+            after_mapping_id = next_after
+            if len(rows) < page_size:
+                break
+
     def list_verified_mappings(self, network_id: Optional[str] = None) -> list[OnChainAssetMapping]:
-        """Return only previously accepted, verified asset mappings."""
-        query = "SELECT mapping_id, asset_id, network_id, payload_json FROM layer1_onchain_asset_mappings"
-        params = ()
-        if network_id is not None:
-            query += " WHERE network_id=?"
-            params = (network_id,)
-        query += " ORDER BY mapping_id"
-        mappings = []
-        for stored_mapping_id, stored_asset_id, stored_network_id, payload in self.conn.execute(query, params).fetchall():
-            mapping = OnChainAssetMapping(**json.loads(payload))
-            if (mapping.mapping_id, mapping.asset_id, mapping.network_id) != (
-                stored_mapping_id, stored_asset_id, stored_network_id,
-            ):
-                continue
-            if mapping.mapping_status != "VERIFIED" or self.engine._validate_mapping(mapping) is not None:
-                continue
-            mappings.append(mapping)
-        return mappings
+        """Compatibility materializer; worker paths should use the iterator."""
+        return list(self.iter_verified_mappings(network_id))
 
     def close(self) -> None:
         self.conn.close()

@@ -796,6 +796,30 @@ class OnChainIntelligenceTests(unittest.TestCase):
         self.assertEqual(result.status, "UNAVAILABLE")
         self.assertEqual(result.reason_code, "NETWORK_NOT_CONFIGURED")
 
+    def test_verified_mapping_iterator_uses_bounded_keyset_batches(self):
+        from dataclasses import replace
+        from layer1.onchain import OnChainStore
+        store = OnChainStore(":memory:", engine=self.engine)
+        try:
+            for index in range(237):
+                mapping = replace(self.mapping, mapping_id=f"btc-mapping-{index:04d}")
+                store.conn.execute(
+                    "INSERT INTO layer1_onchain_asset_mappings VALUES (?, ?, ?, ?)",
+                    (mapping.mapping_id, mapping.asset_id, mapping.network_id,
+                     store._canonical(mapping.__dict__)),
+                )
+            store.conn.commit()
+            statements = []
+            store.conn.set_trace_callback(statements.append)
+            result = list(store.iter_verified_mappings("bitcoin-mainnet", page_size=100))
+            self.assertEqual(len(result), 237)
+            self.assertEqual([item.mapping_id for item in result], sorted(item.mapping_id for item in result))
+            pages = [sql for sql in statements if "ORDER BY mapping_id LIMIT 100" in sql]
+            self.assertEqual(len(pages), 3)
+            self.assertTrue(any("mapping_id >" in sql for sql in pages))
+        finally:
+            store.close()
+
     def test_list_verified_mappings_rejects_denormalized_identity_mismatch(self):
         from layer1.onchain import OnChainStore
 

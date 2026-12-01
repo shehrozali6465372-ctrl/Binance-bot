@@ -9598,3 +9598,14 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - The approved 8 MiB HTTP response cap is now pinned as non-secret workflow config and preflight reports it PASS.
 - Current runner preflight reports these five settings NOT_CONFIGURED: `ALCHEMY_API_KEY`, `CHAINSTACK_XRPL_ENDPOINT`, `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON`, `ONCHAIN_RECEIPT_ACTIVE_KEY_ID`, `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS`. GitHub API inventory confirms the sole `Binance bot` environment has no environment-scoped secret/variable names; repository-level secret names also lack the five. No values read. Do not reuse exchange API or CMS HMAC credentials.
 - Module 9 runtime remains BLOCKED pending those five Module 9-specific settings plus remaining source-authority, signer custody/rotation, freshness/finality and operational policy gates. No live provider/production DB/Render/publisher action.
+
+
+## Section 438 — AUD-ONCHAIN-107 verified-mapping keyset streaming (2 December 2026)
+
+- Added SQLite/PostgreSQL `iter_verified_mappings()` using exclusive `mapping_id` keyset pages (default 100, maximum 1,000); compatibility `list_verified_mappings()` now materializes that iterator.
+- Bitcoin, EVM/BNB, Solana and XRPL workers switched to streaming verified mappings. Existing `mapping_id` primary-key/index means no schema migration is required.
+- 237-row adapter regressions assert exactly three bounded batches. Worker suite **134 PASS**; focused on-chain suite **558 tests / 31 skipped / 0 failures**; compileall and diff-check PASS. Full repository suite is running; pending final result.
+- Two remaining `list_verified_mappings()` calls in `onchain_aggregation.py` still materialize mapping state. This is a separate aggregation join/validation design item; do not claim all mapping materialization is eliminated. AUD-ONCHAIN-107 remains OPEN.
+- Local worktree only, not committed/pushed. No provider, production DB, Render, publisher or merge action.
+
+- Final full repository suite after mapping streaming and audit-note updates: **1,637 tests / 91 skipped / 0 failures**. Focused on-chain: 558 / 31 skipped / 0 failures; workers: 134 / 0 skipped / 0 failures.

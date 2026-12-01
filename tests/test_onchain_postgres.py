@@ -2270,6 +2270,37 @@ class PostgresLatestObservationOrderingIntegrityTests(unittest.TestCase):
 
 
 class PostgresMappingProjectionIntegrityTests(unittest.TestCase):
+    def test_postgres_verified_mapping_iterator_uses_bounded_keyset_batches(self):
+        from dataclasses import asdict, replace
+        from layer1.onchain_postgres import PostgresOnChainStore
+        from tests.test_onchain_intelligence import OnChainIntelligenceTests
+        fixture = OnChainIntelligenceTests()
+        fixture.setUp()
+        mappings = [replace(fixture.mapping, mapping_id=f"mapping-{index:04d}") for index in range(237)]
+        class Result:
+            def __init__(self, rows): self.rows = rows
+            def fetchall(self): return self.rows
+        class Connection:
+            def __init__(self): self.queries = []
+            def execute(self, query, params=()):
+                self.queries.append((query, params))
+                after = params[-2] if "mapping_id > %s" in query else None
+                limit = params[-1]
+                rows = [m for m in mappings if after is None or m.mapping_id > after][:limit]
+                return Result([(m.mapping_id, m.asset_id, m.network_id, asdict(m)) for m in rows])
+        class Engine:
+            @staticmethod
+            def _validate_mapping(value): return None
+        store = object.__new__(PostgresOnChainStore)
+        store.conn = Connection()
+        store.engine = Engine()
+        result = list(store.iter_verified_mappings("bitcoin-mainnet", page_size=100))
+        self.assertEqual(len(result), 237)
+        self.assertEqual([m.mapping_id for m in result], sorted(m.mapping_id for m in result))
+        self.assertEqual(len(store.conn.queries), 3)
+        self.assertTrue(all("ORDER BY mapping_id LIMIT %s" in query for query, _ in store.conn.queries))
+        self.assertTrue(any("mapping_id > %s" in query for query, _ in store.conn.queries))
+
     def test_postgres_verified_mapping_list_rejects_denormalized_identity_mismatch(self):
         from dataclasses import asdict
         from layer1.onchain_postgres import PostgresOnChainStore

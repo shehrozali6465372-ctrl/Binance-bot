@@ -156,11 +156,11 @@ class EvmTransferIngestionWorker:
 
     @_capture_provider_run_receipts
     def run_once(self) -> dict:
-        mappings = [
-            mapping
+        from itertools import chain
+        mappings = chain.from_iterable(
+            self.mapping_store.iter_verified_mappings(network_id)
             for network_id in EVM_NETWORKS
-            for mapping in self.mapping_store.list_verified_mappings(network_id)
-        ]
+        )
         summary = {
             "mappings": 0, "blocks_scanned": 0, "events_inserted": 0,
             "duplicates": 0, "tombstoned": 0, "removed_logs_ignored": 0,

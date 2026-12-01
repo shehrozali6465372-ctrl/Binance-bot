@@ -1690,3 +1690,14 @@ Render service metadata did not expose environment-variable names or values, so 
 
 - GitHub Actions workflow now pins `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES=8388608` (the previously owner-approved 8 MiB transport cap) directly as non-secret workflow configuration, so this does not depend on a repository variable. The remaining missing runtime credentials/trust settings are Alchemy API key, Chainstack XRPL endpoint, Module 9 receipt HMAC keyring, active key ID and trusted key IDs. No secret values are copied or reused from other trust domains.
 - Latest GitHub Actions preflight after pinning the approved 8 MiB response cap: cap PASS; five provider/signer settings remain NOT_CONFIGURED (`ALCHEMY_API_KEY`, `CHAINSTACK_XRPL_ENDPOINT`, receipt HMAC keyring, active key ID, trusted key IDs). Exact-head safe validation and isolated PostgreSQL suites pass; runtime activation remains blocked.
+
+
+## 2 December 2026 — AUD-ONCHAIN-107 verified-mapping streaming (local validation)
+
+- Added `iter_verified_mappings()` to SQLite and PostgreSQL stores using exclusive `mapping_id` keyset pagination, default page size 100 and validated maximum 1,000. `list_verified_mappings()` remains a compatibility materializer.
+- Bitcoin, EVM (Ethereum/BNB), Solana and XRPL workers now consume the iterator instead of materializing every verified mapping before processing. No migration is needed: `mapping_id` is already the primary-key/indexed cursor.
+- Added SQLite and PostgreSQL adapter contract regressions over 237 mappings, asserting three bounded keyset batches. Worker regression: **134 tests PASS**. Focused on-chain suite: **558 tests, 0 failures/errors, 31 skipped**. `compileall` and `git diff --check` PASS. Full repository suite is running; its result is not yet verified.
+- Remaining materialization: `onchain_aggregation.py` still calls the compatibility list API in two places. Do not replace blindly: the aggregation/validation path currently builds mapping lookup state and needs a separate bounded-join design review. AUD-ONCHAIN-107 remains OPEN.
+- Changes are local/uncommitted; latest pushed base remains `9964e96cf046c69492acdb0311db172b2a258f47`. No provider calls, production DB, Render, publisher, or PR merge.
+
+- Final full-repository regression completed after these changes: **1,637 tests, 0 failures/errors, 91 skipped** (2 December 2026). This supersedes the pending full-suite status above.

@@ -13,7 +13,7 @@ import json
 from dataclasses import asdict
 import re
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from .onchain_ingestion import (
     NormalizedTransferEvent, OnChainIngestionStore, MAX_ONCHAIN_CHECKPOINT_BYTES,
@@ -1615,24 +1615,52 @@ class PostgresOnChainStore:
                 )
         return observation, validation
 
-    def list_verified_mappings(self, network_id: Optional[str] = None):
+    def iter_verified_mappings(
+        self, network_id: Optional[str] = None, *, page_size: int = 100,
+    ) -> Iterator[OnChainAssetMapping]:
         from .onchain import OnChainAssetMapping
-        query = "SELECT mapping_id, asset_id, network_id, payload_json FROM layer1_onchain_asset_mappings"
-        params = ()
-        if network_id is not None:
-            query += " WHERE network_id=%s"
-            params = (network_id,)
-        query += " ORDER BY mapping_id"
-        mappings = []
-        for stored_mapping_id, stored_asset_id, stored_network_id, payload in self.conn.execute(query, params).fetchall():
-            mapping = OnChainAssetMapping(**payload)
-            if (mapping.mapping_id, mapping.asset_id, mapping.network_id) != (
-                stored_mapping_id, stored_asset_id, stored_network_id,
-            ):
-                continue
-            if mapping.mapping_status == "VERIFIED" and self.engine._validate_mapping(mapping) is None:
-                mappings.append(mapping)
-        return mappings
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1000:
+            raise ValueError("page_size must be an integer between 1 and 1000")
+        after_mapping_id = None
+        while True:
+            query = "SELECT mapping_id, asset_id, network_id, payload_json FROM layer1_onchain_asset_mappings"
+            clauses = []
+            params = []
+            if network_id is not None:
+                clauses.append("network_id=%s")
+                params.append(network_id)
+            if after_mapping_id is not None:
+                clauses.append("mapping_id > %s")
+                params.append(after_mapping_id)
+            if clauses:
+                query += " WHERE " + " AND ".join(clauses)
+            query += " ORDER BY mapping_id LIMIT %s"
+            params.append(page_size)
+            rows = self.conn.execute(query, params).fetchall()
+            if not rows:
+                break
+            for stored_mapping_id, stored_asset_id, stored_network_id, payload in rows:
+                try:
+                    mapping = OnChainAssetMapping(**payload)
+                    if (mapping.mapping_id, mapping.asset_id, mapping.network_id) != (
+                        stored_mapping_id, stored_asset_id, stored_network_id,
+                    ):
+                        continue
+                    if mapping.mapping_status != "VERIFIED" or self.engine._validate_mapping(mapping) is not None:
+                        continue
+                except (TypeError, ValueError, KeyError):
+                    continue
+                yield mapping
+            next_after = rows[-1][0]
+            if next_after == after_mapping_id:
+                raise RuntimeError("verified mapping keyset did not advance")
+            after_mapping_id = next_after
+            if len(rows) < page_size:
+                break
+
+    def list_verified_mappings(self, network_id: Optional[str] = None):
+        """Compatibility materializer; worker paths should use the iterator."""
+        return list(self.iter_verified_mappings(network_id))
 
     def close(self):
         self.conn.close()

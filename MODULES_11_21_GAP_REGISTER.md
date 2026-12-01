@@ -3271,3 +3271,12 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 
 - GitHub Actions workflow now pins `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES=8388608` (the previously owner-approved 8 MiB transport cap) directly as non-secret workflow configuration, so this does not depend on a repository variable. The remaining missing runtime credentials/trust settings are Alchemy API key, Chainstack XRPL endpoint, Module 9 receipt HMAC keyring, active key ID and trusted key IDs. No secret values are copied or reused from other trust domains.
 - Latest exact-head config audit: approved 8 MiB cap PASS; five Module 9 provider/signer settings remain NOT_CONFIGURED. Repository and sole `Binance bot` environment name inventory has no Module 9 secret/variable names. No secret values read/reused. Runtime NO-GO until Module 9-specific credentials/trust settings and remaining policy gates are provisioned.
+
+
+## 2026-12-02 — AUD-ONCHAIN-107 verified-mapping streaming (PARTIAL / OPEN)
+
+- Added bounded `iter_verified_mappings()` to SQLite/PostgreSQL stores using exclusive `mapping_id` keyset batches; all four chain worker families (Bitcoin, EVM/BNB, Solana, XRPL) now stream mapping records. Existing PK/index supports cursor; no migration.
+- Adapter regression covers 237 mappings / three bounded pages. Worker suite 134 PASS; focused on-chain suite 558 tests / 31 skipped / 0 failures; full repository suite pending.
+- `onchain_aggregation.py` still has two compatibility-list materialization call sites; a bounded aggregation join design remains outstanding. AUD-ONCHAIN-107 stays open for this and the previously recorded operational budgets/scratch-disk/lifecycle guarantees.
+
+- Final full repository regression: **1,637 tests / 91 skipped / 0 failures/errors**. Focused on-chain 558 / 31 skipped / 0 failures; worker suite 134 PASS.
