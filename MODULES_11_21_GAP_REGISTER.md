@@ -3183,3 +3183,10 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Tests assert signed/pending/rejected counts; Bitcoin additionally verifies valid signed acceptance, tampered signature rejection and missing/unsigned acceptance rejection.
 - Exact PR-head CI `46714870349`: mocked-safety 1,596 tests PASS; isolated PostgreSQL 195 tests PASS, including Bitcoin/EVM/Solana/XRPL worker + aggregator. Same-SHA push run `46714853966` PASS.
 - Status: **PARTIALLY REMEDIATED / PostgreSQL consumer acceptance verified**. Production runtime wiring, HMAC key custody/rotation, provider authenticity, mapping authority and bounded aggregation/performance acceptance remain open. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## 2026-12-01 — AUD-ONCHAIN-005 PostgreSQL page-HMAC key revocation
+
+- The Bitcoin PostgreSQL integration now proves that an otherwise valid signed page is rejected by `aggregate_store()` when its key ID is removed from the current trusted-key set. The test restores the trusted set in `finally`; no key material is changed.
+- Exact PR-head run `46715693507`: mocked-safety 1,596 tests PASS; isolated PostgreSQL 195 tests PASS. Same-SHA push run `46715676386` PASS. Bitcoin/EVM/Solana/XRPL worker+aggregator tests pass.
+- Downstream page-HMAC acceptance has PostgreSQL evidence for valid, unsigned, tampered and revoked-key cases. Production key custody/rotation, cross-process revocation, reorg invalidation at consumer boundary, runtime composition and full-history performance remain open. Overall Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
