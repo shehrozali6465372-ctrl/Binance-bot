@@ -912,6 +912,89 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             self.store, cursor_key, page_id,
         ))
 
+    def test_postgres_pending_page_recovery_isolates_malformed_receipt_and_signs_later_valid_page(self):
+        import hashlib
+        from layer1.onchain import OnChainIntelligenceEngine
+        from layer1.onchain_ingestion import OnChainIngestionStore
+        from layer1.onchain_providers import (
+            ProviderResponseReceipt, _ACTIVE_PAGE_RECEIPTS,
+            _approved_endpoint_profile_sha256, _capture_provider_run_receipts,
+            drain_provider_run_receipts,
+        )
+
+        malformed_event = self.event("malformed-receipt-page-event")
+        block = {
+            "network_id": malformed_event.network_id,
+            "provider": malformed_event.provider,
+            "scope": malformed_event.scope,
+            "block_number": malformed_event.block_number,
+            "block_hash": malformed_event.block_hash,
+            "block_time": malformed_event.block_time,
+        }
+        malformed_cursor = "alchemy:bnb:malformed-receipt-page"
+        self.store.commit_page(
+            malformed_cursor, {"next_block": 101}, [malformed_event],
+            expected_cursor=None, scope_identity=self.identity, canonical_blocks=(block,),
+        )
+        malformed_page_id = self.store.conn.execute(
+            "SELECT page_id FROM layer1_onchain_ingestion_pages WHERE cursor_key=%s",
+            (malformed_cursor,),
+        ).fetchone()[0]
+        malformed_receipts = [{"sequence": 1, "provider": "alchemy"}]
+        receipt_digest = hashlib.sha256(
+            OnChainIngestionStore._canonical(malformed_receipts).encode("utf-8")
+        ).hexdigest()
+        self.store.conn.execute(
+            "UPDATE layer1_onchain_ingestion_pages SET receipts_json=%s, receipt_sha256=%s WHERE page_id=%s",
+            (self.store._jsonb(malformed_receipts), receipt_digest, malformed_page_id),
+        )
+        self.store.conn.commit()
+
+        valid_event = self.event("valid-page-after-malformed-receipt")
+        valid_block = {**block, "block_hash": valid_event.block_hash}
+        receipt = ProviderResponseReceipt(
+            sequence=1, provider="alchemy", network_id="bnb-smart-chain-mainnet",
+            method="eth_getLogs", request_sha256="a" * 64,
+            response_sha256="b" * 64, response_bytes=128, http_status=200,
+            received_at="2026-12-01T12:00:00+00:00",
+            endpoint_profile_sha256=_approved_endpoint_profile_sha256(
+                "alchemy", "bnb-smart-chain-mainnet",
+            ),
+            tls_peer_certificate_sha256="c" * 64,
+        )
+
+        @_capture_provider_run_receipts
+        def captured_receipts():
+            _ACTIVE_PAGE_RECEIPTS.get().append(receipt)
+            return drain_provider_run_receipts()
+
+        valid_cursor = "alchemy:bnb:valid-page-after-malformed-receipt"
+        self.store.commit_page(
+            valid_cursor, {"next_block": 101}, [valid_event],
+            expected_cursor=None, scope_identity=self.identity,
+            canonical_blocks=(valid_block,), provider_receipts=captured_receipts(),
+        )
+        valid_page_id = self.store.conn.execute(
+            "SELECT page_id FROM layer1_onchain_ingestion_pages WHERE cursor_key=%s",
+            (valid_cursor,),
+        ).fetchone()[0]
+
+        engine = OnChainIntelligenceEngine(
+            receipt_signing_key=b"test-only-onchain-ingestion-page-key-32-bytes",
+            receipt_key_id="postgres-pending-recovery-v1",
+        )
+        result = engine.sign_pending_ingestion_pages(self.store)
+        self.assertEqual(result, {"signed": 1, "pending": 1, "rejected": 1})
+        self.assertIsNone(self.store.get_page_acceptance(malformed_cursor, malformed_page_id))
+        self.assertIsNotNone(self.store.get_page_acceptance(valid_cursor, valid_page_id))
+        self.assertTrue(engine.verify_ingestion_page_acceptance(
+            self.store, valid_cursor, valid_page_id,
+        ))
+        self.assertEqual(
+            self.store.list_pending_page_acceptances(),
+            ((malformed_cursor, malformed_page_id),),
+        )
+
     def test_page_signing_rechecks_canonical_evidence_before_persisting_acceptance(self):
         from unittest.mock import patch
         import psycopg
