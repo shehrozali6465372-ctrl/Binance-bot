@@ -3268,3 +3268,5 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - `get_event()` ambiguous-identity probe is capped at two rows in both adapters; SQLite cross-scope regression passes.
 - Latest local regression after bounded observation/reorg/event lookup work: focused on-chain **556 tests / 31 skipped / 0 failures**; full repo **1,635 tests / 91 skipped / 0 failures**. PostgreSQL-specific tests remain hosted CI-gated.
 - Final hosted CI on PR head `24a0b4f8de034dcc784b70d79810b97af4f93074`: Module 9 mocked 451 PASS; Phase 1 1,635 / 91 skipped PASS; isolated PostgreSQL 206 PASS including migrations and reorg regressions. PR #14 open/draft/unmerged; runtime remains NO-GO.
+
+- GitHub Actions workflow now pins `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES=8388608` (the previously owner-approved 8 MiB transport cap) directly as non-secret workflow configuration, so this does not depend on a repository variable. The remaining missing runtime credentials/trust settings are Alchemy API key, Chainstack XRPL endpoint, Module 9 receipt HMAC keyring, active key ID and trusted key IDs. No secret values are copied or reused from other trust domains.
