@@ -26,7 +26,12 @@ class FakeConnection:
                  truncate=False, member=False, missing=(), can_create=False,
                  references=False, trigger=False, sequence_update=False,
                  schema_usage=True, sequence_usage=True, sequence_select=True,
-                 missing_privileges=()):
+                 missing_privileges=(), migration_superuser=False,
+                 migration_createdb=False, migration_createrole=False,
+                 migration_bypassrls=False, application_superuser=False,
+                 application_createdb=False, application_createrole=False,
+                 application_bypassrls=False, public_grants=(),
+                 default_public_grants=()):
         self.owner = owner
         self.update = update
         self.delete = delete
@@ -41,16 +46,31 @@ class FakeConnection:
         self.sequence_usage = sequence_usage
         self.sequence_select = sequence_select
         self.missing_privileges = set(missing_privileges)
+        self.public_grants = list(public_grants)
+        self.default_public_grants = list(default_public_grants)
+        self.role_flags = {
+            "schema_migrator": (migration_superuser, migration_createdb, migration_createrole, migration_bypassrls),
+            "onchain_app": (application_superuser, application_createdb, application_createrole, application_bypassrls),
+        }
         self.queries = []
 
-    def execute(self, query, params):
+    def execute(self, query, params=()):
         self.queries.append((query, params))
         if "FROM pg_roles" in query:
-            return FakeResult([{"rolname": name} for name in params[0] if name not in self.missing])
+            return FakeResult([
+                {"rolname": name, "rolsuper": self.role_flags[name][0],
+                 "rolcreatedb": self.role_flags[name][1], "rolcreaterole": self.role_flags[name][2],
+                 "rolbypassrls": self.role_flags[name][3], "rolcanlogin": True}
+                for name in params[0] if name not in self.missing
+            ])
         if "pg_has_role" in query:
             return FakeResult([{"is_member": self.member}])
         if "has_schema_privilege" in query:
             return FakeResult([{"can_usage": self.schema_usage, "can_create": self.can_create}])
+        if "FROM pg_default_acl" in query:
+            return FakeResult(self.default_public_grants)
+        if "aclexplode" in query:
+            return FakeResult(self.public_grants)
         if "c.relkind = 'S'" in query:
             return FakeResult([
                 {"sequence_name": name, "owner": self.owner,
@@ -94,7 +114,9 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             "content_draft_versions", "content_draft_validation_results",
             "visual_validation_results", "image_generation_artifacts",
             "opportunity_decisions", "layer1_claim_verification_runs",
-            "posts", "post_analytics", "metrics", "runs", "layer1_run_lease", "layer1_runs",
+            "posts", "post_analytics", "metrics", "runs", "layer1_run_lease",
+            "layer1_onchain_worker_leases", "layer1_onchain_project_domain_association_events",
+            "layer1_runs",
         }
         self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
 
@@ -118,6 +140,36 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
                 )
                 self.assertEqual(report["status"], "FAIL")
                 self.assertTrue(any(row["status"] == "FAIL" for row in report["tables"]))
+
+    def test_rejects_public_table_sequence_and_default_privileges(self):
+        cases = (
+            {"public_grants": ({"object_type": "table", "object_name": "posts", "privilege_type": "SELECT"},)},
+            {"public_grants": ({"object_type": "sequence", "object_name": "posts_id_seq", "privilege_type": "USAGE"},)},
+            {"public_grants": ({"object_type": "schema", "object_name": "public", "privilege_type": "CREATE"},)},
+            {"default_public_grants": ({"owner_role": "schema_migrator", "object_type": "r", "privilege_type": "INSERT"},)},
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                report = audit_association_role_boundary(
+                    FakeConnection(**case), migration_role="schema_migrator",
+                    application_role="onchain_app",
+                )
+                self.assertEqual(report["status"], "FAIL")
+
+    def test_rejects_superuser_createdb_createrole_or_bypassrls_roles(self):
+        cases = (
+            {"migration_superuser": True}, {"migration_createdb": True},
+            {"migration_createrole": True}, {"migration_bypassrls": True},
+            {"application_superuser": True}, {"application_createdb": True},
+            {"application_createrole": True}, {"application_bypassrls": True},
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                report = audit_association_role_boundary(
+                    FakeConnection(**case), migration_role="schema_migrator",
+                    application_role="onchain_app",
+                )
+                self.assertEqual(report["status"], "FAIL")
 
     def test_rejects_missing_runtime_table_or_sequence_privileges(self):
         for connection in (FakeConnection(missing_privileges=("SELECT",)),

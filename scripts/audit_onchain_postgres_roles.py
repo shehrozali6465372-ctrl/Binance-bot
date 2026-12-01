@@ -10,9 +10,10 @@ import argparse
 import json
 import os
 
-ASSOCIATION_TABLES = (
-    "layer1_onchain_project_domain_associations",
+ASSOCIATION_TABLES = ("layer1_onchain_project_domain_associations",)
+UNUSED_TABLES = (
     "layer1_onchain_project_domain_association_events",
+    "layer1_onchain_worker_leases",
 )
 PUBLICATION_TABLES = (
     "layer1_event_lifecycle",
@@ -40,7 +41,7 @@ PUBLICATION_TABLES = (
 )
 LEASE_TABLES = ("layer1_run_lease",)
 LEASE_DELETE_ALLOWED = set(LEASE_TABLES)
-AUDIT_TABLES = ASSOCIATION_TABLES + PUBLICATION_TABLES + LEASE_TABLES + ("layer1_runs", "layer1_schema_migrations")
+AUDIT_TABLES = ASSOCIATION_TABLES + PUBLICATION_TABLES + LEASE_TABLES + UNUSED_TABLES + ("layer1_runs", "layer1_schema_migrations")
 AUDIT_SEQUENCES = (
     "content_draft_validation_sequence_seq", "layer1_event_transitions_transition_id_seq",
     "metrics_id_seq", "post_analytics_id_seq", "posts_id_seq",
@@ -48,6 +49,7 @@ AUDIT_SEQUENCES = (
 )
 REQUIRED_TABLE_PRIVILEGES = {
     **{name: {"SELECT", "INSERT"} for name in ASSOCIATION_TABLES},
+    **{name: set() for name in UNUSED_TABLES},
     "layer1_event_lifecycle": {"SELECT", "INSERT", "UPDATE"},
     "layer1_event_revisions": {"SELECT", "INSERT"},
     "layer1_event_transitions": {"SELECT", "INSERT"},
@@ -93,11 +95,12 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         raise ValueError("migration-owner and application roles must be distinct")
 
     roles = connection.execute(
-        "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)",
+        "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolcanlogin "
+        "FROM pg_roles WHERE rolname = ANY(%s)",
         ([migration_role, application_role],),
     ).fetchall()
-    existing = {row["rolname"] for row in roles}
-    missing = sorted({migration_role, application_role} - existing)
+    role_info = {row["rolname"]: dict(row) for row in roles}
+    missing = sorted({migration_role, application_role} - set(role_info))
     if missing:
         raise ValueError("required PostgreSQL role(s) do not exist: " + ", ".join(missing))
 
@@ -112,6 +115,40 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
     ).fetchone()
     schema_usage = schema_privileges["can_usage"]
     schema_create = schema_privileges["can_create"]
+
+    public_acl_rows = connection.execute(
+        """SELECT 'schema' AS object_type, n.nspname AS object_name, a.privilege_type
+           FROM pg_namespace n
+           CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl, acldefault('n'::"char", n.nspowner))) a
+           WHERE n.nspname = current_schema() AND a.grantee = 0
+           UNION ALL
+           SELECT CASE WHEN c.relkind = 'S' THEN 'sequence' ELSE 'table' END AS object_type,
+                  c.relname AS object_name, a.privilege_type
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           CROSS JOIN LATERAL aclexplode(COALESCE(
+               c.relacl, acldefault(CASE WHEN c.relkind = 'S' THEN 'S'::"char" ELSE 'r'::"char" END, c.relowner)
+           )) a
+           WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'S')
+             AND a.grantee = 0
+           ORDER BY object_type, object_name, privilege_type"""
+    ).fetchall()
+    public_acl_violations = [
+        dict(row) for row in public_acl_rows
+        if row["object_type"] != "schema" or row["privilege_type"] != "USAGE"
+    ]
+    default_public_rows = connection.execute(
+        """SELECT pg_get_userbyid(d.defaclrole) AS owner_role,
+                  d.defaclobjtype AS object_type, a.privilege_type
+           FROM pg_default_acl d
+           CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+           WHERE (d.defaclnamespace = 0 OR d.defaclnamespace = (
+               SELECT oid FROM pg_namespace WHERE nspname = current_schema()
+           ))
+             AND d.defaclobjtype IN ('r', 'S') AND a.grantee = 0
+           ORDER BY owner_role, object_type, privilege_type"""
+    ).fetchall()
+    default_public_violations = [dict(row) for row in default_public_rows]
 
     rows = connection.execute(
         """SELECT c.relname AS table_name,
@@ -134,6 +171,14 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
     ).fetchall()
     by_name = {row["table_name"]: dict(row) for row in rows}
     findings = []
+    for role_name in (migration_role, application_role):
+        role = role_info[role_name]
+        for flag in ("rolsuper", "rolcreatedb", "rolcreaterole", "rolbypassrls"):
+            if role[flag]:
+                findings.append({
+                    "status": "FAIL",
+                    "violation": f"ROLE_HAS_ELEVATED_PRIVILEGE:{role_name}:{flag}",
+                })
     for table in AUDIT_TABLES:
         row = by_name.get(table)
         if row is None:
@@ -215,6 +260,20 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         findings.append({"status": "FAIL", "violation": "APPLICATION_ROLE_IS_MEMBER_OF_MIGRATION_OWNER"})
     if schema_create:
         findings.append({"status": "FAIL", "violation": "APPLICATION_ROLE_CAN_CREATE_IN_SCHEMA"})
+    for row in public_acl_violations:
+        findings.append({
+            "status": "FAIL",
+            "violation": "PUBLIC_OBJECT_GRANT:" + ":".join(
+                (row["object_type"], row["object_name"], row["privilege_type"])
+            ),
+        })
+    for row in default_public_violations:
+        findings.append({
+            "status": "FAIL",
+            "violation": "PUBLIC_DEFAULT_GRANT:" + ":".join(
+                (row["owner_role"], row["object_type"], row["privilege_type"])
+            ),
+        })
     passed = (
         len([item for item in findings if "table" in item]) == len(AUDIT_TABLES)
         and all(item.get("status") == "PASS" for item in findings)
@@ -225,9 +284,21 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         "mode": "READ_ONLY_ROLE_ACCEPTANCE_AUDIT",
         "migration_role": migration_role,
         "application_role": application_role,
+        "role_attributes": {
+            name: {
+                "superuser": bool(role_info[name]["rolsuper"]),
+                "createdb": bool(role_info[name]["rolcreatedb"]),
+                "createrole": bool(role_info[name]["rolcreaterole"]),
+                "bypassrls": bool(role_info[name]["rolbypassrls"]),
+                "can_login": bool(role_info[name]["rolcanlogin"]),
+            }
+            for name in (migration_role, application_role)
+        },
         "application_is_member_of_migration_role": bool(can_assume_owner),
         "application_can_use_schema": bool(schema_usage),
         "application_can_create_in_schema": bool(schema_create),
+        "public_acl": [dict(row) for row in public_acl_rows],
+        "public_default_table_sequence_privileges": [dict(row) for row in default_public_rows],
         "status": "PASS" if passed else "FAIL",
         "tables": findings,
         "sequences": sequences,
