@@ -453,7 +453,7 @@ This matrix supersedes the preliminary matrix in section 7. Status reflects the 
 | M11 Evidence verification | PARTIAL | Prior 117-test focused batch and earlier 67-test module review pass; provider authenticity and end-to-end individual on-chain observation handoff remain open |
 | M12 Event lifecycle | PARTIAL | Lifecycle tests pass; SQLite/PG cross-store parity and crash/replay acceptance not certified |
 | M13 Deep research | PARTIAL | Typed registry, cutoff and completeness tests pass; no complete production-grade evidence source coverage/replay acceptance |
-| M14 Opportunity evaluation | FAIL / DEFER | Current runtime correctly defers without approved policy, but evaluator can accept raw numeric factors and PROCEED without registry-bound provenance |
+| M14 Opportunity evaluation | FAIL / DEFER | Raw-mapping PROCEED path and persisted forged-PROCEED paths fixed/hosted verified; `AUD-M14-001` calibrated and approved scoring policy remains OPEN |
 | M15 DeepSeek integration | PARTIAL | Client/generator mock tests pass; docs contract spot-check only, no current authenticated provider verification |
 | M16 Editorial strategy | PARTIAL | Editorial tests pass; end-to-end production policy and durable persistence integration still open |
 | M17 Content generation / draft provenance | PARTIAL | Draft and generator tests pass; exact end-to-end immutable provenance and PostgreSQL-only production path not certified |
@@ -928,7 +928,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-ONCHAIN-089 | MEDIUM | FIXED LOCALLY / TDD RED-GREEN — Bitcoin worker validated address-history blockHash against transaction-detail blockHash but never against independently fetched canonical block header, allowing stale/misassigned transaction evidence to be attributed to a different canonical block |
 | AUD-ONCHAIN-090 | MEDIUM | FIXED LOCALLY / TDD RED-GREEN — Bitcoin worker anchored resumed fixed ranges to the previous header but treated configured initial scan height as a trust anchor without validating its parent hash against the independently fetched preceding header |
 | AUD-M14-001 | HIGH | OPEN / FAIL-CLOSED DEFER — production scoring policy not calibrated/approved/activated |
-| AUD-M14-002 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — raw numeric mappings now always DEFER with explicit provenance-required reason; no mapping can produce PROCEED |
+| AUD-M14-002 | HIGH | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — raw numeric mappings DEFER with `REGISTRY_BOUND_FACTOR_PROVENANCE_REQUIRED`; both raw-mapping and unconfigured-policy regressions passed |
 | AUD-M14-003 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46697659375`) — SQLite/PostgreSQL application save/load boundaries reject forged PROCEED; real PostgreSQL save rejection and legacy/direct-SQL row load rejection passed |
 | AUD-M21-001 | HIGH | PARTIAL / OPEN — dedicated PostgreSQL acceptance evidence exists; production crash/recovery/restore/operator drills and hosted CI remain outstanding; Sections 307–311 locally harden upload/text/claim/response boundaries, while PUB-005 projection recovery remains owner-policy blocked |
 | AUD-ANN-001 | HIGH | PARTIAL / OPEN — announcement stream has no historical replay guarantee |
@@ -2797,7 +2797,7 @@ This section supersedes the stale 22-November status table in Section 27 for the
 | M11 Evidence verification | PARTIAL | CMS importer remains fail-closed; Binance Spot exchangeInfo and on-chain evidence reverify HMAC receipts; AUD-EVID-003 reproduced for CoinGecko market/trending adapter metadata and persisted proof restoration | provider-origin authentication for market/trending; CMS receipt propagation/policy; production key custody; on-chain runtime/provenance gates |
 | M12 Event lifecycle | PARTIALLY REMEDIATED | 74 focused tests; historical disposable PostgreSQL lifecycle 10/10; PR #14 PostgreSQL job success | typed verifier-issued resolution/withdrawal proof policy |
 | M13 Deep research | PARTIALLY REMEDIATED | research package tests and generic hash/tamper checks; PR #14 PostgreSQL job success | PRIMARY evidence completeness remains RESEARCH_MORE when absent; source authenticity |
-| M14 Opportunity evaluation | FAIL / DEFER | 71 opportunity/registry tests; raw numeric mappings DEFER | approved policy, source-backed typed factors, historical labels/out-of-time validation, shadow acceptance and owner activation |
+| M14 Opportunity evaluation | FAIL / DEFER | Raw-mapping PROCEED path exact PR-head hosted verified; M14-003 save/load guards exact PostgreSQL CI verified | approved policy, source-backed typed factors, historical labels/out-of-time validation, shadow acceptance and owner activation |
 | M15 DeepSeek integration | PARTIAL | 44 client/generator tests | no live inference/model entitlement/quality acceptance; API key and response cap not provisioned in inspected process |
 | M16 Editorial strategy | PARTIALLY REMEDIATED | editorial tests and hash/tamper checks; PR #14 PostgreSQL job success | full production/provider/editorial acceptance |
 | M17 Content generation | PARTIAL | draft persistence/sequence and generation tests; PR #14 PostgreSQL job success | live DeepSeek, broad semantic quality and deployment acceptance |
@@ -9340,3 +9340,12 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Exact PR-head Phase 1 run `46697659375` for code commit `57cae15` ran the full mocked suite (**1,596 tests, OK**) and its log explicitly records `test_equal_timestamp_relationship_deduplication_prefers_stronger_status_before_confidence ... ok`.
 - Both input orders are covered by the regression, so the selected relationship is independent of collection order.
 - **AUD-GRAPH-001: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS.** This closes only the equal-timestamp status-priority defect; it does not certify the broader M10 graph rebuild, durable replay, provider provenance or end-to-end lifecycle. M10 remains PARTIALLY REMEDIATED.
+
+
+## Addendum — AUD-M14-002 exact PR-head hosted raw-factor regression verification (1 December 2026)
+
+**Disposition: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`).**
+
+- The evaluator's raw-numeric mapping hardening was already present in the current PR #14 branch. A complete caller-supplied mapping is diagnostic-only and must return `DEFER`, no score and `REGISTRY_BOUND_FACTOR_PROVENANCE_REQUIRED`; it cannot create `PROCEED` without registry-bound typed factor provenance.
+- Exact PR-head Phase 1 run `46697659375` for code commit `57cae15` ran the full mocked suite (**1,596 tests, OK**) and explicitly passed `test_raw_numeric_factor_mapping_cannot_produce_proceed` and `test_unconfigured_policy_defers_instead_of_guessing_weights`.
+- **AUD-M14-002: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS.** This does not approve or activate a production scoring policy. `AUD-M14-001` remains HIGH / OPEN; Module 14 remains FAIL / DEFER until empirically calibrated source-backed factors, chronological out-of-time validation, shadow acceptance and owner approval/activation are complete.

@@ -1,3 +1,11 @@
+# 2026-12-01 continuation — AUD-M14-002 exact hosted raw-factor verification
+
+- Exact PR-head Phase 1 run `46697659375` for code commit `57cae15` ran the full **1,596-test** mocked suite and explicitly passed `test_raw_numeric_factor_mapping_cannot_produce_proceed` and `test_unconfigured_policy_defers_instead_of_guessing_weights`.
+- `AUD-M14-002` is now FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS: caller-supplied raw numeric factor mappings remain diagnostic-only and return `DEFER` with no score and `REGISTRY_BOUND_FACTOR_PROVENANCE_REQUIRED`.
+- This does not resolve `AUD-M14-001`: production scoring policy, source-backed typed factors, out-of-time validation and owner activation remain open. Module 14 remains FAIL / DEFER. No policy or `PROCEED` activation was made.
+
+---
+
 # 2026-12-01 continuation — AUD-GRAPH-001 exact hosted verification
 
 - The existing equal-timestamp semantic status-priority fix is now verified on the exact PR #14 code head. Hosted Phase 1 run `46697659375` ran **1,596 mocked tests** and explicitly passed `test_equal_timestamp_relationship_deduplication_prefers_stronger_status_before_confidence`.
