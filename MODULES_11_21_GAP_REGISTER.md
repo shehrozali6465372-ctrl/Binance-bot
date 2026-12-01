@@ -3243,3 +3243,9 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Remaining: accepted-event-key and deduplication memory remains history-sized; legacy list wrappers materialize full outputs; owner policy and snapshot semantics remain open. No production DB migration/live provider operation. See Master Audit Section 431.
 - Focused on-chain suite after reorg keyset changes: **550 tests, 0 failures/errors, 30 skipped**; hosted PostgreSQL migration 0011 and real reorg integration remain pending.
 - Final local regression after reorg keyset changes: full repository suite **1,629 tests, 0 failures/errors, 90 skipped**; focused on-chain suite **550 tests, 0 failures/errors, 30 skipped**; compileall/diff check PASS.
+
+
+## 2026-12-02 — hosted CI and runtime config inventory
+
+- PR head `f1ea22e8a62057ae6df120f810e028446e5dba9c`: Module 9 Safe Validation PASS (447 tests); Phase 1 PASS (1,629 mocked tests / 90 skipped + 205 isolated PostgreSQL tests). Migration chain through 0011 and real 237-page reorg integration passed. PR #14 remains open/draft/unmerged.
+- Exact Module 9 provider/signer names are not present in repository Actions secret/variable inventory. Existing Binance API keys and CMS HMAC material are not interchangeable; existing `POSTGRES_DSN` is not presumed safe for Module 9. No values read; no live provider/DB operation.
