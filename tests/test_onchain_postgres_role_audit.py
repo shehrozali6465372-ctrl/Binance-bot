@@ -1,0 +1,175 @@
+import unittest
+import sys
+import types
+from unittest.mock import patch
+
+import scripts.audit_onchain_postgres_roles as role_audit
+
+from scripts.audit_onchain_postgres_roles import (
+    ASSOCIATION_TABLES, audit_association_role_boundary, open_postgres_readonly,
+)
+
+
+class FakeResult:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchall(self):
+        return self.rows
+
+    def fetchone(self):
+        return self.rows[0]
+
+
+class FakeConnection:
+    def __init__(self, *, owner="schema_migrator", update=False, delete=False,
+                 truncate=False, member=False, missing=(), can_create=False,
+                 references=False, trigger=False, sequence_update=False,
+                 schema_usage=True, sequence_usage=True, sequence_select=True,
+                 missing_privileges=()):
+        self.owner = owner
+        self.update = update
+        self.delete = delete
+        self.truncate = truncate
+        self.member = member
+        self.missing = set(missing)
+        self.can_create = can_create
+        self.references = references
+        self.trigger = trigger
+        self.sequence_update = sequence_update
+        self.schema_usage = schema_usage
+        self.sequence_usage = sequence_usage
+        self.sequence_select = sequence_select
+        self.missing_privileges = set(missing_privileges)
+        self.queries = []
+
+    def execute(self, query, params):
+        self.queries.append((query, params))
+        if "FROM pg_roles" in query:
+            return FakeResult([{"rolname": name} for name in params[0] if name not in self.missing])
+        if "pg_has_role" in query:
+            return FakeResult([{"is_member": self.member}])
+        if "has_schema_privilege" in query:
+            return FakeResult([{"can_usage": self.schema_usage, "can_create": self.can_create}])
+        if "c.relkind = 'S'" in query:
+            return FakeResult([
+                {"sequence_name": name, "owner": self.owner,
+                 "can_usage": self.sequence_usage, "can_select": self.sequence_select,
+                 "can_update": self.sequence_update}
+                for name in role_audit.AUDIT_SEQUENCES if name not in self.missing
+            ])
+        if "FROM pg_class" in query:
+            rows = []
+            update_tables = {"publication_attempts", "publication_quota_reservations",
+                             "publication_media_upload_intents", "layer1_onchain_worker_leases",
+                             "layer1_runs"}
+            delete_tables = {"layer1_onchain_worker_leases", "layer1_run_lease"}
+            for table in params[-1]:
+                if table in self.missing:
+                    continue
+                privileges = role_audit.REQUIRED_TABLE_PRIVILEGES[table]
+                rows.append({
+                    "table_name": table, "owner": self.owner,
+                    "can_select": "SELECT" in privileges and "SELECT" not in self.missing_privileges,
+                    "can_insert": "INSERT" in privileges and "INSERT" not in self.missing_privileges,
+                    "can_update": self.update or table in update_tables,
+                    "can_delete": self.delete or table in delete_tables,
+                    "can_truncate": self.truncate,
+                    "can_references": self.references,
+                    "can_trigger": self.trigger,
+                })
+            return FakeResult(rows)
+        raise AssertionError("unexpected SQL")
+
+
+class OnChainPostgresRoleAuditTests(unittest.TestCase):
+    def test_role_audit_scope_includes_publication_and_media_tables(self):
+        required = {
+            "publication_attempts", "publication_authorizations",
+            "publication_quota_reservations", "publication_media_upload_intents",
+            "publication_media_upload_receipts", "publication_acceptance_receipts",
+            "posts", "post_analytics", "layer1_run_lease", "layer1_runs",
+        }
+        self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
+
+    def test_accepts_distinct_owner_and_read_append_only_application_role(self):
+        connection = FakeConnection()
+        report = audit_association_role_boundary(
+            connection, migration_role="schema_migrator", application_role="onchain_app",
+        )
+        self.assertEqual(report["status"], "PASS")
+        self.assertEqual(len([row for row in report["tables"] if "table" in row]), len(role_audit.AUDIT_TABLES))
+        self.assertTrue(all(row["status"] == "PASS" for row in report["tables"]))
+        self.assertTrue(any("has_table_privilege" in query and "TRUNCATE" in query for query, _ in connection.queries))
+        self.assertTrue(any("has_sequence_privilege" in query for query, _ in connection.queries))
+
+    def test_rejects_application_role_with_update_delete_or_truncate(self):
+        for privilege in ("update", "delete", "truncate"):
+            with self.subTest(privilege=privilege):
+                connection = FakeConnection(**{privilege: True})
+                report = audit_association_role_boundary(
+                    connection, migration_role="schema_migrator", application_role="onchain_app",
+                )
+                self.assertEqual(report["status"], "FAIL")
+                self.assertTrue(any(row["status"] == "FAIL" for row in report["tables"]))
+
+    def test_rejects_missing_runtime_table_or_sequence_privileges(self):
+        for connection in (FakeConnection(missing_privileges=("SELECT",)),
+                           FakeConnection(sequence_usage=False),
+                           FakeConnection(sequence_select=False),
+                           FakeConnection(schema_usage=False)):
+            report = audit_association_role_boundary(
+                connection, migration_role="schema_migrator", application_role="onchain_app",
+            )
+            self.assertEqual(report["status"], "FAIL")
+
+    def test_rejects_wrong_table_owner_and_owner_role_membership(self):
+        for connection in (FakeConnection(owner="onchain_app"), FakeConnection(member=True),
+                           FakeConnection(can_create=True), FakeConnection(sequence_update=True),
+                           FakeConnection(references=True), FakeConnection(trigger=True)):
+            report = audit_association_role_boundary(
+                connection, migration_role="schema_migrator", application_role="onchain_app",
+            )
+            self.assertEqual(report["status"], "FAIL")
+
+    def test_postgres_connection_is_set_read_only_and_closed_on_setup_failure(self):
+        class Connection:
+            def __init__(self, fail=False): self.statements = []; self.closed = False; self.fail = fail
+            def execute(self, statement):
+                self.statements.append(statement)
+                if self.fail: raise RuntimeError("read-only setup failed")
+            def close(self): self.closed = True
+        connection = Connection()
+        fake = types.ModuleType("psycopg")
+        fake.connect = lambda *args, **kwargs: connection
+        rows = types.ModuleType("psycopg.rows")
+        rows.dict_row = object()
+        with patch.dict(sys.modules, {"psycopg": fake, "psycopg.rows": rows}):
+            self.assertIs(open_postgres_readonly("postgresql://example.invalid/db"), connection)
+        self.assertEqual(connection.statements, ["SET TRANSACTION READ ONLY"])
+        self.assertFalse(connection.closed)
+        failed = Connection(fail=True)
+        fake = types.ModuleType("psycopg")
+        fake.connect = lambda *args, **kwargs: failed
+        rows = types.ModuleType("psycopg.rows")
+        rows.dict_row = object()
+        with patch.dict(sys.modules, {"psycopg": fake, "psycopg.rows": rows}):
+            with self.assertRaisesRegex(RuntimeError, "read-only setup failed"):
+                open_postgres_readonly("postgresql://example.invalid/db")
+        self.assertTrue(failed.closed)
+
+    def test_rejects_same_or_missing_roles_before_table_inspection(self):
+        connection = FakeConnection(missing=("missing",))
+        with self.assertRaisesRegex(ValueError, "must be distinct"):
+            audit_association_role_boundary(
+                connection, migration_role="same", application_role="same",
+            )
+        with self.assertRaisesRegex(ValueError, "do not exist"):
+            audit_association_role_boundary(
+                connection, migration_role="missing", application_role="onchain_app",
+            )
+        self.assertFalse(any("FROM pg_class" in query for query, _ in connection.queries))
+
+
+if __name__ == "__main__":
+    unittest.main()
