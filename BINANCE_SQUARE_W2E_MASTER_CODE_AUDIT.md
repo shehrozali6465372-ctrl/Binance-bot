@@ -941,7 +941,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-LLM-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — mandatory operator byte cap, bounded incremental read, Content-Length precheck and chunked overflow guard; no live provider acceptance |
 | AUD-EDITORIAL-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — typed and legacy generic brief hashes recomputed on save/read; dedicated disposable PostgreSQL tamper acceptance passed in 55/55 publication suite |
 | AUD-EVID-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — CMS worker/importer and Spot pair receipt paths exist with hosted acceptance on unmerged PRs; CMS receipt is not propagated into downstream EvidenceRecord; provider-origin trust, production key custody/deployment and Module 9 response provenance remain open |
-| AUD-EVID-002 | MEDIUM | OPEN — CMS worker `ON CONFLICT(content_hash) DO NOTHING` cannot attach a new receipt to an existing legacy NULL-receipt row; duplicate replay is silently ignored, so the row remains permanently untrusted without a separate repair/replay path |
+| AUD-EVID-002 | MEDIUM | FIXED IN PR #2 / PR #14 BRANCHES; HOSTED POSTGRESQL CI VERIFIED — append-only receipt-observation ledger supports idempotent legacy duplicate re-attestation, preserves conflicting receipts for audit, and importer fails closed on ambiguity; production deployment/key custody and AUD-ANN-001 feed replay/coverage remain open |
 | AUD-EVID-003 | MEDIUM | CONFIRMED SYNTHETIC ADAPTER + RESTORATION REPRODUCTION / OPEN — caller-constructed CoinGecko market/trending records can receive verifier provenance based only on provider/endpoint labels; persisted proof restoration reissues trust without an authenticated source receipt; registry SHA-256 is integrity-only, not authenticity |
 | AUD-PUB-003 | MEDIUM | LOCALLY REMEDIATED / ACCEPTANCE PENDING — SQLite and PostgreSQL validation persistence now require exact verifier-approved claim IDs to match the persisted draft claim set; PostgreSQL runtime acceptance still required |
 | AUD-IMG-002 | MEDIUM | PARTIALLY REMEDIATED / OPEN — upload-time latest visual PASS recheck added; atomic race between ledger check and remote upload remains, pending bounded lease/acceptable-race policy and PostgreSQL runtime acceptance |
@@ -1028,7 +1028,7 @@ Reasons production readiness cannot be approved:
 | M1 Configuration / orchestration | PARTIAL | Runtime wiring and lease behavior reviewed; broader end-to-end failure matrix pending |
 | M2 Market data intelligence | PARTIAL | AUD-MKT-001 metric semantics fixed locally; AUD-MARKET-001 historical baseline gap remains open |
 | M3 Binance listing eligibility | PARTIAL | Full provider/source proof and runtime acceptance not certified |
-| M4 Announcement intelligence | PARTIAL | `AUD-ANN-001` replay/backfill and read-only DB role evidence missing |
+| M4 Announcement intelligence | PARTIAL | `AUD-EVID-002` append-only receipt-observation recovery is implemented and hosted PostgreSQL CI verified on PR #2/#14; `AUD-ANN-001` historical replay/backfill, production worker/key deployment and feed completeness remain open |
 | M5 Trend intelligence | PARTIAL | one-shot wiring restored; provider coverage, trend provenance and production acceptance remain unverified |
 | M6 Candidate discovery | NOT VERIFIED | Full module and cross-layer behavior not completed |
 | M7 Relevance / scoring | PARTIAL | `AUD-SCORE-001` fallback heuristic removed locally; Skills Hub policy/provider path and broader module acceptance remain unverified |
@@ -8919,3 +8919,36 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Added `scripts/audit_media_ticket_key_usage.py` and 6 tests. It counts persisted encrypted ticket rows by `ticket_key_id`/state, checks embedded key-ID consistency and AES-256-GCM envelope shape, compares persisted IDs with configured IDs, and reports rows still using a retiring key. No ciphertext/plaintext or key material is emitted.
 - Disposable `binance_onchain_test` inventory under strict TLS: zero persisted encrypted tickets, zero key IDs, zero malformed/mismatched envelopes. The test key ID `integration-test-v1` has zero rows in this database only. `full_retirement_proven` remains false because backup/PITR/archive copies and restore acceptance are outside this inventory.
 - Combined focused tests: **50 passed** across role/migration/key-inventory and media ticket/recovery suites. The combined strict-TLS read-only audit returned role FAIL on the disposable role pair, migration ledger FAIL (18/19 exact matches, one source-only 0008, one orphaned historical 0002, zero checksum mismatches), and media-ticket inventory PASS with zero encrypted tickets in this disposable database. No production key owner/custodian, secret provisioning, backup/restore, rotation, retirement or production database operation was performed.
+
+
+## Section 400 — AUD-EVID-002 append-only CMS receipt observations and hosted PostgreSQL closure (2026-12-01)
+
+**Disposition: CODE-LEVEL FINDING FIXED IN EXISTING PR #2 / PR #14 BRANCHES; EXACT-HEAD HOSTED POSTGRESQL, NODE AND PYTHON CI PASS; PRs OPEN/UNMERGED; PRODUCTION GATES REMAIN OPEN.**
+
+### Root cause and implementation
+- Closed the Section 140 duplicate-upgrade defect without mutating an existing normalized event row or overwriting an already-persisted event receipt.
+- Added additive migration `003_receipt_observations` and table `binance_announcement_receipt_observations`. Each observation binds an HMAC signature/observation ID to `event_id`, `source_id`, `content_hash`, and the exact receipt JSON. The primary key `(content_hash, observation_id)` makes an exact replay idempotent while retaining distinct conflicting receipts for audit. The event foreign key uses `ON DELETE RESTRICT`.
+- Migration backfills structurally valid non-NULL legacy `ingestion_receipt` envelopes into the observation ledger. It does not update legacy event rows; importer-side HMAC verification remains mandatory.
+- Worker duplicate handling now resolves only the existing event identity and persisted `observed_at`. A valid new receipt can be appended for a legacy event whose event-level receipt is NULL. Exact duplicate observations return no second insert. Distinct receipts are retained rather than silently replacing the first event-level receipt.
+- Since `observed_at` is part of the signed payload but excluded from the stable content hash, duplicate replay re-signs through a receipt factory against the original persisted observation timestamp. If a changed timestamp is presented without a receipt factory, the transaction fails closed. This preserves exact event binding across replay.
+- Worker privileges are column-scoped: event identity reads only (`id`, `content_hash`, `source_id`, `observed_at`), receipt-ledger INSERT plus SELECT of conflict-key columns only (`content_hash`, `observation_id`), and no receipt JSON read or observation UPDATE/DELETE. Importer receives SELECT on both ledgers and no write access. Runtime initialization checks the exact columns it uses.
+- Layer 1 importer now joins the append-only observation ledger to the exact event identity, requires exactly one observation, requires the observation ID to equal the signed receipt signature, and verifies the receipt HMAC and expected authority/key policy. Missing observations are excluded; multiple/conflicting observations fail closed and are counted untrusted. The legacy event-level receipt column is not accepted as sole proof.
+
+### TDD and verification
+- CMS worker commit `29efc7c808d07fabaaebaac612fe9695cf1bea47` was pushed to PR #2, then the first hosted run **46629552938** exposed one PostgreSQL-only test assertion mismatch: PostgreSQL returns `COUNT(*) OVER (...)` as a bigint string (`"1"`), while the test compared it strictly to numeric `1`. Mocked Node and Python jobs passed; the real PostgreSQL role/TLS job correctly failed on this test assertion.
+- Corrected the test to compare `Number(observation_count)`, without weakening the production query or database assertion. Follow-up commit `15ba4f2f1ede1782c4b847b7016be396182aa736` was pushed normally to the existing PR #2 branch.
+- Exact PR #2 head GitHub Actions run **46630169257** (run 128) completed SUCCESS:
+  - `postgres-security-integration`: PASS; ephemeral PostgreSQL 16 with TLS, dedicated migration/worker/importer roles, migrations 001–003, least-privilege checks, duplicate/legacy/conflict receipt tests and TLS hostname verification. Test summary: **69 passed, 0 failed, 0 skipped**.
+  - `mocked-announcement-tests`: PASS.
+  - `python-layer1-tests`: PASS.
+- CMS worker local `npm test`: **68 passed, 0 failed, 1 skipped** (the database-gated test is exercised in hosted PostgreSQL CI). Python focused importer suite: **19 tests, 0 failures, 4 skipped** locally because the local disposable PostgreSQL DSN is unavailable; hosted PR #2 Python suite passed.
+- Layer 1 importer implementation commit `6469b57d34974e7ba37916f7840f6ad1cd3877b7` is the exact head of PR #14. Its hosted run **46629473142** (Phase 1 Safety Tests) and run **46629473180** (CMS worker tests) both completed SUCCESS. The PR #14 importer code and tests are therefore hosted-CI verified on the exact current head.
+- `git diff --check`, Python `compileall`, CMS worker Node tests and targeted importer tests passed. Local PostgreSQL was unavailable; all real PostgreSQL execution cited here occurred only in the ephemeral GitHub Actions service container.
+
+### Branch state, limits and disposition
+- PR #2 remains OPEN / UNMERGED at `15ba4f2f1ede1782c4b847b7016be396182aa736`; PR #14 remains OPEN / UNMERGED at `6469b57d34974e7ba37916f7840f6ad1cd3877b7`. No PR was merged, retargeted or marked ready.
+- No production database or Neon connection, production migration, secret/key read or provisioning, Render setting/deployment, live CMS feed, Binance API account operation, media upload or Square publication occurred.
+- **AUD-EVID-002 is FIXED in the two existing PR branches and hosted PostgreSQL CI verified.** This is not proof of production rollout or complete announcement coverage.
+- **AUD-EVID-001 remains PARTIALLY REMEDIATED / OPEN:** worker HMAC is an application-boundary attestation, not a Binance-origin signature; production key custody/provisioning and worker deployment are unverified; receipt propagation into downstream `AnnouncementEvidence` and owner-approved source-authority policy remain open.
+- **AUD-ANN-001 remains HIGH / OPEN:** no official historical replay/backfill guarantee or complete feed coverage has been established. The observation ledger repairs only events the worker actually observes again; it does not recreate missed historical events.
+- Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Do not infer production readiness from this code-level closure or hosted CI.
