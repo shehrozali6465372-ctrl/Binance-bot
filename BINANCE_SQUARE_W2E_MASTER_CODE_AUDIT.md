@@ -8883,3 +8883,21 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Step-level inspection of both runs confirms Python source compilation, mocked publication-safety tests, isolated database target verification before migrations, real PostgreSQL adapter/recovery integration step, and PostgreSQL container cleanup all completed successfully. This is hosted isolated-CI evidence, not production database acceptance.
 - PR #14 metadata independently rechecked: OPEN / DRAFT / UNMERGED; head branch layer-1/module9-onchain-continuation at 68b76fa3a1a4083d7d524b805d2b541f5b7027f2; base layer-1/module9-onchain-intelligence unchanged at 3afed37192b66c57aba2f17ba841a84a60227cda; 163 changed files. PR #12/#13 remain untouched. PR #14 body still contains older verification prose; no body or draft-state change was made.
 - No application source/schema, production DB/migration, secret, Render configuration/deployment, live provider request, media PUT, Square publication, Cron enablement, recovery activation, PR merge, ready-for-review transition or main-branch change occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+### Section 396 — PostgreSQL migration-ledger and role-attribute audit (2026-12-01)
+
+**Disposition: PREFLIGHT TOOLING IMPLEMENTED; DISPOSABLE TARGET FAILS ROLE ACCEPTANCE; PRODUCTION GATES OPEN.**
+
+- Added `scripts/audit_postgres_migration_ledger.py` and 5 tests. It compares both checked-in migration directories with the shared `layer1_schema_migrations` ledger, checks SHA-256 checksums, and reports missing, orphaned, duplicate and mismatched entries without writing.
+- Disposable `binance_onchain_test` result: 19 ledger rows, 19 source migrations, 18 exact matches, zero checksum mismatches, one source-only `0008_project_domain_association_events.sql`, and one orphan ledger row `0002_onchain_worker_leases.sql` with no checked-in source file. The corresponding legacy table still exists but no current code references it. Do not invent historical SQL or rewrite ledger checksums.
+- Expanded role audit to 28 tables, 8 sequences, role flags (`SUPERUSER`, `CREATEDB`, `CREATEROLE`, `BYPASSRLS`), ownership, runtime grants, schema access, migrator membership and immutable-table boundaries. The association-events table and legacy worker-leases table receive no runtime privileges until a current consumer exists.
+- Disposable role audit with current table owner `binance_bot_staging_owner` and `binance_announcement_worker` returned FAIL: owner role has CREATEDB/CREATEROLE/BYPASSRLS; runtime role has no table/sequence grants; association-events table is absent. This is not production-role acceptance.
+- Added draft `POSTGRES_PRODUCTION_MIGRATION_PLAN.md` and `POSTGRES_ROLE_PRIVILEGE_MATRIX.md`. Focused tests: role audit 8 passed; migration-ledger audit 5 passed. Full suite: 1,543 passed, 80 skipped; 16 targeted real PostgreSQL tests were separately passed under strict TLS. No production changes.
+
+### Section 397 — Live Binance Spot public provider check (2026-12-01)
+
+**Disposition: PARTIAL PASS — ONE PUBLIC READ-ONLY PROVIDER PATH.**
+
+- Repository provider path `_get_binance_listed(force_refresh=True)` successfully retrieved and parsed the public Binance Spot exchange-info response: 532 eligible base assets and 532 verified Spot pairs.
+- Using a fresh ephemeral 32-byte HMAC key in process memory only, the code generated 532 source-ingestion receipts; a sample receipt verified for authority `binance_spot_exchange_info`. No production key or account credential was used, and the ephemeral key was not persisted.
+- This advances blocker #24 for the single public Spot exchange-info path and blocker #25 for source-ingestion receipt signing/verification only. Other provider paths, durable provider-acceptance receipt, authorization snapshot live proof, production key custody, live media upload, production-like DB acceptance and Square publication remain open.

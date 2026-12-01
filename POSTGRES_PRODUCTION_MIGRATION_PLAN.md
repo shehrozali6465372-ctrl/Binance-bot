@@ -1,0 +1,77 @@
+# PostgreSQL Production Migration Plan — Draft / No-Go
+
+**Scope:** `layer1/migrations/postgresql/` and `layer1/migrations/publication_postgresql/`  
+**Status:** Static preflight documented; production target, backup/PITR, migration owner, runtime role, maintenance window and execution approval remain OPEN.  
+**Safety boundary:** This document is a plan, not authorization to connect to or mutate production.
+
+## 1. Migration topology and ordering
+
+- There are two independently ordered migration directories: on-chain PostgreSQL and publication PostgreSQL.
+- Both use the shared `layer1_schema_migrations(version, checksum, applied_at)` ledger.
+- The runner sorts each directory's `NNNN_*.sql` files lexicographically, takes a transaction-scoped advisory lock, and applies all pending files in that directory in one transaction. Existing version rows are accepted only when the stored SHA-256 matches the checked-in file.
+- Run the read-only migration-ledger audit across both directories before any apply. Do not edit an already-applied migration to make the checksum pass; use a new forward migration.
+
+## 2. Current disposable-branch evidence (not production evidence)
+
+Read-only audit target: Neon project `Binance-bot-production`, non-default branch `module9-pg-lease-fencing-disposable`, database `binance_onchain_test`.
+
+- Checked-in source migrations: 19 total (9 on-chain, 10 publication).
+- Ledger rows: 19 total.
+- Exact source/ledger matches: 18; checksum mismatches: 0.
+- Source migration missing from ledger: `0008_project_domain_association_events.sql`.
+- Orphan ledger entry with no checked-in source file: `0002_onchain_worker_leases.sql` (historical checksum remains in ledger; do not reconstruct or rewrite it from guesswork).
+- The corresponding legacy table `layer1_onchain_worker_leases` still exists on the disposable branch, but current checked-in source code does not reference it. Treat it as legacy and retain it until a separately approved decommission plan exists.
+- Publication migrations `0001_publication_storage.sql` and `0002`–`0010` are present in the ledger with matching source checksums. On-chain `0009_solana_quarantine_keyset_index.sql` is present; on-chain `0008` is not.
+- This branch is not a production clone. These results must not be represented as production schema acceptance.
+
+## 3. Migration-specific risk review
+
+| Migration | Change | Preflight / lock consideration |
+|---|---|---|
+| Publication `0001` | Creates event, research, draft, publication, posts, analytics, metrics and runs tables; adds analytics columns | Verify existing table definitions and index names before apply. Regular `CREATE INDEX` and `ALTER TABLE` can acquire locks. |
+| Publication `0005` | Adds validation sequences, sequence columns/defaults, ownership, unique and chronology indexes | Historical rows intentionally remain `NULL`; sequence defaults affect new rows. Index creation is not `CONCURRENTLY`. |
+| Publication `0006`–`0008` | Adds media upload receipts, acceptance receipts and durable upload intents | Confirm table absence/presence and foreign-key dependencies; verify no conflicting manually created objects. |
+| Publication `0009` | Replaces media-intent state check and adds encrypted-ticket envelope / PUT acknowledgement columns and constraints | Constraint validation scans existing rows and may lock the table. Confirm all existing rows satisfy the new checks. |
+| Publication `0010` | Adds terminal `FAILED` state, `failure_code`, `failed_at`, and failure-state constraint; updates PUT-ack check | Confirm legacy rows have null failure fields and no malformed encrypted-ticket envelope. Check table size and lock window. |
+| On-chain `0005` | Replaces Solana journal check and creates quarantine table/index | Validate existing journal rows against the replacement check before the maintenance window. |
+| On-chain `0006` | Drops and re-adds the ingestion-page foreign key | Re-adding the FK validates existing rows and may scan/lock the table. Preflight orphan rows first. |
+| On-chain `0007` | Creates project-domain association registry and index | Verify source/ledger checksum and existing object names. |
+| On-chain `0008` | Creates append-only association event table/index and revokes UPDATE/DELETE from PUBLIC | Currently source-only on the disposable branch. Requires separate explicit migration approval and postflight role verification. |
+| On-chain `0009` | Drops old pending-quarantine index and creates keyset index | Index replacement is not `CONCURRENTLY`; assess table size, write load, disk headroom and lock duration. |
+
+## 4. Required preflight before production execution
+
+1. Owner approves the exact production project, branch, database name, host and schema. The candidate `binance_publisher_production` must not be silently replaced with `binance_bot_production`.
+2. Record the exact release SHA and the two migration-directory checksums; run `scripts/audit_postgres_migration_ledger.py` read-only and require no unexplained missing/orphan/checksum findings.
+3. Confirm production migration-owner and application-runtime role identities; run `scripts/audit_onchain_postgres_roles.py` read-only with those exact role names. The application role must not own tables, be a member of the migration owner, create in the schema, or hold superuser/CREATEDB/CREATEROLE/BYPASSRLS.
+4. Verify current database size, largest target tables/indexes, row counts, relevant constraints, FK orphans, sequence ownership, available disk, connection count and long-running transactions.
+5. Confirm Neon PITR retention and select a named restore point. Create a production-derived disposable branch from that point and rehearse the complete migration set there.
+6. Perform a restore drill from the selected restore point and verify application-level reads, publication receipts, media intent/receipt invariants, event lifecycle and on-chain checkpoints.
+7. Measure lock duration and migration runtime on the production-derived clone. Confirm maintenance window, `lock_timeout`, `statement_timeout`, application quiescence and rollback/forward-fix operator.
+8. Verify the proxy-to-PostgreSQL backend TLS boundary independently; client-to-proxy `verify-full` is not proof of backend encryption.
+9. Capture a before-state snapshot: migration ledger/checksums, schema inventory, table/sequence owners and grants, key encrypted-ticket inventory, and relevant row counts.
+
+## 5. Execution sequence (only after approvals)
+
+1. Announce maintenance window; stop publication/recovery writers and confirm no in-flight publication or media recovery work.
+2. Confirm backup/PITR point and restore operator; keep the recovery Cron disabled.
+3. Connect only to the owner-approved production target using the approved migration identity and strict TLS verification.
+4. Re-run read-only target guard and migration-ledger audit immediately before execution.
+5. Apply the on-chain migration directory and publication migration directory as separately recorded transactions under the runner's advisory lock, in the approved order. Do not execute the missing/orphaned historical migration by guessing its SQL.
+6. Capture the exact applied migration list, checksums, transaction result and lock/runtime evidence.
+7. Run postflight migration-ledger, role/privilege, constraint, index, sequence, TLS and application acceptance checks.
+8. Resume only the approved application services. Keep recovery disabled until its separate operational gates and activation approval are complete.
+
+## 6. Rollback / forward-fix policy
+
+- There are no checked-in down migrations. Do not promise an automatic rollback.
+- Before execution, the migration operator must document whether recovery is a PITR restore, a forward-fix migration, or a separately rehearsed manual reversal for each change.
+- If a migration fails inside the runner transaction, confirm transaction rollback and unchanged ledger before retrying.
+- If a migration commits but postflight fails, stop writers and use the approved forward-fix or PITR restore procedure. Never delete ledger rows or edit checksums to force a retry.
+- The legacy orphan ledger entry `0002_onchain_worker_leases.sql` must be resolved using its archived source or an explicit owner-approved historical-baseline record; do not fabricate its contents.
+
+## 7. Go/no-go gates
+
+**NO-GO until all are evidenced:** exact production target approval; migration and runtime role separation; complete privilege matrix; clean migration ledger reconciliation or accepted historical baseline; PITR/restore drill; lock/downtime plan; rollback/forward-fix plan; migration operator; independent backend-TLS evidence; postflight integration acceptance.
+
+The existing disposable PostgreSQL acceptance (16 publication/media tests under `sslmode=verify-full` and `channel_binding=require`) is useful evidence but does not close production approval, production migration, live media upload or Square publication gates.

@@ -10,9 +10,10 @@ import argparse
 import json
 import os
 
-ASSOCIATION_TABLES = (
-    "layer1_onchain_project_domain_associations",
+ASSOCIATION_TABLES = ("layer1_onchain_project_domain_associations",)
+UNUSED_TABLES = (
     "layer1_onchain_project_domain_association_events",
+    "layer1_onchain_worker_leases",
 )
 PUBLICATION_TABLES = (
     "layer1_event_lifecycle",
@@ -40,7 +41,7 @@ PUBLICATION_TABLES = (
 )
 LEASE_TABLES = ("layer1_run_lease",)
 LEASE_DELETE_ALLOWED = set(LEASE_TABLES)
-AUDIT_TABLES = ASSOCIATION_TABLES + PUBLICATION_TABLES + LEASE_TABLES + ("layer1_runs", "layer1_schema_migrations")
+AUDIT_TABLES = ASSOCIATION_TABLES + PUBLICATION_TABLES + LEASE_TABLES + UNUSED_TABLES + ("layer1_runs", "layer1_schema_migrations")
 AUDIT_SEQUENCES = (
     "content_draft_validation_sequence_seq", "layer1_event_transitions_transition_id_seq",
     "metrics_id_seq", "post_analytics_id_seq", "posts_id_seq",
@@ -48,6 +49,7 @@ AUDIT_SEQUENCES = (
 )
 REQUIRED_TABLE_PRIVILEGES = {
     **{name: {"SELECT", "INSERT"} for name in ASSOCIATION_TABLES},
+    **{name: set() for name in UNUSED_TABLES},
     "layer1_event_lifecycle": {"SELECT", "INSERT", "UPDATE"},
     "layer1_event_revisions": {"SELECT", "INSERT"},
     "layer1_event_transitions": {"SELECT", "INSERT"},
@@ -93,11 +95,12 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         raise ValueError("migration-owner and application roles must be distinct")
 
     roles = connection.execute(
-        "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)",
+        "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolcanlogin "
+        "FROM pg_roles WHERE rolname = ANY(%s)",
         ([migration_role, application_role],),
     ).fetchall()
-    existing = {row["rolname"] for row in roles}
-    missing = sorted({migration_role, application_role} - existing)
+    role_info = {row["rolname"]: dict(row) for row in roles}
+    missing = sorted({migration_role, application_role} - set(role_info))
     if missing:
         raise ValueError("required PostgreSQL role(s) do not exist: " + ", ".join(missing))
 
@@ -134,6 +137,14 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
     ).fetchall()
     by_name = {row["table_name"]: dict(row) for row in rows}
     findings = []
+    for role_name in (migration_role, application_role):
+        role = role_info[role_name]
+        for flag in ("rolsuper", "rolcreatedb", "rolcreaterole", "rolbypassrls"):
+            if role[flag]:
+                findings.append({
+                    "status": "FAIL",
+                    "violation": f"ROLE_HAS_ELEVATED_PRIVILEGE:{role_name}:{flag}",
+                })
     for table in AUDIT_TABLES:
         row = by_name.get(table)
         if row is None:
@@ -225,6 +236,16 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         "mode": "READ_ONLY_ROLE_ACCEPTANCE_AUDIT",
         "migration_role": migration_role,
         "application_role": application_role,
+        "role_attributes": {
+            name: {
+                "superuser": bool(role_info[name]["rolsuper"]),
+                "createdb": bool(role_info[name]["rolcreatedb"]),
+                "createrole": bool(role_info[name]["rolcreaterole"]),
+                "bypassrls": bool(role_info[name]["rolbypassrls"]),
+                "can_login": bool(role_info[name]["rolcanlogin"]),
+            }
+            for name in (migration_role, application_role)
+        },
         "application_is_member_of_migration_role": bool(can_assume_owner),
         "application_can_use_schema": bool(schema_usage),
         "application_can_create_in_schema": bool(schema_create),
