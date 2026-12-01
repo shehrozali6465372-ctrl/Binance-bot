@@ -687,3 +687,30 @@ This section supersedes earlier status/gap statements above where they conflict.
 ### Safety record
 - Research and read-only Render inspection only. No application source, workflows, database, secrets, variables, PR state, deployment, or Square publisher was modified.
 - No real Binance Square post was published.
+
+## Progress update — current-head CI and Render health-check configuration review (2026-12-01 UTC)
+
+### GitHub current-head CI
+- Feature branch HEAD: cca2449991fd6f24ccc5ca3c28dd6357cd47d9ca.
+- Workflow run 46543379463 completed SUCCESS on this exact SHA.
+- All three jobs passed: mocked-announcement-tests, postgres-security-integration, python-layer1-tests.
+- PR #2 remains OPEN, Draft, unmerged.
+- This is automated CI validation only; no live CMS ingestion workflow was run.
+
+### Render service health-check configuration
+- Re-read Render service configuration in the confirmed 3rd Render 3500 workspace.
+- Service remains active/not suspended, Free Web Service, Singapore, one instance; auto-deploy on commit.
+- The service's Render healthCheckPath field is empty. The application implements GET /health and README instructs configuring /health, but Render-level health checking is not currently configured.
+- Public HTTP retrieval of /health was not available through the web fetch route, and Render request-log query returned no request logs in the available sample. Therefore external HTTP health-check success remains UNVERIFIED.
+- Render application log sample still contains heartbeat pongs through 2026-12-01T00:12:26Z; heartbeat is not proof of event receipt or persistence.
+- No Render setting was changed. Do not set healthCheckPath or trigger a redeploy without explicit authorization because service updates can initiate deployment/restart.
+
+### Source review and current blockers
+- Reviewed receipts.js, worker.js, worker lifecycle tests, scheduled workflow tests, and README. Receipt signing configuration is validated by the bounded GitHub ingestion workflow before connecting; the Render worker can still run in degraded/untrusted mode if receipt signing configuration is absent, as documented for local/offline use.
+- No code change was made because Render-side receipt configuration is not inspectable and switching production behavior to fail-closed without confirming runtime environment/compatibility would risk an unplanned outage.
+- Required human-managed configuration still unresolved: active receipt key ID variable, keyring JSON content validity, exact worker-role BINANCE_ANNOUNCEMENT_DATABASE_URL secret, and Render runtime environment configuration.
+- Do not run workflow_dispatch until those values are configured and validated. Do not substitute importer-role ANNOUNCEMENT_DATABASE_URL for the worker role.
+
+### Safety record
+- Read-only GitHub/Render review only. No code, secrets, variables, workflow, database, deployment, service settings, PR state, or Square publisher was modified.
+- No real Binance Square post was published.
