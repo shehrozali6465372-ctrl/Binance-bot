@@ -989,6 +989,11 @@ class PostgresPublicationStore:
         ).fetchall()
         if not revisions or not transitions:
             raise ValueError("event lifecycle snapshot has no durable revision/transition history")
+        # SQLite snapshots are an untrusted mirror input, not verifier proof.
+        # Do not let a manually edited/caller-controlled SQLite ledger mint a
+        # terminal PostgreSQL lifecycle state through this synchronization path.
+        for transition in transitions:
+            _require_event_terminal_proof_contract(transition[1])
         with self.conn.transaction():
             self.conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("event-lifecycle:" + event_id,))
             current = self.conn.execute("SELECT * FROM layer1_event_lifecycle WHERE event_id=%s FOR UPDATE", (event_id,)).fetchone()
@@ -2196,6 +2201,17 @@ _EVENT_TRANSITIONS = {
     "STALE": {"UNDER_VERIFICATION"}, "RESOLVED": {"UNDER_VERIFICATION"},
     "DISPUTED": {"UNDER_VERIFICATION", "RESOLVED", "WITHDRAWN"}, "WITHDRAWN": set(),
 }
+_EVENT_TERMINAL_PROOF_STATES = {"RESOLVED", "WITHDRAWN"}
+
+
+def _require_event_terminal_proof_contract(state: str) -> None:
+    if state in _EVENT_TERMINAL_PROOF_STATES:
+        raise ValueError(
+            "RESOLVED/WITHDRAWN lifecycle transitions require a verifier-issued "
+            "event-scoped resolution/withdrawal proof; no direct or mirrored "
+            "terminal transition is permitted"
+        )
+
 MAX_EVENT_REVISION_PAYLOAD_BYTES = 256 * 1024
 MAX_EVENT_REVISION_DEPTH = 64
 MAX_EVENT_REVISION_NODES = 10_000
@@ -2284,6 +2300,7 @@ def validate_event_lifecycle_input(
         raise ValueError("invalid event lifecycle state or transition")
     if state not in _EVENT_TRANSITIONS[from_state]:
         raise ValueError("illegal event lifecycle transition")
+    _require_event_terminal_proof_contract(state)
     if not isinstance(evidence_refs, (list, tuple)) or not evidence_refs or any(not isinstance(v, str) or not v.strip() for v in evidence_refs):
         raise ValueError("event evidence references must be a non-empty finite list")
     try:

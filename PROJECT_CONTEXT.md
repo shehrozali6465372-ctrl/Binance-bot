@@ -1,3 +1,14 @@
+# 2026-12-01 continuation — AUD-LIFE-001 lower-level terminal transition bypass closed
+
+- Found a second lifecycle trust-boundary bypass beneath the already-hardened SQLite/PostgreSQL `EventLifecycleStore.observe()` APIs: `PostgresPublicationStore.observe_event_lifecycle()` validated transition legality but accepted caller-supplied `RESOLVED`/`WITHDRAWN` plus arbitrary reason/evidence strings; `sync_event_lifecycle_snapshot()` could mirror a manually edited SQLite terminal transition into the PostgreSQL authorization ledger.
+- TDD RED: four low-level transition cases (RESOLVED/WITHDRAWN from CONFIRMED/DISPUTED/DEVELOPING) accepted caller-controlled evidence; a crafted SQLite snapshot reached the PostgreSQL connection instead of being rejected before DB access.
+- GREEN: shared `_require_event_terminal_proof_contract()` rejects RESOLVED/WITHDRAWN in `validate_event_lifecycle_input()` and every SQLite snapshot transition is checked before PostgreSQL transaction/connection use. The lower-level writer and mirror can no longer mint terminal state from arbitrary evidence refs. Existing high-level direct terminal flags remain disabled.
+- No positive resolution/withdrawal proof contract was invented. RESOLVED/WITHDRAWN remain unavailable until a future event-scoped verifier-issued proof binds authority, exact event/asset, claim type, evidence identity/freshness and conflict handling.
+- Final full local suite: **1,585 tests, 0 failures/errors, 83 skipped** (105.760s). Lifecycle/publication focused batch: **80 tests, 0 failures/errors, 9 skipped**. `compileall` and `git diff --check` PASS. Local PostgreSQL DSN is not configured; hosted exact-head CI pending.
+- No production DB, secret, provider, deployment, publication, merge or migration used. PR #14 remains the existing continuation branch. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 # 2026-12-01 continuation — research/editorial PostgreSQL integrity CI acceptance
 
 - Re-inspected the exact hosted Phase 1 PostgreSQL job logs from run `46684002742` (PR head `7b1b1ee`, including all preceding code commits). Confirmed `tests.test_publication_postgres` ran **188 tests** successfully.

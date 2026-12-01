@@ -2679,6 +2679,80 @@ class PublicationPostgresEventLifecycleTests(unittest.TestCase):
             connection.close()
             store.close()
 
+    def test_low_level_postgres_lifecycle_rejects_unproven_resolution_and_withdrawal(self):
+        from layer1.publication_postgres import PostgresPublicationStore, validate_event_lifecycle_input
+
+        for target, prior in (("RESOLVED", "CONFIRMED"), ("WITHDRAWN", "CONFIRMED"),
+                              ("RESOLVED", "DISPUTED"), ("WITHDRAWN", "DEVELOPING")):
+            with self.subTest(target=target, prior=prior):
+                with self.assertRaisesRegex(ValueError, "verifier-issued.*resolution.*withdrawal proof"):
+                    validate_event_lifecycle_input(
+                        "event:unproven", "coingecko:btc", "caller-controlled-source", "listing",
+                        "a" * 64, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z",
+                        "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", target, prior,
+                        "CALLER_ASSERTED_TERMINAL_STATE", ["caller-controlled-evidence-ref"],
+                    )
+                # Exercise the public low-level PostgreSQL writer too. Validation
+                # must reject before the method can touch a database connection.
+                store = PostgresPublicationStore.__new__(PostgresPublicationStore)
+                with self.assertRaisesRegex(ValueError, "verifier-issued.*resolution.*withdrawal proof"):
+                    store.observe_event_lifecycle(
+                        event_id="event:unproven", asset_id="coingecko:btc", source_id="caller-controlled-source",
+                        event_type="listing", revision_hash="a" * 64,
+                        first_published_at="2026-01-01T00:00:00Z", first_observed_at="2026-01-01T00:00:00Z",
+                        last_updated_at="2026-01-01T00:00:00Z", effective_event_at="2026-01-01T00:00:00Z",
+                        state=target, from_state=prior, reason_code="CALLER_ASSERTED_TERMINAL_STATE",
+                        evidence_refs=["caller-controlled-evidence-ref"], payload={"title": "BTC listing"},
+                    )
+
+    def test_sqlite_snapshot_cannot_mirror_unproven_terminal_lifecycle_transitions(self):
+        import json
+        import sqlite3
+        from layer1.publication_postgres import PostgresPublicationStore
+
+        connection = sqlite3.connect(":memory:")
+        connection.executescript("""
+            CREATE TABLE layer1_event_lifecycle (
+                event_id TEXT, asset_id TEXT, source_id TEXT, event_type TEXT, state TEXT,
+                first_published_at TEXT, first_observed_at TEXT, last_updated_at TEXT,
+                effective_event_at TEXT, latest_revision_hash TEXT, updated_at TEXT
+            );
+            CREATE TABLE layer1_event_revisions (
+                event_id TEXT, revision_hash TEXT, source_published_at TEXT,
+                source_updated_at TEXT, observed_at TEXT, evidence_ref TEXT, payload_json TEXT
+            );
+            CREATE TABLE layer1_event_transitions (
+                transition_id INTEGER PRIMARY KEY, event_id TEXT, from_state TEXT,
+                to_state TEXT, reason_code TEXT, evidence_refs_json TEXT, transitioned_at TEXT
+            );
+        """)
+        stamp = "2026-01-01T00:00:00+00:00"
+        event_id = "event:unproven-snapshot"
+        connection.execute(
+            "INSERT INTO layer1_event_lifecycle VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (event_id, "coingecko:btc", "source", "listing", "WITHDRAWN",
+             stamp, stamp, stamp, stamp, "a" * 64, stamp),
+        )
+        connection.execute(
+            "INSERT INTO layer1_event_revisions VALUES (?,?,?,?,?,?,?)",
+            (event_id, "a" * 64, stamp, stamp, stamp, "caller-ref", json.dumps({"title": "BTC listing"})),
+        )
+        connection.executemany(
+            "INSERT INTO layer1_event_transitions VALUES (?,?,?,?,?,?,?)",
+            [
+                (1, event_id, None, "DISCOVERED", "FIRST_SOURCE_OBSERVATION", '["source:1"]', stamp),
+                (2, event_id, "DISCOVERED", "UNDER_VERIFICATION", "AWAITING_EVIDENCE_VERIFICATION", '["source:1"]', stamp),
+                (3, event_id, "UNDER_VERIFICATION", "WITHDRAWN", "CALLER_ASSERTED_WITHDRAWAL", '["caller-ref"]', stamp),
+            ],
+        )
+        # The guard must reject the snapshot before needing a PostgreSQL connection.
+        store = PostgresPublicationStore.__new__(PostgresPublicationStore)
+        try:
+            with self.assertRaisesRegex(ValueError, "verifier-issued.*resolution.*withdrawal proof"):
+                store.sync_event_lifecycle_snapshot(connection, event_id)
+        finally:
+            connection.close()
+
     def test_event_lifecycle_input_validation_is_deterministic(self):
         from layer1.publication_postgres import validate_event_lifecycle_input
 

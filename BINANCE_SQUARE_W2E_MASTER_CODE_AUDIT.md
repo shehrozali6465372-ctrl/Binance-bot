@@ -935,7 +935,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-MARKET-001 | MEDIUM | PARTIAL / OPEN — incomplete timestamped historical market baselines |
 | AUD-MKT-001 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — renamed and typed as provider-sourced 24h turnover-to-market-cap percentage; all x-volume/spike claims removed; historical surge baseline remains unavailable |
 | AUD-GRAPH-001 | MEDIUM | FIXED LOCALLY / NOT HOSTED-CI VERIFIED — explicit semantic status priority now wins equal-timestamp ties |
-| AUD-LIFE-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — caller-asserted confirmation blocked; exact verifier-issued ClaimRegistry and asset/evidence linkage required; disposable PostgreSQL lifecycle suite 10/10 passed; typed resolution/withdrawal proof remains open |
+| AUD-LIFE-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — caller-asserted confirmation and low-level PostgreSQL terminal-state bypass blocked; exact verifier-issued ClaimRegistry and asset/evidence linkage required; typed resolution/withdrawal proof remains open |
 | AUD-RESEARCH-001 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`) — typed and legacy generic payload hashes recomputed on save/read; tamper, append-only/idempotency and fresh-process linked-package tests passed |
 | AUD-RESEARCH-002 | MEDIUM | CLOSED — DeepResearchEngine and ContentVerificationEngine require verifier-issued in-process ClaimRegistry proof + content-digest mutation check; AUD-EVID-001 remains open for source provenance authenticity |
 | AUD-LLM-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — mandatory operator byte cap, bounded incremental read, Content-Length precheck and chunked overflow guard; no live provider acceptance |
@@ -1036,7 +1036,7 @@ Reasons production readiness cannot be approved:
 | M9 On-chain intelligence | FAIL / PARTIAL | `AUD-ONCHAIN-005` fixed locally with all four PostgreSQL-backed workers + aggregator tested; `AUD-ONCHAIN-001`, `002`, `004` and runtime activation remain open; `AUD-ONCHAIN-003` closed as documented summary-only ClaimRegistry design |
 | M10 Event graph | PARTIALLY REMEDIATED | `AUD-GRAPH-001` fixed locally; hosted CI and broader graph review pending |
 | M11 Evidence verification | PARTIAL | `AUD-EVID-001` partially remediated; exact provider mapping is enforced, but CMS/Spot/on-chain receipts and durable source authentication remain open |
-| M12 Event lifecycle | PARTIALLY REMEDIATED | `AUD-LIFE-001` caller-asserted confirmation blocked; verifier-issued ClaimRegistry required; dedicated PostgreSQL lifecycle suite 10/10 passed; typed resolution/withdrawal proof remains unimplemented |
+| M12 Event lifecycle | PARTIALLY REMEDIATED | `AUD-LIFE-001` caller-asserted confirmation and low-level terminal-state bypass blocked; verifier-issued ClaimRegistry required; typed resolution/withdrawal proof remains unimplemented |
 | M13 Deep research | PARTIALLY REMEDIATED | `AUD-RESEARCH-001` generic typed/legacy payload digest integrity FIXED / exact PR-head PostgreSQL CI PASS (`46684002742`); primary-source completeness still correctly returns `RESEARCH_MORE` when PRIMARY evidence is absent |
 | M14 Opportunity evaluation | FAIL / DEFER | `AUD-M14-001/002/003`; no approved calibrated scoring policy; persisted decision state is caller-forgeable without evaluator-issued proof |
 | M15 DeepSeek integration | PARTIAL | `AUD-LLM-001` fixed locally / hosted CI pending; live provider verification and deployed byte-cap provisioning remain unverified |
@@ -9189,3 +9189,27 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - `AUD-EDITORIAL-001`: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS for typed and generic legacy canonical brief digest validation on save/read, tamper rejection and version immutability.
 - These unkeyed SHA-256 digests detect payload mismatch/corruption; they do **not** authenticate against a malicious database administrator who can rewrite both payload and digest. Do not describe them as MACs or signatures.
 - M13 remains PARTIAL because primary-source completeness and live provider acceptance remain open; M16 remains PARTIAL pending full provider/editorial acceptance. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 413 — AUD-LIFE-001 low-level PostgreSQL terminal transition bypass (1 December 2026)
+
+**Disposition: LOW-LEVEL UNPROVEN TERMINAL TRANSITION BYPASS FIXED IN CODE; HOSTED CI PENDING; POSITIVE PROOF CONTRACT REMAINS OPEN.**
+
+### Root cause and exploit path
+- Section 53/80 disabled caller-supplied `resolved`, `withdrawn` and arbitrary `resolution_evidence_id` in the high-level SQLite and PostgreSQL `EventLifecycleStore.observe()` APIs. Section 80 also required an exact verifier-issued unchanged `ClaimRegistry` for VERIFIED/CORROBORATED confirmation.
+- A separate lower-level API remained exposed: `PostgresPublicationStore.observe_event_lifecycle()` called `validate_event_lifecycle_input()`, which checked only that `RESOLVED`/`WITHDRAWN` were legal state edges. A caller could supply an arbitrary `reason_code` and arbitrary evidence-ref string, causing a terminal state to be persisted without a verifier-issued event-scoped proof.
+- A second import path existed: `sync_event_lifecycle_snapshot()` copied transition history from SQLite to the PostgreSQL authorization ledger after checking state-edge legality and history continuity, but it did not reject manually edited `RESOLVED`/`WITHDRAWN` transitions. This could import a caller-controlled terminal state into the authorization ledger.
+
+### TDD remediation
+- Added `test_low_level_postgres_lifecycle_rejects_unproven_resolution_and_withdrawal`, covering RESOLVED and WITHDRAWN from CONFIRMED, DISPUTED and DEVELOPING. It tests both `validate_event_lifecycle_input()` and the public low-level `PostgresPublicationStore.observe_event_lifecycle()` wrapper; the writer must reject before database access.
+- Added `test_sqlite_snapshot_cannot_mirror_unproven_terminal_lifecycle_transitions`, constructing a manually edited SQLite lifecycle snapshot ending in WITHDRAWN and proving the mirror rejects it before touching a PostgreSQL connection.
+- RED: all four low-level transition subcases accepted arbitrary caller evidence; the snapshot path reached `self.conn.transaction()` instead of rejecting the forged terminal transition.
+- GREEN: added `_require_event_terminal_proof_contract()` and invoke it from `validate_event_lifecycle_input()` for all direct low-level PostgreSQL lifecycle writes. `sync_event_lifecycle_snapshot()` now checks every imported transition with the same guard before opening its PostgreSQL transaction. Existing high-level APIs remain fail-closed.
+
+### Verification and limits
+- Final full repository suite: **1,585 tests, 0 failures/errors, 83 skipped** (105.760 seconds).
+- Lifecycle/publication focused batch: **80 tests, 0 failures/errors, 9 skipped**.
+- `compileall` and `git diff --check`: PASS.
+- Local `TEST_POSTGRES_DSN` is absent; DSN-gated PostgreSQL tests are skipped locally. Exact-head hosted Phase 1 CI is required to validate unchanged ordinary lifecycle persistence and authorization behavior.
+- No positive typed resolution/withdrawal proof is implemented. A future contract must bind a verifier-issued result to the exact event and asset, supported resolution/withdrawal claim type, authoritative source, evidence identity/freshness and conflict handling. Until then, `RESOLVED`/`WITHDRAWN` remain unavailable through all current API and mirror paths. Do not treat arbitrary evidence references, reason codes, caller flags or an ordinary ClaimRegistry as terminal proof.
+- `AUD-LIFE-001` remains MEDIUM / PARTIALLY REMEDIATED / OPEN. No production DB, secret, provider, migration, workflow dispatch, deployment, merge or publication used. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

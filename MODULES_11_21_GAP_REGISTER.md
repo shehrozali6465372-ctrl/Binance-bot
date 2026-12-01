@@ -1,3 +1,12 @@
+## 2026-12-01 — AUD-LIFE-001 lower-level terminal transition bypass (FIXED IN CODE; HOSTED CI PENDING)
+
+- Reproduced an additional bypass below the already-hardened SQLite/PostgreSQL lifecycle `observe()` adapters: `PostgresPublicationStore.observe_event_lifecycle()` accepted arbitrary caller-authored `RESOLVED`/`WITHDRAWN` transitions because its low-level validator checked legal state edges but did not require verifier-issued proof. The SQLite-to-PostgreSQL `sync_event_lifecycle_snapshot()` mirror likewise accepted manually edited terminal transitions and would import them into the PostgreSQL authorization ledger.
+- Added RED tests for four low-level terminal transition cases and a crafted SQLite snapshot. GREEN fix adds `_require_event_terminal_proof_contract()` to `validate_event_lifecycle_input()` and checks every mirrored SQLite transition before opening a PostgreSQL transaction.
+- Final full suite **1,585 tests, 0 failures/errors, 83 skipped**; lifecycle/publication focused batch **80 tests, 0 failures/errors, 9 skipped**; compileall/diff-check PASS. Exact-head hosted CI pending.
+- Disposition: low-level unproven terminal-state bypass FIXED IN CODE. `AUD-LIFE-001` remains PARTIALLY REMEDIATED / OPEN because no positive typed verifier-issued resolution/withdrawal proof contract exists; terminal transitions remain fail-closed. Do not re-enable them with arbitrary strings or caller assertions.
+
+---
+
 ## 2026-12-01 — AUD-RESEARCH-001 / AUD-EDITORIAL-001 hosted PostgreSQL CI acceptance PASS
 
 - Exact PR-head Phase 1 run `46684002742` (head `7b1b1ee`) ran `tests.test_publication_postgres`: **188 tests passed**. Explicitly confirmed `test_research_package_versions_are_append_only_and_idempotent`, `test_editorial_brief_is_versioned_idempotent_and_research_bound`, and `test_research_editorial_draft_validation_image_and_opportunity_survive_fresh_process` all passed.
