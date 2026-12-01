@@ -1,3 +1,14 @@
+## 2026-12-01 continuation — AUD-EVID-003 hosted PostgreSQL acceptance closure
+
+- Canonical continuation worktree: `/tmp/binance-w2e-remote-current`; branch `work/module9-remote-current-2026-12-01`; PR #14 branch `layer-1/module9-onchain-continuation`; latest pushed HEAD `44814c343e08dd0c6844af2222abaa4ff8ee3824`.
+- Follow-up hosted CI exposed a stale PostgreSQL acceptance assertion: unsigned CoinGecko market data correctly no longer satisfies `MARKET` evidence requirements. Updated the expected gap from `PRIMARY` to `MARKET,PRIMARY`; no trust gate was weakened.
+- Exact-head GitHub Actions run `46670022997` (Phase 1 Safety Tests) completed SUCCESS: isolated PostgreSQL integration acceptance PASS and mocked publication-safety tests PASS. CMS worker run `46670022945` also completed SUCCESS.
+- Full local suite after the test correction: **1,560 tests, 0 failures/errors, 82 skipped** (111.180 seconds); 82 skips require guarded `TEST_POSTGRES_DSN`. The PostgreSQL acceptance test itself was exercised in hosted CI against an ephemeral PostgreSQL 16 service container and passed. Compileall and `git diff --check` passed.
+- PR #14 remains OPEN / DRAFT / UNMERGED. AUD-EVID-003 remains PARTIALLY REMEDIATED / OPEN: authenticated CoinGecko fetch-boundary receipt issuance/persistence and owner-approved trust-key/authority contract remain unimplemented. M2/M11 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+- No production DB, production secret, live publisher, deployment, media upload, or Square publication was used. Continue without duplicating prior work; preserve all separate worktrees.
+
+---
+
 ## 2026-12-01 continuation — AUD-EVID-003 fail-closed containment
 
 - Primary worktree: `/tmp/binance-w2e-remote-current`; branch `work/module9-remote-current-2026-12-01`; HEAD at start `a69d53c7e69dbbd9cc63c394b7248bc571c933a7`. It was clean and matched `origin/layer-1/module9-onchain-continuation` before edits.

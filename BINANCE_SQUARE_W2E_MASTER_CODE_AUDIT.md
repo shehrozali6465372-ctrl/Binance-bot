@@ -8961,3 +8961,14 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - **AUD-EVID-001 remains PARTIALLY REMEDIATED / OPEN:** worker HMAC is an application-boundary attestation, not a Binance-origin signature; production key custody/provisioning and worker deployment are unverified; receipt propagation into downstream `AnnouncementEvidence` and owner-approved source-authority policy remain open.
 - **AUD-ANN-001 remains HIGH / OPEN:** no official historical replay/backfill guarantee or complete feed coverage has been established. The observation ledger repairs only events the worker actually observes again; it does not recreate missed historical events.
 - Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Do not infer production readiness from this code-level closure or hosted CI.
+
+
+## Section 401 — AUD-EVID-003 PostgreSQL acceptance expectation and exact-head CI closure (2026-12-01)
+
+**Disposition: TEST EXPECTATION CORRECTED; EXACT-HEAD HOSTED POSTGRESQL AND MOCKED SAFETY CI PASS; AUD-EVID-003 REMAINS PARTIAL / OPEN.**
+
+- Exact-head PR #14 workflow run `46669230267` initially failed only in `test_real_run_once_persists_research_more_without_editorial_or_publish_side_effects`: the assertion expected `MISSING_REQUIRED_SOURCE_KINDS:PRIMARY`, but the new fail-closed evidence gate correctly produced `MISSING_REQUIRED_SOURCE_KINDS:MARKET,PRIMARY`. The mocked-safety job in that run passed; the separate CMS worker workflow passed.
+- TDD correction: updated the PostgreSQL acceptance test expectation to include both missing required source kinds. No application code, trust rule, source classification, or publisher gate was relaxed.
+- Follow-up commit `44814c343e08dd0c6844af2222abaa4ff8ee3824` is pushed to the existing PR #14 branch `layer-1/module9-onchain-continuation`. Exact-head Phase 1 Safety Tests run `46670022997` completed SUCCESS: isolated PostgreSQL integration acceptance PASS and mocked publication-safety tests PASS. CMS worker run `46670022945` completed SUCCESS.
+- Full local repository suite after correction: **1,560 tests, 0 failures/errors, 82 skipped** (111.180 seconds). The 82 skips require guarded `TEST_POSTGRES_DSN`; the specific PostgreSQL acceptance test was exercised in hosted CI against the ephemeral PostgreSQL 16 service container. Compileall and `git diff --check` passed.
+- PR #14 remains OPEN / DRAFT / UNMERGED. This test correction does not close AUD-EVID-003: CoinGecko market/trending fetch-boundary receipt issuance/persistence and an owner-approved trust-key/authority contract remain absent. M2/M11 remain PARTIAL; overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secret, deployment, media upload or Square publication occurred.
