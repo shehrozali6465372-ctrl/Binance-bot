@@ -12,6 +12,47 @@ from threading import Barrier
 TEST_DSN = os.environ.get("TEST_POSTGRES_DSN")
 
 
+def _attach_test_provider_receipt_capture(provider, provider_name, network_id):
+    """Make fake provider calls emit valid test-only receipts for page-HMAC integration tests."""
+    import functools
+    from datetime import datetime, timezone
+    from layer1.onchain_providers import (
+        ProviderResponseReceipt, _ACTIVE_PAGE_RECEIPTS,
+        _approved_endpoint_profile_sha256,
+    )
+
+    endpoint_fingerprint = _approved_endpoint_profile_sha256(provider_name, network_id)
+    if endpoint_fingerprint is None:
+        raise AssertionError("test provider/network has no approved endpoint profile")
+
+    for method_name in dir(provider):
+        if method_name.startswith("_"):
+            continue
+        original = getattr(provider, method_name)
+        if not callable(original):
+            continue
+
+        @functools.wraps(original)
+        def captured(*args, _original=original, _method_name=method_name, **kwargs):
+            collector = _ACTIVE_PAGE_RECEIPTS.get()
+            if collector is not None:
+                collector.append(ProviderResponseReceipt(
+                    sequence=len(collector) + 1,
+                    provider=provider_name,
+                    network_id=network_id,
+                    method="test:" + _method_name,
+                    request_sha256="a" * 64,
+                    response_sha256="b" * 64,
+                    response_bytes=128,
+                    http_status=200,
+                    received_at=datetime.now(timezone.utc).isoformat(),
+                    endpoint_profile_sha256=endpoint_fingerprint,
+                ))
+            return _original(*args, **kwargs)
+
+        setattr(provider, method_name, captured)
+
+
 class PostgresAdapterContractTests(unittest.TestCase):
     def test_postgres_checkpoint_over_one_mib_is_rejected_before_database_write(self):
         from layer1.onchain_ingestion import MAX_ONCHAIN_CHECKPOINT_BYTES
@@ -1316,6 +1357,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 self.store, mapping_store, fixture.eligibility, fixture.mapping, fixture.observation,
             )
             provider = FakeBitcoinProvider()
+            _attach_test_provider_receipt_capture(provider, "alchemy", "bitcoin-mainnet")
             record = history()
             provider.pages = {1: ((record,), 1)}
             provider.details = {record.txid: transaction(record)}
@@ -1331,6 +1373,9 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             event = self.store.get_event(
                 record.txid + ":0", "bitcoin-mainnet", "alchemy", "address:" + ADDRESS,
             )
+            self.assertGreater(worker_result["page_acceptances_signed"], 0, worker_result)
+            self.assertEqual(worker_result["page_acceptances_pending"], 0, worker_result)
+            self.assertEqual(worker_result["page_acceptances_rejected"], 0, worker_result)
             self.assertEqual(worker_result["events_inserted"], 1)
             self.assertIsNotNone(event)
             self.assertEqual(event.canonical_status, "CANONICAL")
@@ -1431,6 +1476,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 self.store, mapping_store, eligibility, verified_mapping, observation,
             )
             provider = FakeProvider()
+            _attach_test_provider_receipt_capture(provider, "alchemy", "bnb-smart-chain-mainnet")
             provider.logs = [EvmTokenTransferLog(
                 network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,
                 from_address="0x" + "2" * 40, to_address="0x" + "3" * 40,
@@ -1448,6 +1494,9 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 TX_HASH + ":4", verified_mapping.network_id, "alchemy",
                 "contract:" + CONTRACT.lower(),
             )
+            self.assertGreater(result["page_acceptances_signed"], 0, result)
+            self.assertEqual(result["page_acceptances_pending"], 0, result)
+            self.assertEqual(result["page_acceptances_rejected"], 0, result)
             self.assertEqual(result["events_inserted"], 1)
             self.assertIsNotNone(event)
             self.assertEqual(event.canonical_status, "CANONICAL")
@@ -1519,6 +1568,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 self.store, mapping_store, eligibility, mapping, observation,
             )
             provider = FakeSolanaProvider()
+            _attach_test_provider_receipt_capture(provider, "alchemy", "solana-mainnet")
             provider.pages = {None: ((history(),), None)}
             worker = SolanaAddressIngestionWorker(
                 provider, mapping_store, self.store,
@@ -1532,6 +1582,9 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             event = self.store.get_event(
                 SIGNATURE + ":outer:0", "solana-mainnet", "alchemy", scope,
             )
+            self.assertGreater(result["page_acceptances_signed"], 0, result)
+            self.assertEqual(result["page_acceptances_pending"], 0, result)
+            self.assertEqual(result["page_acceptances_rejected"], 0, result)
             self.assertEqual(result["events_inserted"], 1)
             self.assertIsNotNone(event)
             self.assertEqual(event.canonical_status, "CANONICAL")
@@ -1605,6 +1658,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 self.store, mapping_store, eligibility, mapping, observation,
             )
             provider = FakeXrplProvider()
+            _attach_test_provider_receipt_capture(provider, "chainstack", "xrpl-mainnet")
             provider.pages = {None: ((record(),), None)}
             worker = XrplIssuedCurrencyIngestionWorker(
                 provider, mapping_store, self.store,
@@ -1616,6 +1670,9 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             result = worker.run_once()
             scope = f"account:{ACCOUNT}:mapping:{mapping.mapping_id}"
             event = self.store.get_event(TX_HASH.lower(), "xrpl-mainnet", "chainstack", scope)
+            self.assertGreater(result["page_acceptances_signed"], 0, result)
+            self.assertEqual(result["page_acceptances_pending"], 0, result)
+            self.assertEqual(result["page_acceptances_rejected"], 0, result)
             self.assertEqual(result["events_inserted"], 1)
             self.assertIsNotNone(event)
             self.assertEqual(event.canonical_status, "CANONICAL")
