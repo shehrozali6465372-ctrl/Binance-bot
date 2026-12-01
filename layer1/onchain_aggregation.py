@@ -17,11 +17,31 @@ from typing import Iterable, Mapping, Optional
 
 from .foundation import BinanceListingEligibilityEngine, EligibilityDecision
 from .onchain import NETWORK_PROVIDERS, OnChainAssetMapping, _parse_timestamp
-from .onchain_ingestion import NormalizedTransferEvent
+from .onchain_ingestion import DEFAULT_ONCHAIN_READ_PAGE_SIZE, NormalizedTransferEvent
 from .onchain_protocols import (
     OnChainIngestionStoreProtocol, OnChainMappingStoreProtocol,
     require_ingestion_store, require_mapping_store,
 )
+
+
+def iter_ingestion_pages(ingestion_store, *, page_size: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE):
+    """Yield durable page identities through bounded keyset reads."""
+    if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
+        raise ValueError("ingestion page read size must be a positive integer")
+    after_page_id = None
+    while True:
+        page = ingestion_store.list_ingestion_pages(
+            limit=page_size, after_page_id=after_page_id,
+        )
+        if not page:
+            return
+        next_after = page[-1][1]
+        if next_after == after_page_id:
+            raise RuntimeError("ingestion page keyset did not advance")
+        yield from page
+        after_page_id = next_after
+        if len(page) < page_size:
+            return
 
 
 @dataclass(frozen=True)
@@ -442,7 +462,7 @@ class OnChainTransferAggregator:
             raise ValueError("trusted ingestion page acceptance verifier is required before aggregation")
 
         accepted_event_keys: set[tuple[str, str, str, str]] = set()
-        for cursor_key, page_id in ingestion_store.list_ingestion_pages():
+        for cursor_key, page_id in iter_ingestion_pages(ingestion_store):
             if not acceptance_verifier(ingestion_store, cursor_key, page_id):
                 continue
             material = ingestion_store.get_page_acceptance_material(cursor_key, page_id)

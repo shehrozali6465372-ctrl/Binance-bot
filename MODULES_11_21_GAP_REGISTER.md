@@ -3213,3 +3213,13 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Media recovery Cron's latest observed run succeeded as a disabled-path no-op (`MEDIA_RECOVERY_ENABLED is not true`); it is not a Module 9 worker. CMS worker is also not Module 9.
 - Render service metadata does not expose env var names/values; no claim is made about Render secret-store contents.
 - No configuration/deployment/service mutation occurred. Human approval is required for Module 9 runtime composition/service, secret provisioning and operational policy. Overall remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## 2026-12-02 — AUD-ONCHAIN-107 bounded page-queue reads (PARTIAL / OPEN)
+
+- Implemented bounded keyset read APIs for SQLite/PostgreSQL ingestion page identities, pending acceptance queue and invalidated acceptance queue; added exact pending count via bounded keyset batches.
+- Pending recovery now processes the full pending queue in bounded reads and advances beyond malformed/rejected rows so a bad prefix cannot starve later valid pages. Aggregation page-identity traversal is also paginated.
+- Tests include 237-row pagination/recovery fairness and PostgreSQL query-contract coverage. No migration required.
+- Still open: per-cursor receipt enumeration, canonical event enumeration, accepted-event-key set and canonical-event aggregation memory, and reorg invalidation's per-scope page-material scan remain unbounded. Concurrent-insert snapshot semantics and owner-approved backlog/retention/alert/compaction policy remain unresolved.
+- Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO. See Master Audit Section 429 and `ONCHAIN_INTELLIGENCE.md` Section 306 addendum.
+- Local verification 2 December 2026: on-chain suite 536 tests / 28 skipped / 0 failures; full repository suite 1,615 tests / 88 skipped / 0 failures; compileall and diff check PASS. PostgreSQL DB runtime checks remain hosted-CI-gated.

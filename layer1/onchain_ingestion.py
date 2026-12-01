@@ -34,6 +34,19 @@ MAX_ONCHAIN_PAGE_MATERIAL_BYTES = 16 * 1024 * 1024
 MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES = 4 * 1024
 # Shared operator-approved bound for opaque pagination-token loop history.
 MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES = 10_000
+DEFAULT_ONCHAIN_READ_PAGE_SIZE = 100
+MAX_ONCHAIN_READ_PAGE_SIZE = 1_000
+
+
+def _validate_onchain_page_read_options(limit: int, after_page_id: Optional[str]) -> tuple[int, Optional[str]]:
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_ONCHAIN_READ_PAGE_SIZE:
+        raise ValueError(f"read page limit must be between 1 and {MAX_ONCHAIN_READ_PAGE_SIZE}")
+    if after_page_id is not None and (
+        not isinstance(after_page_id, str) or not after_page_id.strip()
+        or len(after_page_id.encode("utf-8")) > 256
+    ):
+        raise ValueError("after_page_id must be a non-empty bounded string")
+    return limit, after_page_id
 
 def _enforce_onchain_json_budget(value: Any, *, maximum: int, label: str) -> str:
     encoded = OnChainIngestionStore._canonical(value)
@@ -1014,11 +1027,20 @@ class OnChainIngestionStore:
             self.conn.rollback()
             raise
 
-    def list_ingestion_pages(self) -> tuple[tuple[str, str], ...]:
-        """List durable page identities for downstream acceptance verification."""
-        rows = self.conn.execute(
-            "SELECT cursor_key, page_id FROM layer1_onchain_ingestion_pages ORDER BY created_at, page_id"
-        ).fetchall()
+    def list_ingestion_pages(
+        self, *, limit: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE,
+        after_page_id: Optional[str] = None,
+    ) -> tuple[tuple[str, str], ...]:
+        """List a bounded page of durable page identities using a stable keyset."""
+        limit, after_page_id = _validate_onchain_page_read_options(limit, after_page_id)
+        query = "SELECT cursor_key, page_id FROM layer1_onchain_ingestion_pages"
+        params: list[Any] = []
+        if after_page_id is not None:
+            query += " WHERE (created_at, page_id) > (SELECT created_at, page_id FROM layer1_onchain_ingestion_pages WHERE page_id=?)"
+            params.append(after_page_id)
+        query += " ORDER BY created_at, page_id LIMIT ?"
+        params.append(limit)
+        rows = self.conn.execute(query, params).fetchall()
         return tuple((cursor_key, page_id) for cursor_key, page_id in rows)
 
     @staticmethod
@@ -1033,42 +1055,76 @@ class OnChainIngestionStore:
                           "solana_quarantine_records", "solana_quarantine_replayed")
         )
 
-    def list_pending_page_acceptances(self) -> tuple[tuple[str, str], ...]:
-        rows = self.conn.execute(
-            """SELECT p.cursor_key, p.page_id, p.page_material_json, p.receipts_json
-               FROM layer1_onchain_ingestion_pages AS p
-               LEFT JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=p.page_id
-               LEFT JOIN layer1_onchain_ingestion_page_acceptance_lifecycle AS l ON l.page_id=p.page_id
-               WHERE a.page_id IS NULL AND l.page_id IS NULL ORDER BY p.created_at, p.page_id"""
-        ).fetchall()
-        pending = []
-        for cursor_key, page_id, page_material_json, receipts_json in rows:
-            # Checkpoint-only commits intentionally have no provider evidence and
-            # need no page acceptance. Every evidence-bearing page must be
-            # visible to recovery even when its receipt batch is missing/empty.
-            receipt_present = (
-                not isinstance(receipts_json, str)
-                or receipts_json.strip() not in ("", "[]")
-            )
-            try:
-                page_material = json.loads(page_material_json)
-            except (TypeError, ValueError):
-                page_material = None
-            if receipt_present or self._page_material_requires_acceptance(page_material):
-                pending.append((cursor_key, page_id))
-        return tuple(pending)
+    def list_pending_page_acceptances(
+        self, *, limit: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE,
+        after_page_id: Optional[str] = None,
+    ) -> tuple[tuple[str, str], ...]:
+        """List a bounded keyset page of evidence-bearing, unsigned acceptance records."""
+        limit, after_page_id = _validate_onchain_page_read_options(limit, after_page_id)
+        query = """SELECT p.cursor_key, p.page_id
+                   FROM layer1_onchain_ingestion_pages AS p
+                   LEFT JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=p.page_id
+                   LEFT JOIN layer1_onchain_ingestion_page_acceptance_lifecycle AS l ON l.page_id=p.page_id
+                   WHERE a.page_id IS NULL AND l.page_id IS NULL
+                     AND (
+                       CASE WHEN p.receipts_json IS NULL OR json_valid(p.receipts_json)=0 THEN 1
+                            WHEN json_type(p.receipts_json) != 'array' THEN 1
+                            WHEN json_array_length(p.receipts_json) > 0 THEN 1 ELSE 0 END = 1
+                       OR CASE WHEN json_valid(p.page_material_json)=0 THEN 1
+                               WHEN json_type(p.page_material_json) != 'object' THEN 1
+                               WHEN CASE WHEN json_type(p.page_material_json, '$.events') IS NULL OR json_type(p.page_material_json, '$.events') = 'null' THEN 0 WHEN json_type(p.page_material_json, '$.events') = 'array' THEN json_array_length(json_extract(p.page_material_json, '$.events')) > 0 ELSE 1 END THEN 1
+                               WHEN CASE WHEN json_type(p.page_material_json, '$.canonical_blocks') IS NULL OR json_type(p.page_material_json, '$.canonical_blocks') = 'null' THEN 0 WHEN json_type(p.page_material_json, '$.canonical_blocks') = 'array' THEN json_array_length(json_extract(p.page_material_json, '$.canonical_blocks')) > 0 ELSE 1 END THEN 1
+                               WHEN CASE WHEN json_type(p.page_material_json, '$.canonical_slots') IS NULL OR json_type(p.page_material_json, '$.canonical_slots') = 'null' THEN 0 WHEN json_type(p.page_material_json, '$.canonical_slots') = 'array' THEN json_array_length(json_extract(p.page_material_json, '$.canonical_slots')) > 0 ELSE 1 END THEN 1
+                               WHEN CASE WHEN json_type(p.page_material_json, '$.provider_observations') IS NULL OR json_type(p.page_material_json, '$.provider_observations') = 'null' THEN 0 WHEN json_type(p.page_material_json, '$.provider_observations') = 'array' THEN json_array_length(json_extract(p.page_material_json, '$.provider_observations')) > 0 ELSE 1 END THEN 1
+                               WHEN CASE WHEN json_type(p.page_material_json, '$.solana_quarantine_records') IS NULL OR json_type(p.page_material_json, '$.solana_quarantine_records') = 'null' THEN 0 WHEN json_type(p.page_material_json, '$.solana_quarantine_records') = 'array' THEN json_array_length(json_extract(p.page_material_json, '$.solana_quarantine_records')) > 0 ELSE 1 END THEN 1
+                               WHEN CASE WHEN json_type(p.page_material_json, '$.solana_quarantine_replayed') IS NULL OR json_type(p.page_material_json, '$.solana_quarantine_replayed') = 'null' THEN 0 WHEN json_type(p.page_material_json, '$.solana_quarantine_replayed') = 'array' THEN json_array_length(json_extract(p.page_material_json, '$.solana_quarantine_replayed')) > 0 ELSE 1 END THEN 1
+                               ELSE 0 END = 1
+                     )"""
+        params: list[Any] = []
+        if after_page_id is not None:
+            query += " AND (p.created_at, p.page_id) > (SELECT created_at, page_id FROM layer1_onchain_ingestion_pages WHERE page_id=?)"
+            params.append(after_page_id)
+        query += " ORDER BY p.created_at, p.page_id LIMIT ?"
+        params.append(limit)
+        rows = self.conn.execute(query, params).fetchall()
+        return tuple((cursor_key, page_id) for cursor_key, page_id in rows)
 
-    def list_invalidated_page_acceptances(self) -> tuple[dict, ...]:
-        """Return immutable signed envelopes with reorg invalidation evidence for operator review."""
-        rows = self.conn.execute(
-            """SELECT p.cursor_key, l.page_id, l.reason_code, l.affected_evidence_json,
-                      l.invalidated_at, a.key_id, a.payload_sha256, a.signature,
-                      a.payload_json, a.created_at
-               FROM layer1_onchain_ingestion_page_acceptance_lifecycle AS l
-               JOIN layer1_onchain_ingestion_pages AS p ON p.page_id=l.page_id
-               LEFT JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=l.page_id
-               WHERE l.status='INVALIDATED' ORDER BY l.invalidated_at, l.page_id"""
-        ).fetchall()
+    def count_pending_page_acceptances(self) -> int:
+        """Count pending acceptance rows by bounded identifier-only keyset reads."""
+        total = 0
+        after_page_id = None
+        while True:
+            batch = self.list_pending_page_acceptances(
+                limit=MAX_ONCHAIN_READ_PAGE_SIZE, after_page_id=after_page_id,
+            )
+            total += len(batch)
+            if len(batch) < MAX_ONCHAIN_READ_PAGE_SIZE:
+                return total
+            next_after = batch[-1][1]
+            if next_after == after_page_id:
+                raise RuntimeError("pending acceptance keyset did not advance")
+            after_page_id = next_after
+
+    def list_invalidated_page_acceptances(
+        self, *, limit: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE,
+        after_page_id: Optional[str] = None,
+    ) -> tuple[dict, ...]:
+        """Return a bounded keyset page of immutable invalidated acceptance envelopes."""
+        limit, after_page_id = _validate_onchain_page_read_options(limit, after_page_id)
+        query = """SELECT p.cursor_key, l.page_id, l.reason_code, l.affected_evidence_json,
+                          l.invalidated_at, a.key_id, a.payload_sha256, a.signature,
+                          a.payload_json, a.created_at
+                   FROM layer1_onchain_ingestion_page_acceptance_lifecycle AS l
+                   JOIN layer1_onchain_ingestion_pages AS p ON p.page_id=l.page_id
+                   LEFT JOIN layer1_onchain_ingestion_page_acceptances AS a ON a.page_id=l.page_id
+                   WHERE l.status='INVALIDATED'"""
+        params: list[Any] = []
+        if after_page_id is not None:
+            query += " AND (l.invalidated_at, l.page_id) > (SELECT invalidated_at, page_id FROM layer1_onchain_ingestion_page_acceptance_lifecycle WHERE page_id=?)"
+            params.append(after_page_id)
+        query += " ORDER BY l.invalidated_at, l.page_id LIMIT ?"
+        params.append(limit)
+        rows = self.conn.execute(query, params).fetchall()
         return tuple({
             "cursor_key": row[0], "page_id": row[1], "status": "INVALIDATED",
             "reason_code": row[2], "affected_evidence": json.loads(row[3]),

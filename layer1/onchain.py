@@ -318,22 +318,35 @@ class OnChainIntelligenceEngine:
     def sign_pending_ingestion_pages(self, ingestion_store) -> dict:
         """Recover unsigned committed pages without trusting caller-supplied payloads."""
         self._require_ingestion_store(ingestion_store)
-        pending = ingestion_store.list_pending_page_acceptances()
         if (self.receipt_signing_key is None or not self.receipt_key_id
                 or self.receipt_key_id not in self.trusted_receipt_key_ids):
-            return {"signed": 0, "pending": len(pending), "rejected": 0}
+            return {"signed": 0, "pending": ingestion_store.count_pending_page_acceptances(), "rejected": 0}
+        from .onchain_ingestion import DEFAULT_ONCHAIN_READ_PAGE_SIZE
         signed = rejected = 0
-        for cursor_key, page_id in pending:
-            try:
-                self.sign_ingestion_page(ingestion_store, cursor_key, page_id)
-                signed += 1
-            except (ValueError, TypeError, KeyError, AttributeError, IndexError):
-                # Persisted page material is untrusted input. A malformed page
-                # remains unsigned for operator review; isolate its failure so
-                # later pending pages can still be recovered. Do not swallow
-                # process-level failures or storage/connection errors.
-                rejected += 1
-        remaining = len(ingestion_store.list_pending_page_acceptances())
+        after_page_id = None
+        while True:
+            pending = ingestion_store.list_pending_page_acceptances(
+                limit=DEFAULT_ONCHAIN_READ_PAGE_SIZE, after_page_id=after_page_id,
+            )
+            if not pending:
+                break
+            for cursor_key, page_id in pending:
+                try:
+                    self.sign_ingestion_page(ingestion_store, cursor_key, page_id)
+                    signed += 1
+                except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+                    # Persisted page material is untrusted input. A malformed page
+                    # remains unsigned for operator review; isolate its failure so
+                    # later pending pages can still be recovered. Do not swallow
+                    # process-level failures or storage/connection errors.
+                    rejected += 1
+            next_after = pending[-1][1]
+            if next_after == after_page_id:
+                raise RuntimeError("pending acceptance recovery keyset did not advance")
+            after_page_id = next_after
+            if len(pending) < DEFAULT_ONCHAIN_READ_PAGE_SIZE:
+                break
+        remaining = ingestion_store.count_pending_page_acceptances()
         return {"signed": signed, "pending": remaining, "rejected": rejected}
 
     def verify_ingestion_page_acceptance(self, ingestion_store, cursor_key: str,

@@ -836,6 +836,34 @@ class OnChainIngestionStoreTests(unittest.TestCase):
         self.assertEqual(result, {"signed": 0, "pending": 1, "rejected": 1})
         self.assertFalse(engine.verify_ingestion_page_acceptance(self.store, key, page_id))
 
+    def test_pending_page_recovery_keyset_batches_do_not_starve_later_valid_pages(self):
+        from layer1.onchain import OnChainIntelligenceEngine
+
+        pending = [(f"cursor-{index:03d}", f"page-{index:03d}") for index in range(237)]
+        signed_pages = []
+
+        def list_pending(*, limit=100, after_page_id=None):
+            remaining = [row for row in pending if after_page_id is None or row[1] > after_page_id]
+            return tuple(remaining[:limit])
+
+        self.store.list_pending_page_acceptances = list_pending
+        self.store.count_pending_page_acceptances = lambda: len(pending)
+
+        engine = OnChainIntelligenceEngine(
+            receipt_signing_key=b"test-only-onchain-ingestion-page-key-32-bytes",
+            receipt_key_id="ingestion-test-v1",
+        )
+
+        def sign_page(store, cursor_key, page_id):
+            pending.remove((cursor_key, page_id))
+            signed_pages.append(page_id)
+
+        engine.sign_ingestion_page = sign_page
+        result = engine.sign_pending_ingestion_pages(self.store)
+
+        self.assertEqual(result, {"signed": 237, "pending": 0, "rejected": 0})
+        self.assertEqual(len(signed_pages), 237)
+
     def test_pending_page_acceptance_recovery_leaves_unsigned_pages_pending_without_key(self):
         _, _, _, _ = self._commit_signable_page()
         from layer1.onchain import OnChainIntelligenceEngine
@@ -1562,3 +1590,96 @@ class BitcoinOutputNormalizationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OnChainBoundedReadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = OnChainIngestionStore(os.path.join(self.tmp.name, "bounded.sqlite3"))
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def add_page(self, page_id, cursor_key, *, events=False, invalidated=False):
+        material = {"events": [{"event_id": "e"}]} if events else {}
+        self.store.conn.execute(
+            """INSERT INTO layer1_onchain_ingestion_pages
+               (page_id, cursor_key, page_material_json, receipt_sha256, receipts_json, created_at)
+               VALUES (?, ?, ?, ?, '[]', ?)""",
+            (page_id, cursor_key, json.dumps(material), "a" * 64, "2026-12-01T00:00:00+00:00"),
+        )
+        if invalidated:
+            self.store.conn.execute(
+                """INSERT INTO layer1_onchain_ingestion_page_acceptance_lifecycle
+                   (page_id, status, reason_code, affected_evidence_json, invalidated_at)
+                   VALUES (?, 'INVALIDATED', 'CANONICAL_EVIDENCE_REORGED', '[]', ?)""",
+                (page_id, "2026-12-01T00:00:01+00:00"),
+            )
+        self.store.conn.commit()
+
+    def test_ingestion_page_listing_uses_page_id_keyset_and_bounded_limit(self):
+        for page_id in ("page-c", "page-a", "page-b"):
+            self.add_page(page_id, "cursor-" + page_id)
+
+        first = self.store.list_ingestion_pages(limit=2)
+        second = self.store.list_ingestion_pages(limit=2, after_page_id=first[-1][1])
+
+        self.assertEqual([page_id for _, page_id in first], ["page-a", "page-b"])
+        self.assertEqual([page_id for _, page_id in second], ["page-c"])
+
+    def test_pending_acceptance_listing_is_keyset_paginated(self):
+        for page_id in ("pending-c", "pending-a", "pending-b"):
+            self.add_page(page_id, "cursor-" + page_id, events=True)
+
+        first = self.store.list_pending_page_acceptances(limit=2)
+        second = self.store.list_pending_page_acceptances(
+            limit=2, after_page_id=first[-1][1],
+        )
+
+        self.assertEqual([page_id for _, page_id in first], ["pending-a", "pending-b"])
+        self.assertEqual([page_id for _, page_id in second], ["pending-c"])
+
+    def test_pending_acceptance_listing_surfaces_non_array_evidence_fields_for_rejection(self):
+        self.add_page("pending-malformed", "cursor-malformed")
+        self.store.conn.execute(
+            "UPDATE layer1_onchain_ingestion_pages SET page_material_json=? WHERE page_id=?",
+            (json.dumps({"events": "malformed-evidence-shape"}), "pending-malformed"),
+        )
+        self.store.conn.commit()
+
+        self.assertEqual(
+            self.store.list_pending_page_acceptances(),
+            (("cursor-malformed", "pending-malformed"),),
+        )
+
+    def test_pending_acceptance_count_is_exact_across_bounded_keyset_batches(self):
+        for index in range(237):
+            page_id = f"pending-{index:04d}"
+            self.add_page(page_id, "cursor-" + page_id, events=True)
+
+        self.assertEqual(len(self.store.list_pending_page_acceptances()), 100)
+        self.assertEqual(self.store.count_pending_page_acceptances(), 237)
+
+    def test_invalidated_acceptance_listing_is_keyset_paginated(self):
+        for page_id in ("invalid-c", "invalid-a", "invalid-b"):
+            self.add_page(page_id, "cursor-" + page_id, invalidated=True)
+
+        first = self.store.list_invalidated_page_acceptances(limit=2)
+        second = self.store.list_invalidated_page_acceptances(
+            limit=2, after_page_id=first[-1]["page_id"],
+        )
+
+        self.assertEqual([item["page_id"] for item in first], ["invalid-a", "invalid-b"])
+        self.assertEqual([item["page_id"] for item in second], ["invalid-c"])
+
+    def test_bounded_read_methods_reject_invalid_limit_and_cursor_before_query(self):
+        for method in (
+            self.store.list_ingestion_pages,
+            self.store.list_pending_page_acceptances,
+            self.store.list_invalidated_page_acceptances,
+        ):
+            with self.subTest(method=method.__name__), self.assertRaises(ValueError):
+                method(limit=0)
+            with self.subTest(method=method.__name__), self.assertRaises(ValueError):
+                method(after_page_id=" ")

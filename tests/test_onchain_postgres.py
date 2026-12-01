@@ -54,6 +54,86 @@ def _attach_test_provider_receipt_capture(provider, provider_name, network_id):
 
 
 class PostgresAdapterContractTests(unittest.TestCase):
+    def test_postgres_ingestion_page_listing_uses_created_keyset_and_limit(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class Result:
+            def fetchall(self): return [("cursor", "page-2")]
+
+        class Connection:
+            def execute(self, query, params):
+                self.query, self.params = query, params
+                return Result()
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        self.assertEqual(
+            store.list_ingestion_pages(limit=7, after_page_id="page-1"),
+            (("cursor", "page-2"),),
+        )
+        self.assertIn("(created_at, page_id) > (SELECT created_at, page_id", store.conn.query)
+        self.assertIn("ORDER BY created_at, page_id LIMIT %s", store.conn.query)
+        self.assertEqual(store.conn.params, ["page-1", 7])
+
+    def test_postgres_pending_acceptance_listing_filters_evidence_and_uses_keyset_limit(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class Result:
+            def fetchall(self): return [("cursor", "pending-page")]
+
+        class Connection:
+            def execute(self, query, params):
+                self.query, self.params = query, params
+                return Result()
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        self.assertEqual(
+            store.list_pending_page_acceptances(limit=5, after_page_id="prior-page"),
+            (("cursor", "pending-page"),),
+        )
+        self.assertIn("p.page_material_json->'events'", store.conn.query)
+        self.assertIn("p.receipts_json <> '[]'::jsonb", store.conn.query)
+        self.assertIn("ORDER BY p.created_at, p.page_id LIMIT %s", store.conn.query)
+        self.assertEqual(store.conn.params, ["prior-page", 5])
+
+    def test_postgres_invalidated_acceptance_listing_uses_keyset_limit(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class Result:
+            def fetchall(self):
+                return [("cursor", "invalid-page", "CANONICAL_EVIDENCE_REORGED", [], None,
+                         None, None, None, None, None)]
+
+        class Connection:
+            def execute(self, query, params):
+                self.query, self.params = query, params
+                return Result()
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        result = store.list_invalidated_page_acceptances(limit=3, after_page_id="prior-page")
+        self.assertEqual(result[0]["page_id"], "invalid-page")
+        self.assertIn("(l.invalidated_at, l.page_id) > (SELECT invalidated_at, page_id", store.conn.query)
+        self.assertIn("ORDER BY l.invalidated_at, l.page_id LIMIT %s", store.conn.query)
+        self.assertEqual(store.conn.params, ["prior-page", 3])
+
+    def test_postgres_bounded_page_methods_reject_invalid_limits_before_sql(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class Connection:
+            def execute(self, *args, **kwargs):
+                raise AssertionError("invalid page options must be rejected before SQL")
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        for method in (store.list_ingestion_pages, store.list_pending_page_acceptances,
+                       store.list_invalidated_page_acceptances):
+            with self.subTest(method=method.__name__), self.assertRaises(ValueError):
+                method(limit=0)
+            with self.subTest(method=method.__name__), self.assertRaises(ValueError):
+                method(after_page_id=" ")
+
     def test_postgres_checkpoint_over_one_mib_is_rejected_before_database_write(self):
         from layer1.onchain_ingestion import MAX_ONCHAIN_CHECKPOINT_BYTES
         from layer1.onchain_postgres import PostgresOnChainIngestionStore
@@ -137,15 +217,11 @@ class PostgresAdapterContractTests(unittest.TestCase):
 
         class Result:
             def fetchall(self):
-                return [
-                    ("cursor-events", "a" * 64, {"events": [{"event_id": "event-1"}]}, []),
-                    ("cursor-checkpoint", "b" * 64, {"events": [], "canonical_blocks": [], "canonical_slots": []}, []),
-                    ("cursor-invalid", "c" * 64, "malformed-shape", None),
-                ]
+                return [("cursor-events", "a" * 64), ("cursor-invalid", "c" * 64)]
 
         class Connection:
-            def execute(self, query):
-                self.query = query
+            def execute(self, query, params=None):
+                self.query, self.params = query, params
                 return Result()
 
         store = object.__new__(PostgresOnChainIngestionStore)
@@ -154,6 +230,7 @@ class PostgresAdapterContractTests(unittest.TestCase):
             store.list_pending_page_acceptances(),
             (("cursor-events", "a" * 64), ("cursor-invalid", "c" * 64)),
         )
+        self.assertIn("page_material_json->'events'", store.conn.query)
 
     def test_postgres_list_page_receipts_rejects_sequence_gaps_even_when_digest_matches(self):
         import hashlib
@@ -1839,8 +1916,8 @@ class PostgresInvalidationQueueContractTests(unittest.TestCase):
                          {"page_id": "a" * 64, "domain": "BINANCE_SQUARE_W2E_ONCHAIN_INGESTION_PAGE_V1"},
                          "2026-11-26T23:59:00+00:00")]
         class Connection:
-            def execute(self, query):
-                self.query = query
+            def execute(self, query, params=None):
+                self.query, self.params = query, params
                 return Result()
         store = object.__new__(PostgresOnChainIngestionStore)
         store.conn = Connection()

@@ -438,3 +438,37 @@ class OnChainTransferAggregatorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IngestionPageKeysetIterationTests(unittest.TestCase):
+    def test_page_identity_iteration_reads_large_history_in_bounded_batches(self):
+        from layer1.onchain_aggregation import iter_ingestion_pages
+
+        rows = [(f"cursor-{index}", f"page-{index:04d}") for index in range(237)]
+
+        class Store:
+            def __init__(self): self.calls = []
+            def list_ingestion_pages(self, *, limit, after_page_id):
+                self.calls.append((limit, after_page_id))
+                start = 0 if after_page_id is None else int(after_page_id.removeprefix("page-")) + 1
+                return tuple(rows[start:start + limit])
+
+        store = Store()
+        result = tuple(iter_ingestion_pages(store, page_size=100))
+
+        self.assertEqual(result, tuple(rows))
+        self.assertEqual(store.calls, [
+            (100, None), (100, "page-0099"), (100, "page-0199"),
+        ])
+
+    def test_page_identity_iteration_rejects_non_advancing_keyset(self):
+        from layer1.onchain_aggregation import iter_ingestion_pages
+
+        class Store:
+            def list_ingestion_pages(self, *, limit, after_page_id):
+                return (("cursor", "same-page"),)
+
+        iterator = iter_ingestion_pages(Store(), page_size=1)
+        self.assertEqual(next(iterator), ("cursor", "same-page"))
+        with self.assertRaisesRegex(RuntimeError, "did not advance"):
+            next(iterator)
