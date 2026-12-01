@@ -105,7 +105,7 @@ class SourceIngestionReceipt:
         return receipt
 
 
-def load_source_receipt_config_from_env() -> tuple[dict[str, bytes], frozenset[str], str]:
+def load_source_receipt_config_from_env(*, require_active_key: bool = True) -> tuple[dict[str, bytes], frozenset[str], str]:
     """Load a provisioned HMAC keyring, explicit trust allowlist and active key.
 
     A verification-only keyring may omit the active signer. Any configured
@@ -155,7 +155,7 @@ def load_source_receipt_config_from_env() -> tuple[dict[str, bytes], frozenset[s
     trusted_ids = frozenset(trusted_values)
     if not trusted_ids.issubset(keyring):
         raise ValueError("source receipt trusted key IDs must exist in the keyring")
-    if current_key_id:
+    if current_key_id and require_active_key:
         if not _KEY_ID.fullmatch(current_key_id):
             raise ValueError("source receipt active key ID is invalid")
         if current_key_id not in trusted_ids or current_key_id not in keyring:
@@ -164,6 +164,116 @@ def load_source_receipt_config_from_env() -> tuple[dict[str, bytes], frozenset[s
 
 
 
+
+
+def load_coingecko_source_receipt_config_from_env() -> tuple[dict[str, bytes], frozenset[str], str, str]:
+    """Load separate, explicitly trusted CoinGecko market and trending signers.
+
+    Both authorities use the shared source-receipt verification keyring, but
+    must have distinct key IDs and distinct key material. Missing configuration
+    disables CoinGecko receipt issuance; partial or unsafe configuration fails
+    closed. This does not provision or infer any authority/key.
+    """
+    market_key_id = os.getenv("COINGECKO_MARKET_INGESTION_KEY_ID", "").strip()
+    trend_key_id = os.getenv("COINGECKO_TREND_INGESTION_KEY_ID", "").strip()
+    if not market_key_id and not trend_key_id:
+        return {}, frozenset(), "", ""
+    if not market_key_id or not trend_key_id:
+        raise ValueError("CoinGecko market and trending signer IDs must be configured together")
+    if not _KEY_ID.fullmatch(market_key_id) or not _KEY_ID.fullmatch(trend_key_id):
+        raise ValueError("CoinGecko signer key ID is invalid")
+    if market_key_id == trend_key_id:
+        raise ValueError("CoinGecko market and trending must use separate signer key IDs")
+    keyring, trusted_ids, _active_key_id = load_source_receipt_config_from_env(require_active_key=False)
+    if (market_key_id not in keyring or trend_key_id not in keyring
+            or market_key_id not in trusted_ids or trend_key_id not in trusted_ids):
+        raise ValueError("CoinGecko signer IDs must be provisioned and explicitly trusted")
+    if hmac.compare_digest(keyring[market_key_id], keyring[trend_key_id]):
+        raise ValueError("CoinGecko market and trending must use separate signing keys")
+    return keyring, trusted_ids, market_key_id, trend_key_id
+
+
+
+
+def create_coingecko_item_receipt(
+    *, authority_id: str, key_id: str, signing_key: bytes, endpoint: str,
+    retrieved_at: str, response_sha256: str, item_index: int, item_id: str,
+    item_sha256: str, item_projection: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Attest one normalized item to a captured successful CoinGecko response."""
+    if authority_id not in {"coingecko_market", "coingecko_trending"}:
+        raise ValueError("unsupported CoinGecko receipt authority")
+    if endpoint not in {
+        "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h",
+        "https://api.coingecko.com/api/v3/search/trending",
+    }:
+        raise ValueError("CoinGecko receipt endpoint is not approved")
+    for name, value in (("response_sha256", response_sha256), ("item_sha256", item_sha256)):
+        if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value):
+            raise ValueError(f"CoinGecko {name} is invalid")
+    if isinstance(item_index, bool) or not isinstance(item_index, int) or not 0 <= item_index < 1000:
+        raise ValueError("CoinGecko item index is outside the accepted bound")
+    if not isinstance(item_id, str) or not item_id.strip() or len(item_id) > 256:
+        raise ValueError("CoinGecko item ID is invalid")
+    if not isinstance(retrieved_at, str) or not retrieved_at.strip():
+        raise ValueError("CoinGecko retrieval timestamp is required")
+    if not isinstance(item_projection, Mapping) or not item_projection:
+        raise ValueError("CoinGecko normalized item projection is required")
+    projection = dict(item_projection)
+    projection_bytes = _canonical_json(projection)
+    if len(projection_bytes) > 4096:
+        raise ValueError("CoinGecko normalized item projection exceeds its size bound")
+    payload = {
+        "authority_id": authority_id, "endpoint": endpoint, "status_code": 200,
+        "retrieved_at": retrieved_at, "response_sha256": response_sha256,
+        "parser_version": "coingecko-json-v1", "item_index": item_index,
+        "item_id": item_id, "item_sha256": item_sha256,
+        "item_projection": projection,
+    }
+    receipt = create_source_ingestion_receipt(
+        payload, authority_id=authority_id, key_id=key_id, signing_key=signing_key,
+    ).to_dict()
+    return payload, receipt
+
+
+def verify_coingecko_item_receipt(
+    receipt: Mapping[str, Any], payload: Mapping[str, Any], *,
+    verification_keys: Mapping[str, bytes], trusted_key_ids: set[str] | frozenset[str],
+    expected_authority_id: str, expected_key_id: str, expected_endpoint: str,
+    expected_retrieved_at: str, expected_item_id: str, expected_item_sha256: str,
+) -> bool:
+    """Verify receipt trust, captured-response envelope and exact normalized item binding."""
+    try:
+        if expected_authority_id not in {"coingecko_market", "coingecko_trending"}:
+            return False
+        if not isinstance(payload, Mapping) or not isinstance(receipt, Mapping):
+            return False
+        if (
+            payload.get("authority_id") != expected_authority_id
+            or payload.get("endpoint") != expected_endpoint
+            or payload.get("status_code") != 200
+            or payload.get("retrieved_at") != expected_retrieved_at
+            or payload.get("parser_version") != "coingecko-json-v1"
+            or payload.get("item_id") != expected_item_id
+            or payload.get("item_sha256") != expected_item_sha256
+            or isinstance(payload.get("item_index"), bool)
+            or not isinstance(payload.get("item_index"), int)
+            or not 0 <= payload["item_index"] < 1000
+            or not isinstance(payload.get("response_sha256"), str)
+            or not re.fullmatch(r"[a-f0-9]{64}", payload["response_sha256"])
+            or not isinstance(payload.get("item_projection"), Mapping)
+            or not payload["item_projection"]
+            or len(_canonical_json(payload["item_projection"])) > 4096
+            or receipt.get("key_id") != expected_key_id
+        ):
+            return False
+        return verify_source_ingestion_receipt(
+            receipt, payload, verification_keys=verification_keys,
+            expected_authority_id=expected_authority_id,
+            trusted_key_ids=trusted_key_ids,
+        )
+    except (TypeError, ValueError, KeyError, RecursionError):
+        return False
 
 def load_cms_source_receipt_config_from_env() -> tuple[dict[str, bytes], frozenset[str]]:
     """Load the CMS worker's separate verification keyring and trust allowlist.

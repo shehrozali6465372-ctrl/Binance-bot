@@ -642,6 +642,9 @@ class ProviderResponse:
     payload: Any
     status_code: int = 200
     headers: Mapping[str, str] = field(default_factory=dict)
+    response_sha256: str = ""
+    retrieved_at: str = ""
+    endpoint: str = ""
 
 
 class ProviderRequestError(RuntimeError):
@@ -684,6 +687,8 @@ class MarketObservation:
     provider_metadata: Mapping[str, Any] = field(default_factory=dict)
     cache_hit: bool = False
     data_hash_kind: str = "UNSPECIFIED"
+    source_receipt: Optional[Mapping[str, Any]] = None
+    source_receipt_payload: Optional[Mapping[str, Any]] = None
 
     def validate(self) -> None:
         if not all(isinstance(value, str) and value.strip() for value in
@@ -697,6 +702,18 @@ class MarketObservation:
             raise ValueError("market observation metadata fields must be mappings")
         if not isinstance(self.data_hash, str) or not isinstance(self.cache_hit, bool):
             raise ValueError("market observation hash/cache metadata is invalid")
+        if (self.source_receipt is None) != (self.source_receipt_payload is None):
+            raise ValueError("market source receipt and signed payload must be stored together")
+        if self.source_receipt is not None:
+            if not isinstance(self.source_receipt, Mapping) or not isinstance(self.source_receipt_payload, Mapping):
+                raise ValueError("market source receipt fields must be mappings")
+            try:
+                encoded_receipt = json.dumps(dict(self.source_receipt), sort_keys=True, separators=(",", ":"))
+                encoded_payload = json.dumps(dict(self.source_receipt_payload), sort_keys=True, separators=(",", ":"))
+            except (TypeError, ValueError):
+                raise ValueError("market source receipt fields must be JSON-safe") from None
+            if len(encoded_receipt) > 8192 or len(encoded_payload) > 16384:
+                raise ValueError("market source receipt exceeds the persisted size bound")
         if self.data_hash and not re.fullmatch(r"[0-9a-f]{64}", self.data_hash):
             raise ValueError("market observation data_hash must be a lowercase SHA-256 digest")
         if not isinstance(self.data_hash_kind, str) or self.data_hash_kind not in CONTENT_HASH_KINDS:
@@ -1132,7 +1149,9 @@ class MarketDataIntelligenceEngine:
 
     def normalize_coingecko_market(self, identity: AssetIdentity, item: Mapping[str, Any],
                                    observed_at: Optional[str] = None, currency: str = "USD",
-                                   provider_metadata: Optional[Mapping[str, Any]] = None) -> MarketObservation:
+                                   provider_metadata: Optional[Mapping[str, Any]] = None,
+                                   source_receipt: Optional[Mapping[str, Any]] = None,
+                                   source_receipt_payload: Optional[Mapping[str, Any]] = None) -> MarketObservation:
         if not isinstance(identity, AssetIdentity) or not identity.asset_id.startswith("coingecko:"):
             raise ValueError("a CoinGecko canonical asset identity is required")
         if not isinstance(item, Mapping) or item.get("id") != identity.asset_id.split(":", 1)[1]:
@@ -1171,9 +1190,10 @@ class MarketDataIntelligenceEngine:
                                     availability, retrieval_time)
         data_hash = hashlib.sha256(json.dumps(item, sort_keys=True, separators=(",", ":"),
                                               allow_nan=False).encode()).hexdigest()
+        endpoint = (provider_metadata or {}).get("response_endpoint", self.COINGECKO_MARKETS_ENDPOINT)
         observation = MarketObservation(
             asset_id=identity.asset_id, provider="coingecko_markets",
-            endpoint=self.COINGECKO_MARKETS_ENDPOINT, observed_at=retrieval_time,
+            endpoint=endpoint, observed_at=retrieval_time,
             price=values["price"], currency=currency, change_24h=values["change_24h"],
             volume_24h=values["volume_24h"], market_cap=values["market_cap"],
             history=history, published_at=source_timestamp, source_timestamp=source_timestamp,
@@ -1185,6 +1205,8 @@ class MarketDataIntelligenceEngine:
                 "history_refresh_interval_seconds": 21600,
                 "history_source_timestamp_available": False,
             },
+            source_receipt=dict(source_receipt) if source_receipt is not None else None,
+            source_receipt_payload=dict(source_receipt_payload) if source_receipt_payload is not None else None,
         )
         observation.validate()
         return observation
@@ -1409,6 +1431,8 @@ class TrendSignal:
     content_hash: str = ""
     content_hash_kind: str = "UNSPECIFIED"
     source_endpoint: str = ""
+    source_receipt: Optional[Mapping[str, Any]] = None
+    source_receipt_payload: Optional[Mapping[str, Any]] = None
 
     def validate(self) -> None:
         if not isinstance(self.topic, str) or not self.topic.strip() or not isinstance(self.source, str) or not self.source.strip():
@@ -1437,6 +1461,18 @@ class TrendSignal:
             raise ValueError("trend source endpoint must be text")
         if not self.content_hash and self.content_hash_kind != "UNSPECIFIED":
             raise ValueError("trend hash semantics requires content_hash")
+        if (self.source_receipt is None) != (self.source_receipt_payload is None):
+            raise ValueError("trend source receipt and signed payload must be stored together")
+        if self.source_receipt is not None:
+            if not isinstance(self.source_receipt, Mapping) or not isinstance(self.source_receipt_payload, Mapping):
+                raise ValueError("trend source receipt fields must be mappings")
+            try:
+                encoded_receipt = json.dumps(dict(self.source_receipt), sort_keys=True, separators=(",", ":"))
+                encoded_payload = json.dumps(dict(self.source_receipt_payload), sort_keys=True, separators=(",", ":"))
+            except (TypeError, ValueError):
+                raise ValueError("trend source receipt fields must be JSON-safe") from None
+            if len(encoded_receipt) > 8192 or len(encoded_payload) > 16384:
+                raise ValueError("trend source receipt exceeds the persisted size bound")
 
 
 @dataclass(frozen=True)

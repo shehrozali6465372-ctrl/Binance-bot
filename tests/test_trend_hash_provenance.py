@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import main
 from layer1.evidence_verification import EvidenceVerificationEngine
-from layer1.foundation import Layer1Store, MarketObservation, TrendSignal
+from layer1.foundation import Layer1Store, MarketObservation, TrendSignal, ProviderResponse
 
 
 class TrendHashProvenanceTests(unittest.TestCase):
@@ -20,7 +20,10 @@ class TrendHashProvenanceTests(unittest.TestCase):
 
     def test_coingecko_trending_producer_labels_its_parsed_item_hash(self):
         item = {"id": "bitcoin", "symbol": "btc", "name": "Bitcoin", "score": 0}
-        with patch("main.http_get_json", return_value={"coins": [{"item": item}]}):
+        with patch("main.http_get_json_with_response", return_value=ProviderResponse(
+            {"coins": [{"item": item}]}, 200, {}, "e" * 64, self.now,
+            "https://api.coingecko.com/api/v3/search/trending",
+        )):
             records = self.engine._from_coingecko_trending()
 
         self.assertEqual(len(records), 1)
@@ -29,6 +32,31 @@ class TrendHashProvenanceTests(unittest.TestCase):
         ).hexdigest()
         self.assertEqual(records[0]["content_hash"], expected)
         self.assertEqual(records[0]["content_hash_kind"], "CANONICAL_PARSED_PROVIDER_JSON_SHA256")
+
+    def test_trending_producer_emits_only_separately_signed_transport_receipt(self):
+        import os
+        key_market = b"coingecko-market-integration-key-32-bytes"
+        key_trend = b"coingecko-trending-integration-key-32bytes"
+        env = {
+            "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": json.dumps({
+                "cg-market-v1": key_market.hex(), "cg-trend-v1": key_trend.hex(),
+            }),
+            "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "cg-market-v1,cg-trend-v1",
+            "COINGECKO_MARKET_INGESTION_KEY_ID": "cg-market-v1",
+            "COINGECKO_TREND_INGESTION_KEY_ID": "cg-trend-v1",
+        }
+        item = {"id": "bitcoin", "symbol": "btc", "name": "Bitcoin", "score": 0}
+        response = ProviderResponse(
+            {"coins": [{"item": item}]}, 200, {}, "e" * 64, self.now,
+            "https://api.coingecko.com/api/v3/search/trending",
+        )
+        with patch.dict(os.environ, env, clear=True), patch("main.http_get_json_with_response", return_value=response):
+            records = self.engine._from_coingecko_trending()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["source_receipt"]["key_id"], "cg-trend-v1")
+        self.assertEqual(records[0]["source_receipt_payload"]["authority_id"], "coingecko_trending")
+        self.assertEqual(records[0]["source_receipt_payload"]["response_sha256"], "e" * 64)
+        self.assertEqual(records[0]["observed_at"], self.now)
 
     def test_market_derived_trends_inherit_explicit_market_hash_contract(self):
         coin = SimpleNamespace(
@@ -66,23 +94,31 @@ class TrendHashProvenanceTests(unittest.TestCase):
                     asset_id="coingecko:abc", provider="provider-a", endpoint="/market",
                     observed_at=self.now, price=10.0, data_hash="b" * 64,
                     data_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+                    source_receipt={"version": 1, "key_id": "cg-market-v1"},
+                    source_receipt_payload={"authority_id": "coingecko_market", "item_index": 0},
                 )
                 trend = TrendSignal(
                     topic="ABC_TREND", source="coingecko_trending", observed_at=self.now,
                     asset_ids=("coingecko:abc",), source_item_id="abc", content_hash="c" * 64,
                     content_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+                    source_receipt={"version": 1, "key_id": "cg-trend-v1"},
+                    source_receipt_payload={"authority_id": "coingecko_trending", "item_index": 1},
                 )
                 store.save_market(market)
                 store.save_trend(trend)
                 self.assertEqual(store.iter_market_observations()[0].data_hash_kind,
                                  "CANONICAL_PARSED_PROVIDER_JSON_SHA256")
+                self.assertEqual(store.iter_market_observations()[0].source_receipt["key_id"], "cg-market-v1")
                 self.assertEqual(store.iter_trend_signals()[0].content_hash_kind,
                                  "CANONICAL_PARSED_PROVIDER_JSON_SHA256")
+                self.assertEqual(store.iter_trend_signals()[0].source_receipt["key_id"], "cg-trend-v1")
                 from layer1.layer1_postgres import _market, _trend
                 self.assertEqual(_market(market.__dict__).data_hash_kind,
                                  "CANONICAL_PARSED_PROVIDER_JSON_SHA256")
+                self.assertEqual(_market(market.__dict__).source_receipt["key_id"], "cg-market-v1")
                 self.assertEqual(_trend(trend.__dict__).content_hash_kind,
                                  "CANONICAL_PARSED_PROVIDER_JSON_SHA256")
+                self.assertEqual(_trend(trend.__dict__).source_receipt["key_id"], "cg-trend-v1")
             finally:
                 store.close()
 

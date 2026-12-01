@@ -21,6 +21,7 @@ from layer1.onchain import OnChainIntelligenceEngine, OnChainObservation, OnChai
 from layer1.onchain_receipt_config import load_onchain_receipt_config_from_env
 from layer1.source_receipts import (
     load_source_receipt_config_from_env, verify_source_ingestion_receipt,
+    load_coingecko_source_receipt_config_from_env, verify_coingecko_item_receipt,
 )
 
 
@@ -365,6 +366,73 @@ def _verify_binance_spot_evidence_receipt(record: EvidenceRecord) -> bool:
         return False
 
 
+def _verify_coingecko_evidence_receipt(record: EvidenceRecord, authority_id: str) -> bool:
+    """Verify separate CoinGecko market/trending receipt against this exact evidence."""
+    if not record.source_receipt or not record.source_receipt_payload:
+        return False
+    try:
+        keyring, trusted_ids, market_key_id, trend_key_id = load_coingecko_source_receipt_config_from_env()
+        expected_key_id = market_key_id if authority_id == "coingecko_market" else trend_key_id
+        expected_endpoint = (
+            "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h"
+            if authority_id == "coingecko_market"
+            else "https://api.coingecko.com/api/v3/search/trending"
+        )
+        payload = json.loads(record.source_receipt_payload)
+        receipt = json.loads(record.source_receipt)
+        projection = payload.get("item_projection") if isinstance(payload, dict) else None
+        expected_item_id = (
+            record.asset_id.split(":", 1)[1]
+            if authority_id == "coingecko_market" and isinstance(record.asset_id, str)
+            else record.source_id
+        )
+        if not isinstance(projection, dict) or projection.get("id") != expected_item_id:
+            return False
+        if authority_id == "coingecko_market":
+            field_map = {
+                "market.price": "current_price",
+                "market.change_24h": "price_change_percentage_24h",
+                "market.volume_24h": "total_volume",
+                "market.market_cap": "market_cap",
+            }
+            projection_field = field_map.get(record.claim_key)
+            if (projection_field is None
+                    or record.subject != record.asset_id
+                    or not isinstance(projection.get("symbol"), str) or not projection.get("symbol", "").strip()
+                    or not _value_equal(record.value, projection.get(projection_field))
+                    or record.published_at != projection.get("last_updated")
+                    or record.updated_at != projection.get("last_updated")
+                    or (record.claim_key != "market.change_24h"
+                        and record.unit != projection.get("currency"))
+                    or (record.claim_key == "market.change_24h" and record.unit != "percent")):
+                return False
+        else:
+            symbol = projection.get("symbol")
+            if (not isinstance(symbol, str) or not symbol.strip()
+                    or record.source_id != projection.get("id")
+                    or record.asset_id != "coingecko:" + expected_item_id
+                    or record.subject != record.asset_id
+                    or record.value != symbol.strip().casefold()
+                    or record.claim_key != "trend.topic:" + _digest(symbol.strip().casefold())[:16]):
+                return False
+        return bool(
+            record.source_receipt_key_id == expected_key_id
+            and record.source_url == expected_endpoint
+            and record.source_status in {"ACCEPTED", "STALE"}
+            and record.content_hash
+            and verify_coingecko_item_receipt(
+                receipt, payload, verification_keys=keyring,
+                trusted_key_ids=trusted_ids, expected_authority_id=authority_id,
+                expected_key_id=expected_key_id, expected_endpoint=expected_endpoint,
+                expected_retrieved_at=record.observed_at,
+                expected_item_id=expected_item_id,
+                expected_item_sha256=record.content_hash,
+            )
+        )
+    except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+        return False
+
+
 def _onchain_trusted_receipt_key_ids() -> frozenset[str]:
     try:
         config = load_onchain_receipt_config_from_env()
@@ -455,6 +523,10 @@ def _issue_evidence_record(
                 and not independence_group.startswith("onchain:")
             )
             or (
+                authority_id in {"coingecko_market", "coingecko_trending"}
+                and not _verify_coingecko_evidence_receipt(record, authority_id)
+            )
+            or (
                 authority_id == "binance_spot_exchange_info"
                 and not _verify_binance_spot_evidence_receipt(record)
             )
@@ -503,12 +575,11 @@ def _restore_evidence_record_proof(record: EvidenceRecord) -> EvidenceRecord:
             )
         ):
             return record
-        if authority_id in {"binance_spot_market", "coingecko_market", "coingecko_trending"}:
-            # Provider/endpoint labels and the ClaimRegistry's unkeyed digest
-            # are not source-authenticity proofs. These three adapters do not
-            # yet carry an authenticated fetch-boundary receipt, so persisted
-            # records must remain untrusted until that contract is implemented.
+        if authority_id == "binance_spot_market":
             return record
+        elif authority_id in {"coingecko_market", "coingecko_trending"}:
+            if not _verify_coingecko_evidence_receipt(record, authority_id):
+                return record
         elif authority_id == "local_publication_ledger":
             if not record.source_id.startswith("local-publication-ledger:"):
                 return record
@@ -1444,9 +1515,8 @@ class EvidenceVerificationEngine:
                 item.endpoint, {"api.coingecko.com"}, "/api/v3/coins/markets",
             )
         )
-        # Endpoint matching is retained as descriptive source classification,
-        # not as authenticated provider-origin authority. The concrete fetch
-        # path does not yet attach a verifiable ingestion receipt to this record.
+        # Endpoint matching is descriptive only; a separately keyed transport
+        # receipt is required before CoinGecko market evidence is trusted.
         authority_id = source_family = publisher = independence_group = None
         if endpoint_is_binance:
             source_family, publisher = "binance_spot_market", "Binance Spot market data"
@@ -1472,6 +1542,8 @@ class EvidenceVerificationEngine:
                 else "UNVERIFIED" if freshness == "UNKNOWN" or authority_id is None
                 else "ACCEPTED"
             )
+            receipt_payload = dict(item.source_receipt_payload) if item.source_receipt_payload is not None else None
+            receipt = dict(item.source_receipt) if item.source_receipt is not None else None
             record = EvidenceRecord(
                 source_id=source_id,
                 source_family=source_family or ("untrusted_market:" + item.provider.casefold()),
@@ -1483,9 +1555,23 @@ class EvidenceVerificationEngine:
                 source_url=item.endpoint,
                 content_hash=item.data_hash, content_hash_kind=item.data_hash_kind,
                 lineage_id=item.data_hash or source_id, is_primary=False,
-                source_status=source_status, status_value=freshness or "OBSERVED",
+                source_status=(
+                    ("STALE" if freshness == "STALE" else "ACCEPTED")
+                    if endpoint_is_coingecko and receipt and receipt_payload else source_status
+                ),
+                status_value=freshness or "OBSERVED",
+                source_receipt_key_id=receipt.get("key_id") if receipt else None,
+                source_receipt=json.dumps(receipt, sort_keys=True, separators=(",", ":")) if receipt else None,
+                source_receipt_payload=json.dumps(receipt_payload, sort_keys=True, separators=(",", ":")) if receipt_payload else None,
             )
-            if authority_id is not None:
+            if endpoint_is_coingecko and receipt and receipt_payload:
+                try:
+                    record = _issue_evidence_record(
+                        record, authority_id="coingecko_market", independence_group="coingecko_market",
+                    )
+                except ValueError:
+                    object.__setattr__(record, "source_status", "UNVERIFIED")
+            elif authority_id is not None:
                 record = _issue_evidence_record(
                     record, authority_id=authority_id,
                     independence_group=independence_group,
@@ -1496,9 +1582,8 @@ class EvidenceVerificationEngine:
     @staticmethod
     def evidence_from_trend_signal(item: TrendSignal) -> tuple[EvidenceRecord, ...]:
         item.validate()
-        # Source/endpoint labels select display classification only. No signed
-        # transport-boundary receipt is currently persisted for CoinGecko trend
-        # items, so they cannot receive an accepted provenance proof here.
+        # Source labels select display classification only; the trend-specific
+        # signer receipt must verify before any CoinGecko trend proof is issued.
         coingecko_trending_label = (
             item.source == "coingecko_trending"
             and _https_endpoint_matches(
@@ -1527,8 +1612,18 @@ class EvidenceVerificationEngine:
                 content_hash_kind=item.content_hash_kind,
                 lineage_id=item.content_hash or item.source_item_id,
                 is_primary=False,
-                source_status="UNVERIFIED",
+                source_status="ACCEPTED" if coingecko_trending_label and item.source_receipt and item.source_receipt_payload else "UNVERIFIED",
+                source_receipt_key_id=(item.source_receipt or {}).get("key_id") if item.source_receipt else None,
+                source_receipt=json.dumps(dict(item.source_receipt), sort_keys=True, separators=(",", ":")) if item.source_receipt else None,
+                source_receipt_payload=json.dumps(dict(item.source_receipt_payload), sort_keys=True, separators=(",", ":")) if item.source_receipt_payload else None,
             )
+            if coingecko_trending_label and item.source_receipt and item.source_receipt_payload:
+                try:
+                    record = _issue_evidence_record(
+                        record, authority_id="coingecko_trending", independence_group="coingecko_trending",
+                    )
+                except ValueError:
+                    object.__setattr__(record, "source_status", "UNVERIFIED")
             output.append(record)
         return tuple(output)
 

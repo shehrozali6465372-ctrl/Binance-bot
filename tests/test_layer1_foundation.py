@@ -66,8 +66,8 @@ class FakeHTTPResponse:
         return self
     def __exit__(self, *args):
         return False
-    def read(self):
-        return self.payload
+    def read(self, size=-1):
+        return self.payload if size is None or size < 0 else self.payload[:size]
 
 
 class AgentConfigShim:
@@ -426,6 +426,49 @@ class Layer1FoundationTests(unittest.TestCase):
         self.assertEqual(candidate.state, "REJECTED")
         self.assertIn("market_observation_stale", candidate.rejection_reasons)
 
+    def test_coingecko_http_transports_hash_exact_raw_body_and_capture_final_endpoint(self):
+        import hashlib
+        endpoint = "https://api.coingecko.com/api/v3/search/trending"
+        payload = {"coins": [{"item": {"id": "bitcoin"}}]}
+        raw = json.dumps(payload).encode("utf-8")
+
+        class Response(FakeHTTPResponse):
+            status = 200
+            headers = {}
+            def geturl(self):
+                return endpoint
+
+        with patch("main.urllib.request.urlopen", return_value=Response(payload)):
+            response = main.http_get_json_with_response(endpoint, 5)
+        self.assertEqual(response.payload, payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.response_sha256, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(response.endpoint, endpoint)
+        self.assertTrue(response.retrieved_at)
+
+        market_endpoint = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h"
+        class MarketResponse(Response):
+            def geturl(self):
+                return market_endpoint
+        with patch("main.urllib.request.urlopen", return_value=MarketResponse(payload)):
+            market_response = main.market_data_http_get(market_endpoint, 5)
+        self.assertEqual(market_response.response_sha256, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(market_response.endpoint, market_endpoint)
+
+    def test_coingecko_market_transport_rejects_oversized_response_without_retry(self):
+        endpoint = "https://api.coingecko.com/api/v3/coins/markets"
+        class OversizedResponse(FakeHTTPResponse):
+            status = 200
+            headers = {}
+            def geturl(self):
+                return endpoint
+            def read(self, size=-1):
+                return b"x" * (size if size > 0 else main.MAX_COINGECKO_RESPONSE_BYTES + 1)
+        with patch("main.urllib.request.urlopen", return_value=OversizedResponse({})) as urlopen:
+            with self.assertRaisesRegex(main._ProviderResponseTooLarge, "byte bound"):
+                main.market_data_http_get(endpoint, 5)
+        urlopen.assert_called_once()
+
     def test_market_data_http_adapter_surfaces_429_retry_after_without_retrying(self):
         error = main.urllib.error.HTTPError(
             "https://api.coingecko.com/api/v3/coins/markets", 429, "rate limited",
@@ -440,6 +483,49 @@ class Layer1FoundationTests(unittest.TestCase):
         self.assertEqual(response.headers["X-RateLimit-Limit-Minute"], "6000")
         self.assertNotIn("Authorization", response.headers)
         urlopen.assert_called_once()
+
+    def test_module2_market_scanner_binds_separate_signed_receipt_to_raw_response_and_coin_item(self):
+        market_key = b"coingecko-market-scanner-key-material-32bytes"
+        trend_key = b"coingecko-trending-scanner-key-material-32bytes"
+        env = {
+            "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": json.dumps({
+                "cg-market-v1": market_key.hex(), "cg-trend-v1": trend_key.hex(),
+            }),
+            "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "cg-market-v1,cg-trend-v1",
+            "COINGECKO_MARKET_INGESTION_KEY_ID": "cg-market-v1",
+            "COINGECKO_TREND_INGESTION_KEY_ID": "cg-trend-v1",
+        }
+        endpoint = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h"
+        item = {
+            "id": "bitcoin", "symbol": "btc", "name": "Bitcoin",
+            "current_price": 65000, "price_change_percentage_24h": 1.5,
+            "total_volume": 2_500_000_000, "market_cap": 10_000_000_000,
+            "last_updated": iso(), "sparkline_in_7d": {"price": [64000, 65000]},
+        }
+        response = ProviderResponse(
+            [item], 200, {}, "f" * 64, iso(), endpoint,
+        )
+        scanner = main.MarketScanner(AgentConfigShim())
+        with patch.dict(os.environ, env, clear=True), \
+             patch("main._get_binance_listed", return_value={"BTC"}), \
+             patch("main.market_data_http_get", return_value=response):
+            coins = scanner._coingecko_universe()
+            self.assertEqual(len(coins), 1)
+            coin = coins[0]
+            self.assertEqual(coin.market_data_receipt["key_id"], "cg-market-v1")
+            self.assertEqual(coin.market_data_receipt_payload["response_sha256"], "f" * 64)
+            observation = MarketDataIntelligenceEngine(lambda *_: {}).normalize_coingecko_market(
+                AssetIdentity("coingecko:bitcoin", "Bitcoin", "BTC", "USDT"),
+                coin.market_data_payload, observed_at=coin.observed_at,
+                provider_metadata=coin.market_data_provider_metadata,
+                source_receipt=coin.market_data_receipt,
+                source_receipt_payload=coin.market_data_receipt_payload,
+            )
+            self.assertEqual(observation.endpoint, endpoint)
+            from layer1.evidence_verification import EvidenceVerificationEngine, _evidence_proof
+            evidence = EvidenceVerificationEngine().evidence_from_market_observation(observation)
+            self.assertEqual(evidence[0].source_authority_id, "coingecko_market")
+            self.assertIsNotNone(_evidence_proof(evidence[0]))
 
     def test_module2_coingecko_sparkline_freshness_is_unknown_without_its_own_timestamp(self):
         engine = MarketDataIntelligenceEngine(lambda *_: {})

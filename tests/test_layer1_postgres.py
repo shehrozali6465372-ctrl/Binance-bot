@@ -149,12 +149,18 @@ class PostgresLayer1StoreIntegrationTests(unittest.TestCase):
         )
         observation = MarketObservation(
             self.asset_id, "integration-provider", "/integration", now, price=12.5,
+            source_receipt={"version": 1, "key_id": "cg-market-v1", "signature": "a" * 64},
+            source_receipt_payload={"authority_id": "coingecko_market", "item_index": 0},
         )
         announcement = AnnouncementEvidence(
             self.source_id, "https://www.binance.com/en/support/announcement/" + self.suffix,
             "Binance", "listing", "Integration listing", now, now, (self.asset_id,), "b" * 64,
         )
-        trend = TrendSignal(self.suffix, "integration-provider", now, 1, (self.asset_id,), self.suffix, "c" * 64)
+        trend = TrendSignal(
+            self.suffix, "integration-provider", now, 1, (self.asset_id,), self.suffix, "c" * 64,
+            source_receipt={"version": 1, "key_id": "cg-trending-v1", "signature": "b" * 64},
+            source_receipt_payload={"authority_id": "coingecko_trending", "item_index": 1},
+        )
         analysis = MarketAnalysisResult(
             self.analysis_id, self.asset_id, "integration-provider", "USD", now, "PARTIAL",
             None, None, None, None, None, None, None, ("price observed",), (), ("24h baseline missing",),
@@ -183,8 +189,12 @@ class PostgresLayer1StoreIntegrationTests(unittest.TestCase):
         self.assertEqual(self.layer1.get_identity_proof(identity).data_hash, "a" * 64)
         self.assertEqual([item.data_hash for item in self.layer1.get_market_history(self.asset_id)], [observation.data_hash])
         self.assertEqual([item.source_id for item in self.layer1.iter_announcement_revisions()], [self.source_id])
-        self.assertEqual([item.source_item_id for item in self.layer1.iter_trend_signals()], [self.suffix])
-        self.assertEqual([item.data_hash for item in self.layer1.iter_market_observations()], [observation.data_hash])
+        restored_trend = self.layer1.iter_trend_signals()[0]
+        restored_market = self.layer1.iter_market_observations()[0]
+        self.assertEqual(restored_trend.source_item_id, self.suffix)
+        self.assertEqual(restored_trend.source_receipt["key_id"], "cg-trending-v1")
+        self.assertEqual(restored_market.data_hash, observation.data_hash)
+        self.assertEqual(restored_market.source_receipt["key_id"], "cg-market-v1")
         self.assertEqual(
             self.owner.conn.execute("SELECT status FROM layer1_market_analyses WHERE analysis_id=%s",
                                     (self.analysis_id,)).fetchone()["status"],

@@ -255,6 +255,11 @@ def http_get_json(url: str, timeout: int) -> Any:
     return _http_json_with_retry("GET", url, timeout)
 
 
+def http_get_json_with_response(url: str, timeout: int):
+    """Fetch JSON while retaining a digest and final endpoint for receipt binding."""
+    return _http_json_with_retry("GET", url, timeout, capture_provider_response=True)
+
+
 def market_data_http_get(url: str, timeout: int):
     """Read-only market transport; surface rate-limit metadata without retry storms."""
     from layer1.foundation import ProviderResponse
@@ -268,7 +273,13 @@ def market_data_http_get(url: str, timeout: int):
                     "x-ratelimit-remaining-minute", "x-ratelimit-reset",
                 }
             }
-            return ProviderResponse(json.loads(response.read().decode("utf-8")), response.status, headers)
+            raw_body = response.read(MAX_COINGECKO_RESPONSE_BYTES + 1)
+            if len(raw_body) > MAX_COINGECKO_RESPONSE_BYTES:
+                raise _ProviderResponseTooLarge("CoinGecko provider response exceeds the configured byte bound")
+            return ProviderResponse(
+                json.loads(raw_body.decode("utf-8")), response.status, headers,
+                hashlib.sha256(raw_body).hexdigest(), utc_now(), response.geturl(),
+            )
     except urllib.error.HTTPError as exc:
         if exc.code in {418, 429} or 500 <= exc.code <= 599:
             headers = {
@@ -299,6 +310,7 @@ def _http_json_with_retry(
     payload: Optional[Dict[str, Any]] = None,
     headers: Optional[Dict[str, str]] = None,
     retries: int = 3,
+    capture_provider_response: bool = False,
 ) -> Any:
     last_error: Optional[Exception] = None
     for attempt in range(retries):
@@ -312,7 +324,20 @@ def _http_json_with_retry(
                 data = json.dumps(payload).encode("utf-8")
             request = urllib.request.Request(url, data=data, headers=request_headers, method=method)
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                return json.loads(response.read().decode("utf-8"))
+                raw_body = response.read(
+                    MAX_COINGECKO_RESPONSE_BYTES + 1
+                    if capture_provider_response else -1
+                )
+                if capture_provider_response and len(raw_body) > MAX_COINGECKO_RESPONSE_BYTES:
+                    raise _ProviderResponseTooLarge("CoinGecko provider response exceeds the configured byte bound")
+                parsed = json.loads(raw_body.decode("utf-8"))
+                if capture_provider_response:
+                    from layer1.foundation import ProviderResponse
+                    return ProviderResponse(
+                        parsed, response.status, {}, hashlib.sha256(raw_body).hexdigest(),
+                        utc_now(), response.geturl(),
+                    )
+                return parsed
         except urllib.error.HTTPError as exc:
             if exc.code == 451:
                 LOGGER.warning("HTTP 451 %s %s blocked by geo-restriction, skipping retries", method, url)
@@ -349,6 +374,13 @@ _binance_spot_exchange_info_snapshot = None
 _binance_spot_provider_metadata = {}
 _binance_spot_provider_status = "NOT_REQUESTED"
 _LAYER1_LAST_SUMMARY = {}
+
+MAX_COINGECKO_RESPONSE_BYTES = 2 * 1024 * 1024
+
+
+class _ProviderResponseTooLarge(RuntimeError):
+    """A provider response exceeded the bounded parser/receipt input size."""
+
 
 _MARKET_HTTP_DIAGNOSTIC_HEADERS = frozenset({
     "retry-after",
@@ -1497,6 +1529,8 @@ class Coin:
     history: List[float]
     liquidity: float = 0.0
     market_data_payload: Optional[Dict[str, Any]] = None
+    market_data_receipt: Optional[Dict[str, Any]] = None
+    market_data_receipt_payload: Optional[Dict[str, Any]] = None
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -2582,6 +2616,52 @@ def _retry_after_from_provider_headers(headers) -> Optional[int]:
     return None
 
 
+def _coingecko_item_receipt_bundle(authority_id: str, response, item: Mapping[str, Any], item_index: int):
+    """Create an item receipt only from a successful, captured CoinGecko response."""
+    from layer1.source_receipts import (
+        create_coingecko_item_receipt, load_coingecko_source_receipt_config_from_env,
+    )
+    try:
+        keyring, trusted_ids, market_key_id, trend_key_id = load_coingecko_source_receipt_config_from_env()
+        key_id = market_key_id if authority_id == "coingecko_market" else trend_key_id
+        endpoint = (
+            "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h"
+            if authority_id == "coingecko_market"
+            else "https://api.coingecko.com/api/v3/search/trending"
+        )
+        if (not key_id or key_id not in trusted_ids or response.status_code != 200
+                or response.endpoint != endpoint or not response.retrieved_at
+                or not response.response_sha256):
+            return None, None
+        item_id = item.get("id")
+        item_hash = hashlib.sha256(json.dumps(
+            item, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")).hexdigest()
+        if authority_id == "coingecko_market":
+            item_projection = {
+                "id": item.get("id"), "symbol": item.get("symbol"),
+                "last_updated": item.get("last_updated"), "currency": "USD",
+                "current_price": item.get("current_price"),
+                "price_change_percentage_24h": item.get("price_change_percentage_24h"),
+                "total_volume": item.get("total_volume"), "market_cap": item.get("market_cap"),
+            }
+        else:
+            item_projection = {
+                "id": item.get("id"), "symbol": item.get("symbol"),
+                "name": item.get("name"), "score": item.get("score"),
+            }
+        payload, receipt = create_coingecko_item_receipt(
+            authority_id=authority_id, key_id=key_id, signing_key=keyring[key_id],
+            endpoint=endpoint, retrieved_at=response.retrieved_at,
+            response_sha256=response.response_sha256, item_index=item_index,
+            item_id=item_id, item_sha256=item_hash, item_projection=item_projection,
+        )
+        return receipt, payload
+    except (TypeError, ValueError, KeyError, OverflowError):
+        LOGGER.warning("CoinGecko ingestion receipt unavailable; source remains unverified")
+        return None, None
+
+
 class MarketScanner:
     def __init__(self, config: Config = CONFIG):
         self.config = config
@@ -2618,7 +2698,8 @@ class MarketScanner:
                                            _retry_after_from_provider_headers(response.headers))
             payload = response.payload
             MarketScanner._last_provider_metadata = {
-                key: value for key, value in response.headers.items()
+                **{key: value for key, value in response.headers.items()},
+                **({"response_endpoint": response.endpoint} if response.endpoint else {}),
             }
         except Exception as exc:
             MarketScanner._last_provider_status = (
@@ -2643,8 +2724,8 @@ class MarketScanner:
                 symbol_counts[symbol] = symbol_counts.get(symbol, 0) + 1
 
         coins: List[Coin] = []
-        provider_observed_at = datetime.now(timezone.utc).isoformat()
-        for item in payload:
+        provider_observed_at = response.retrieved_at or datetime.now(timezone.utc).isoformat()
+        for item_index, item in enumerate(payload):
             if not isinstance(item, dict):
                 continue
             try:
@@ -2711,6 +2792,9 @@ class MarketScanner:
             coin.market_data_hash = data_hash
             coin.market_data_payload = dict(item)
             coin.market_data_provider_metadata = dict(MarketScanner._last_provider_metadata)
+            coin.market_data_receipt, coin.market_data_receipt_payload = _coingecko_item_receipt_bundle(
+                "coingecko_market", response, item, item_index,
+            )
             coins.append(coin)
 
         return coins
@@ -3013,10 +3097,13 @@ class HotSearchEngine:
         """Fetch trending coins from CoinGecko (no API key needed)."""
         topics = []
         try:
-            data = http_get_json(
+            response = http_get_json_with_response(
                 "https://api.coingecko.com/api/v3/search/trending",
                 timeout=self.config.http_timeout_seconds if self.config else 10
             )
+            data = response.payload
+            if response.status_code != 200:
+                return topics
             coins = data.get("coins", [])
             for i, entry in enumerate(coins[:15]):
                 item = entry.get("item", {})
@@ -3031,6 +3118,9 @@ class HotSearchEngine:
                 coin_id = item.get("id")
                 if not isinstance(coin_id, str) or not coin_id or not symbol:
                     continue
+                receipt, receipt_payload = _coingecko_item_receipt_bundle(
+                    "coingecko_trending", response, item, i,
+                )
                 topics.append({
                     "topic": symbol,
                     "name": name,
@@ -3040,11 +3130,13 @@ class HotSearchEngine:
                         json.dumps(item, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
                     ).hexdigest(),
                     "content_hash_kind": "CANONICAL_PARSED_PROVIDER_JSON_SHA256",
-                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "observed_at": response.retrieved_at,
                     "rank": i + 1,
                     "trend_strength": trend_strength,
                     "source": "coingecko_trending",
                     "source_endpoint": "https://api.coingecko.com/api/v3/search/trending",
+                    "source_receipt": receipt,
+                    "source_receipt_payload": receipt_payload,
                     "affected_coins": [symbol],
                     "narrative": self._detect_narrative(symbol),
                     "hot_search_score": min(10.0, trend_strength),
@@ -6058,6 +6150,7 @@ def _persist_layer1_market_intelligence(candidates, database_path: str, trend_re
             source_item_id or "", record.get("content_hash") or "",
             record.get("content_hash_kind") or "UNSPECIFIED",
             record.get("source_endpoint") or "",
+            record.get("source_receipt"), record.get("source_receipt_payload"),
         )
         try:
             signal.validate()
@@ -6245,6 +6338,8 @@ def _persist_layer1_market_intelligence(candidates, database_path: str, trend_re
                 market = market_engine.normalize_coingecko_market(
                     identity, provider_payload, observed_at=observed_at,
                     provider_metadata=getattr(coin, "market_data_provider_metadata", {}),
+                    source_receipt=getattr(coin, "market_data_receipt", None),
+                    source_receipt_payload=getattr(coin, "market_data_receipt_payload", None),
                 )
                 market.validate()
             except (AttributeError, TypeError, ValueError, OverflowError) as exc:

@@ -1451,6 +1451,123 @@ class ClaimRegistrySnapshotIntegrityTests(unittest.TestCase):
         self.assertIsNone(_evidence_proof(evidence[0]))
         self.assertEqual(_effective_evidence_status(evidence[0]), "UNVERIFIED")
 
+    def test_separately_signed_coingecko_market_and_trend_receipts_issue_and_restore_proof(self):
+        from dataclasses import fields
+        from unittest.mock import patch
+        from layer1.evidence_verification import _evidence_proof, _restore_evidence_record_proof
+        from layer1.source_receipts import create_coingecko_item_receipt
+
+        observed = iso()
+        market_key = b"approved-coingecko-market-key-32-bytes!!"
+        trend_key = b"approved-coingecko-trending-key-32bytes!"
+        keyring = {"cg-market-v1": market_key.hex(), "cg-trending-v1": trend_key.hex()}
+        env = {
+            "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": json.dumps(keyring),
+            "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "cg-market-v1,cg-trending-v1",
+            "COINGECKO_MARKET_INGESTION_KEY_ID": "cg-market-v1",
+            "COINGECKO_TREND_INGESTION_KEY_ID": "cg-trending-v1",
+        }
+        market_endpoint = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h"
+        trend_endpoint = "https://api.coingecko.com/api/v3/search/trending"
+        market_item_hash = "a" * 64
+        trend_item_hash = "b" * 64
+        market_payload, market_receipt = create_coingecko_item_receipt(
+            authority_id="coingecko_market", key_id="cg-market-v1", signing_key=market_key,
+            endpoint=market_endpoint, retrieved_at=observed, response_sha256="c" * 64,
+            item_index=0, item_id="abc", item_sha256=market_item_hash,
+            item_projection={
+                "id": "abc", "symbol": "ABC", "last_updated": observed, "currency": "USD",
+                "current_price": 12.5, "price_change_percentage_24h": 3.4,
+                "total_volume": 100.0, "market_cap": 1000.0,
+            },
+        )
+        trend_payload, trend_receipt = create_coingecko_item_receipt(
+            authority_id="coingecko_trending", key_id="cg-trending-v1", signing_key=trend_key,
+            endpoint=trend_endpoint, retrieved_at=observed, response_sha256="d" * 64,
+            item_index=0, item_id="abc", item_sha256=trend_item_hash,
+            item_projection={"id": "abc", "symbol": "ABC", "name": "ABC", "score": 0},
+        )
+        market = MarketObservation(
+            asset_id="coingecko:abc", provider="coingecko_markets", endpoint=market_endpoint,
+            observed_at=observed, published_at=observed, source_timestamp=observed,
+            price=12.5, currency="USD", change_24h=3.4, volume_24h=100.0, market_cap=1000.0,
+            data_hash=market_item_hash,
+            data_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+            field_availability={
+                "price": "AVAILABLE", "change_24h": "AVAILABLE",
+                "volume_24h": "AVAILABLE", "market_cap": "AVAILABLE",
+            },
+            freshness_by_field={
+                "price": "FRESH", "change_24h": "FRESH",
+                "volume_24h": "FRESH", "market_cap": "FRESH",
+            },
+            source_receipt=market_receipt, source_receipt_payload=market_payload,
+        )
+        trend = TrendSignal(
+            topic="ABC", source="coingecko_trending", observed_at=observed, rank=1,
+            asset_ids=("coingecko:abc",), source_item_id="abc", content_hash=trend_item_hash,
+            content_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256", source_endpoint=trend_endpoint,
+            source_receipt=trend_receipt, source_receipt_payload=trend_payload,
+        )
+        with patch.dict(os.environ, env, clear=True):
+            market_records = self.engine.evidence_from_market_observation(market)
+            market_record = market_records[0]
+            trend_record = self.engine.evidence_from_trend_signal(trend)[0]
+            self.assertEqual(len(market_records), 4)
+            self.assertTrue(all(item.source_authority_id == "coingecko_market" for item in market_records))
+            self.assertTrue(all(_evidence_proof(item) is not None for item in market_records))
+            self.assertEqual(market_record.source_receipt_key_id, "cg-market-v1")
+            self.assertEqual(trend_record.source_authority_id, "coingecko_trending")
+            self.assertEqual(trend_record.source_receipt_key_id, "cg-trending-v1")
+            self.assertIsNotNone(_evidence_proof(market_record))
+            self.assertIsNotNone(_evidence_proof(trend_record))
+
+            for original in (market_record, trend_record):
+                serialized = {
+                    item.name: getattr(original, item.name)
+                    for item in fields(original) if item.init
+                }
+                restored = EvidenceRecord(**serialized)
+                _restore_evidence_record_proof(restored)
+                self.assertIsNotNone(_evidence_proof(restored))
+
+            changed_payload = {**market_payload, "response_sha256": "e" * 64}
+            forged = EvidenceRecord(
+                source_id=market_record.source_id, source_family=market_record.source_family,
+                source_kind=market_record.source_kind, publisher=market_record.publisher,
+                subject=market_record.subject, claim_key=market_record.claim_key,
+                value=market_record.value, published_at=market_record.published_at,
+                observed_at=market_record.observed_at, asset_id=market_record.asset_id,
+                unit=market_record.unit, timeframe=market_record.timeframe,
+                event_at=market_record.event_at, source_url=market_record.source_url,
+                content_hash=market_record.content_hash, content_hash_kind=market_record.content_hash_kind,
+                lineage_id=market_record.lineage_id, is_primary=market_record.is_primary,
+                source_status="ACCEPTED", source_authority_id="coingecko_market",
+                independence_group="coingecko_market", source_receipt_key_id="cg-market-v1",
+                source_receipt=market_record.source_receipt,
+                source_receipt_payload=json.dumps(changed_payload, sort_keys=True, separators=(",", ":")),
+            )
+            _restore_evidence_record_proof(forged)
+            self.assertIsNone(_evidence_proof(forged))
+
+            changed_value = EvidenceRecord(
+                source_id=market_record.source_id, source_family=market_record.source_family,
+                source_kind=market_record.source_kind, publisher=market_record.publisher,
+                subject=market_record.subject, claim_key=market_record.claim_key,
+                value=999999.0, published_at=market_record.published_at,
+                observed_at=market_record.observed_at, asset_id=market_record.asset_id,
+                unit=market_record.unit, timeframe=market_record.timeframe,
+                event_at=market_record.event_at, updated_at=market_record.updated_at,
+                source_url=market_record.source_url, content_hash=market_record.content_hash,
+                content_hash_kind=market_record.content_hash_kind, lineage_id=market_record.lineage_id,
+                is_primary=market_record.is_primary, source_status="ACCEPTED",
+                source_authority_id="coingecko_market", independence_group="coingecko_market",
+                source_receipt_key_id="cg-market-v1", source_receipt=market_record.source_receipt,
+                source_receipt_payload=market_record.source_receipt_payload,
+            )
+            _restore_evidence_record_proof(changed_value)
+            self.assertIsNone(_evidence_proof(changed_value))
+
     def test_unsigned_market_and_trend_provenance_cannot_be_restored_from_registry_fields(self):
         from dataclasses import fields
         from layer1.evidence_verification import (

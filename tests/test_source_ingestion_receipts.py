@@ -7,6 +7,9 @@ from layer1.source_receipts import (
     create_source_ingestion_receipt,
     verify_source_ingestion_receipt, load_source_receipt_config_from_env,
     load_cms_source_receipt_config_from_env,
+    load_coingecko_source_receipt_config_from_env,
+    create_coingecko_item_receipt,
+    verify_coingecko_item_receipt,
 )
 
 
@@ -253,6 +256,101 @@ class SourceIngestionReceiptTests(unittest.TestCase):
             receipt, payload, verification_keys={"cms-key-v1": key},
             expected_authority_id="binance_announcement_cms", trusted_key_ids={"cms-key-v1"},
         ))
+
+
+    def test_coingecko_requires_separate_trusted_market_and_trending_keys(self):
+        import json
+        import os
+        from unittest.mock import patch
+
+        market_key = b"coingecko-market-test-key-32-bytes!!"
+        trend_key = b"coingecko-trending-test-key-32-bytes"
+        env = {
+            "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": json.dumps({
+                "cg-market-v1": market_key.hex(),
+                "cg-trending-v1": trend_key.hex(),
+            }),
+            "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "cg-market-v1,cg-trending-v1",
+            "COINGECKO_MARKET_INGESTION_KEY_ID": "cg-market-v1",
+            "COINGECKO_TREND_INGESTION_KEY_ID": "cg-trending-v1",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            keyring, trusted, market_id, trend_id = load_coingecko_source_receipt_config_from_env()
+        self.assertEqual(market_id, "cg-market-v1")
+        self.assertEqual(trend_id, "cg-trending-v1")
+        self.assertEqual(trusted, {"cg-market-v1", "cg-trending-v1"})
+        self.assertNotEqual(keyring[market_id], keyring[trend_id])
+
+    def test_coingecko_receipt_config_fails_closed_for_shared_or_untrusted_key(self):
+        import json
+        import os
+        from unittest.mock import patch
+
+        key = b"coingecko-test-key-material-at-least-32-bytes"
+        cases = (
+            {"COINGECKO_MARKET_INGESTION_KEY_ID": "same", "COINGECKO_TREND_INGESTION_KEY_ID": "same",
+             "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "same"},
+            {"COINGECKO_MARKET_INGESTION_KEY_ID": "market", "COINGECKO_TREND_INGESTION_KEY_ID": "trend",
+             "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "market"},
+        )
+        for extra in cases:
+            env = {
+                "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": json.dumps({"same": key.hex(), "market": key.hex(), "trend": key.hex()}),
+                **extra,
+            }
+            with self.subTest(extra=extra), patch.dict(os.environ, env, clear=True):
+                with self.assertRaises(ValueError):
+                    load_coingecko_source_receipt_config_from_env()
+
+    def test_coingecko_receipt_config_is_disabled_when_not_provisioned(self):
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(load_coingecko_source_receipt_config_from_env(), ({}, frozenset(), "", ""))
+
+
+    def test_coingecko_item_receipt_binds_endpoint_response_and_exact_item(self):
+        key = b"separate-market-key-material-at-least-32-bytes"
+        response_hash = "a" * 64
+        item_hash = "b" * 64
+        endpoint = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h"
+        payload, receipt = create_coingecko_item_receipt(
+            authority_id="coingecko_market", key_id="cg-market-v1", signing_key=key,
+            endpoint=endpoint, retrieved_at="2026-12-01T10:00:00+00:00",
+            response_sha256=response_hash, item_index=3, item_id="bitcoin",
+            item_sha256=item_hash, item_projection={"id": "bitcoin", "symbol": "btc"},
+        )
+        kwargs = dict(
+            verification_keys={"cg-market-v1": key}, trusted_key_ids={"cg-market-v1"},
+            expected_authority_id="coingecko_market", expected_key_id="cg-market-v1",
+            expected_endpoint=endpoint, expected_retrieved_at="2026-12-01T10:00:00+00:00",
+            expected_item_id="bitcoin", expected_item_sha256=item_hash,
+        )
+        self.assertTrue(verify_coingecko_item_receipt(receipt, payload, **kwargs))
+        self.assertFalse(verify_coingecko_item_receipt(receipt, {**payload, "item_index": 4}, **kwargs))
+        self.assertFalse(verify_coingecko_item_receipt(
+            receipt, {**payload, "item_projection": {"id": "bitcoin", "symbol": "eth"}}, **kwargs
+        ))
+        self.assertFalse(verify_coingecko_item_receipt(receipt, payload, **{**kwargs, "expected_item_sha256": "c" * 64}))
+        self.assertFalse(verify_coingecko_item_receipt(receipt, payload, **{**kwargs, "expected_authority_id": "coingecko_trending"}))
+
+    def test_coingecko_item_receipt_rejects_unapproved_endpoint_and_unbounded_index(self):
+        key = b"separate-market-key-material-at-least-32-bytes"
+        with self.assertRaises(ValueError):
+            create_coingecko_item_receipt(
+                authority_id="coingecko_market", key_id="cg-market-v1", signing_key=key,
+                endpoint="https://attacker.example/api", retrieved_at="2026-12-01T10:00:00+00:00",
+                response_sha256="a" * 64, item_index=0, item_id="bitcoin", item_sha256="b" * 64,
+                item_projection={"id": "bitcoin", "symbol": "btc"},
+            )
+        with self.assertRaises(ValueError):
+            create_coingecko_item_receipt(
+                authority_id="coingecko_trending", key_id="cg-trend-v1", signing_key=key,
+                endpoint="https://api.coingecko.com/api/v3/search/trending",
+                retrieved_at="2026-12-01T10:00:00+00:00", response_sha256="a" * 64,
+                item_index=1000, item_id="bitcoin", item_sha256="b" * 64,
+                item_projection={"id": "bitcoin", "symbol": "btc"},
+            )
 
 
 if __name__ == "__main__":
