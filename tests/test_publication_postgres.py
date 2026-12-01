@@ -2365,6 +2365,7 @@ class PublicationPostgresAuthorizationTests(unittest.TestCase):
         extra_validation_ids = []
         extra_visual_validation_ids = []
         extra_image_hash = None
+        extra_content_hash = None
         try:
             package = store.save_research_package(research_key=research_key,package_hash=package_hash,cutoff_at=now_s,payload=package_payload)
             brief_payload["research_package_id"] = package["package_id"]
@@ -2379,6 +2380,38 @@ class PublicationPostgresAuthorizationTests(unittest.TestCase):
                 symbol=symbol, daily_limit=1, now=now_s,
             )
             self.assertIsNotNone(reservation)
+
+            # A valid verifier-issued PASS for a draft containing a claim that
+            # is not in the persisted READY brief must still be rejected by the
+            # PostgreSQL authorization boundary.
+            disallowed_content = "BTC update includes an unapproved claim " + suffix + "."
+            extra_content_hash = hashlib.sha256(disallowed_content.encode()).hexdigest()
+            disallowed_claim_ids = ("f" * 64,)
+            store.save_draft(
+                disallowed_content, asset_id="coingecko:bitcoin",
+                research_package_id=package["package_id"],
+                editorial_brief_id=brief["brief_id"],
+                approved_claim_ids=disallowed_claim_ids,
+            )
+            store.save_text_validation(
+                draft_hash=extra_content_hash, status="PASS", reasons=[],
+                validation_version="content-verification-v2-claim-attribution",
+                verification_result=__import__("tests.evidence_fixtures", fromlist=["verifier_issued_content_result"]).verifier_issued_content_result(
+                    disallowed_content, asset_id="coingecko:bitcoin", symbol="BTC",
+                    approved_claim_ids=disallowed_claim_ids,
+                ),
+            )
+            with self.assertRaisesRegex(ValueError, "draft approved claims exceed the persisted editorial brief allowlist"):
+                authorization_engine.authorize(
+                    symbol=symbol + "X", asset_id="coingecko:bitcoin",
+                    content=disallowed_content, image_hashes=[],
+                    eligibility_snapshot_at=now_s, eligibility_max_age_seconds=300,
+                    event_state="NO_EVENT", evidence_status="VERIFIED",
+                    text_validation_status="PASS", visual_validation_status="NOT_REQUIRED",
+                    quota_reservation_id=reservation, repetition_hard_hours=12,
+                    now=now_s, ttl_seconds=60,
+                )
+
             persisted_pass = store.load_latest_text_validation(content_hash)
             tied_validation_time = store.conn.execute(
                 "SELECT created_at FROM content_draft_validation_results WHERE validation_id=%s",
@@ -2664,6 +2697,8 @@ class PublicationPostgresAuthorizationTests(unittest.TestCase):
             store.conn.execute("DELETE FROM post_analytics WHERE remote_post_id=%s",("pg-integration-post-1",))
             store.conn.execute("DELETE FROM posts WHERE metadata->>'remote_post_id'=%s",("pg-integration-post-1",))
             store.conn.execute("DELETE FROM content_draft_validation_results WHERE draft_hash=%s",(content_hash,))
+            if extra_content_hash:
+                store.conn.execute("DELETE FROM content_draft_validation_results WHERE draft_hash=%s",(extra_content_hash,))
             store.conn.execute("DELETE FROM content_draft_versions WHERE editorial_brief_id IN (SELECT brief_id FROM editorial_brief_versions WHERE event_id=%s)",(event_id,))
             store.conn.execute("DELETE FROM editorial_brief_versions WHERE event_id=%s",(event_id,))
             store.conn.execute("DELETE FROM layer1_research_package_versions WHERE research_key=%s",(research_key,))
