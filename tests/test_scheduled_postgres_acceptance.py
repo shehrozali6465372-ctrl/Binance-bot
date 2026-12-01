@@ -320,7 +320,7 @@ class ScheduledPostgresFailClosedAcceptanceTests(unittest.TestCase):
                 self.assertEqual(len(package_rows), 2, f"research failures: {research_failures!r}")
                 self.assertTrue(all(
                     row["payload_json"]["completeness"] == "RESEARCH_MORE"
-                    and "MISSING_REQUIRED_SOURCE_KINDS:PRIMARY" in row["payload_json"]["gaps"]
+                    and "MISSING_REQUIRED_SOURCE_KINDS:MARKET,PRIMARY" in row["payload_json"]["gaps"]
                     for row in package_rows
                 ), repr([(row["payload_json"].get("completeness"), row["payload_json"].get("gaps")) for row in package_rows]))
 
