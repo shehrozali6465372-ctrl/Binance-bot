@@ -21,11 +21,20 @@ class FakePool {
     this.insertBarrier = insertBarrier;
     this.onInsertStarted = onInsertStarted;
     this.failStateUpdates = { ...failStateUpdates };
+    this.events = new Map();
+    this.observations = new Set();
+  }
+
+  async connect() {
+    return {
+      query: (sql, values = []) => this.query(sql, values),
+      release() {},
+    };
   }
 
   async query(sql, values = []) {
     this.queries.push({ sql, values });
-    if (this.failInitialize && sql.includes("SELECT id FROM binance_announcement_events")) {
+    if (this.failInitialize && sql.includes("SELECT id, content_hash, source_id, observed_at FROM binance_announcement_events")) {
       throw new Error("offline simulated runtime schema permission failure");
     }
     if (sql.includes("binance_announcement_worker_state")) {
@@ -38,7 +47,24 @@ class FakePool {
     if (sql.includes("INSERT INTO binance_announcement_events")) {
       this.onInsertStarted?.();
       if (this.insertBarrier) await this.insertBarrier;
-      return { rowCount: 1, rows: [{ id: this.queries.length }] };
+      const [sourceId, contentHash] = values;
+      const existing = this.events.get(contentHash);
+      if (existing) return { rowCount: 0, rows: [] };
+      const event = { id: this.queries.length, source_id: sourceId, content_hash: contentHash, observed_at: values[12] };
+      this.events.set(contentHash, event);
+      return { rowCount: 1, rows: [{ id: event.id }] };
+    }
+    if (sql.includes("SELECT id, source_id, observed_at") && sql.includes("binance_announcement_events")) {
+      const event = this.events.get(values[0]);
+      return event
+        ? { rowCount: 1, rows: [{ id: event.id, source_id: event.source_id, observed_at: event.observed_at }] }
+        : { rowCount: 0, rows: [] };
+    }
+    if (sql.includes("INSERT INTO binance_announcement_receipt_observations")) {
+      const key = `${values[3]}:${values[0]}`;
+      if (this.observations.has(key)) return { rowCount: 0, rows: [] };
+      this.observations.add(key);
+      return { rowCount: 1, rows: [{ observation_id: values[0] }] };
     }
     return { rowCount: 1, rows: [] };
   }

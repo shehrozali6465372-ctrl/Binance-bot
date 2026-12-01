@@ -239,10 +239,11 @@ export async function startAnnouncementWorker({
         await persistOperationalState({ lastMessageAt: receivedAt }, "RECEIVING");
         try {
           const event = normalizeAnnouncementMessage(message, receivedAt);
-          const receipt = receiptSigningConfig
-            ? createSourceIngestionReceipt(event, receiptSigningConfig)
+          const receiptFactory = receiptSigningConfig
+            ? (receiptEvent) => createSourceIngestionReceipt(receiptEvent, receiptSigningConfig)
             : null;
-          const inserted = await store.save(event, receipt);
+          const receipt = receiptFactory ? receiptFactory(event) : null;
+          const inserted = await store.save(event, receipt, receiptFactory);
           degradationReasons.delete("message");
           degradationReasons.delete("queue");
           if (inserted) {

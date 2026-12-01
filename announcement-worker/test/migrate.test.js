@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { MIGRATIONS, RECEIPT_MIGRATION_SQL, runAnnouncementMigrations } from "../src/migrate.js";
+import {
+  MIGRATIONS,
+  RECEIPT_MIGRATION_SQL,
+  RECEIPT_OBSERVATIONS_MIGRATION_SQL,
+  runAnnouncementMigrations,
+} from "../src/migrate.js";
 import { SCHEMA_SQL } from "../src/store.js";
 
 const databaseUrl = "postgresql://migration.invalid/db?sslmode=verify-full";
@@ -41,7 +46,7 @@ test("migration requires a dedicated migration URL before opening a pool", async
   assert.equal(poolFactoryCalled, false);
 });
 
-test("initial schema and additive receipt migration apply transactionally in order", async () => {
+test("initial schema and additive receipt-observation migrations apply transactionally in order", async () => {
   const harness = createPoolHarness();
   await runAnnouncementMigrations({ databaseUrl, poolFactory: harness.poolFactory });
 
@@ -52,20 +57,25 @@ test("initial schema and additive receipt migration apply transactionally in ord
   assert.match(sql[2], /CREATE TABLE IF NOT EXISTS binance_announcement_schema_migrations/);
   assert.ok(sql.includes(SCHEMA_SQL));
   assert.ok(sql.includes(RECEIPT_MIGRATION_SQL));
+  assert.ok(sql.includes(RECEIPT_OBSERVATIONS_MIGRATION_SQL));
   assert.ok(sql.indexOf(SCHEMA_SQL) < sql.indexOf(RECEIPT_MIGRATION_SQL));
+  assert.ok(sql.indexOf(RECEIPT_MIGRATION_SQL) < sql.indexOf(RECEIPT_OBSERVATIONS_MIGRATION_SQL));
   const records = harness.calls.filter((call) => call.sql.startsWith("INSERT INTO binance_announcement_schema_migrations"));
   assert.deepEqual(records.map((record) => record.params), [
     ["001_initial_schema", checksum(SCHEMA_SQL)],
     ["002_ingestion_receipts", checksum(RECEIPT_MIGRATION_SQL)],
+    ["003_receipt_observations", checksum(RECEIPT_OBSERVATIONS_MIGRATION_SQL)],
   ]);
   assert.equal(sql.at(-1), "COMMIT");
   assert.equal(harness.released, true);
   assert.equal(harness.ended, true);
 });
 
-test("receipt migration file exactly matches the checksum-pinned migration", async () => {
-  const file = await readFile(new URL("../migrations/002_ingestion_receipts.sql", import.meta.url), "utf8");
-  assert.equal(file.trim(), RECEIPT_MIGRATION_SQL.trim());
+test("receipt migration files exactly match their checksum-pinned migrations", async () => {
+  const receiptFile = await readFile(new URL("../migrations/002_ingestion_receipts.sql", import.meta.url), "utf8");
+  const observationsFile = await readFile(new URL("../migrations/003_receipt_observations.sql", import.meta.url), "utf8");
+  assert.equal(receiptFile.trim(), RECEIPT_MIGRATION_SQL.trim());
+  assert.equal(observationsFile.trim(), RECEIPT_OBSERVATIONS_MIGRATION_SQL.trim());
 });
 
 test("already-applied migrations with matching checksums are skipped", async () => {
@@ -73,20 +83,24 @@ test("already-applied migrations with matching checksums are skipped", async () 
     version: migration.version, checksum: checksum(migration.sql),
   })) });
   await runAnnouncementMigrations({ databaseUrl, poolFactory: harness.poolFactory });
-  assert.equal(harness.calls.some((call) => call.sql === SCHEMA_SQL || call.sql === RECEIPT_MIGRATION_SQL), false);
+  assert.equal(harness.calls.some((call) => [SCHEMA_SQL, RECEIPT_MIGRATION_SQL, RECEIPT_OBSERVATIONS_MIGRATION_SQL].includes(call.sql)), false);
   assert.equal(harness.calls.some((call) => call.sql.startsWith("INSERT INTO binance_announcement_schema_migrations")), false);
   assert.equal(harness.calls.at(-1).sql, "COMMIT");
   assert.equal(harness.released, true);
   assert.equal(harness.ended, true);
 });
 
-test("already-applied initial schema is not rewritten while new receipt migration is applied", async () => {
+test("already-applied initial schema remains unchanged while both additive migrations apply", async () => {
   const harness = createPoolHarness({ appliedRows: [{ version: "001_initial_schema", checksum: checksum(SCHEMA_SQL) }] });
   await runAnnouncementMigrations({ databaseUrl, poolFactory: harness.poolFactory });
   assert.equal(harness.calls.some((call) => call.sql === SCHEMA_SQL), false);
   assert.equal(harness.calls.some((call) => call.sql === RECEIPT_MIGRATION_SQL), true);
-  const inserted = harness.calls.find((call) => call.sql.startsWith("INSERT INTO binance_announcement_schema_migrations"));
-  assert.deepEqual(inserted.params, ["002_ingestion_receipts", checksum(RECEIPT_MIGRATION_SQL)]);
+  assert.equal(harness.calls.some((call) => call.sql === RECEIPT_OBSERVATIONS_MIGRATION_SQL), true);
+  const inserted = harness.calls.filter((call) => call.sql.startsWith("INSERT INTO binance_announcement_schema_migrations"));
+  assert.deepEqual(inserted.map((call) => call.params), [
+    ["002_ingestion_receipts", checksum(RECEIPT_MIGRATION_SQL)],
+    ["003_receipt_observations", checksum(RECEIPT_OBSERVATIONS_MIGRATION_SQL)],
+  ]);
 });
 
 test("migration checksum drift aborts and rolls back", async () => {

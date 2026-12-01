@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import pg from "pg";
 import { AnnouncementStore } from "../src/store.js";
+import { RECEIPT_OBSERVATIONS_MIGRATION_SQL } from "../src/migrate.js";
 import { createSourceIngestionReceipt, loadReceiptSigningConfig } from "../src/receipts.js";
 
 const { Pool, Client } = pg;
@@ -38,9 +39,11 @@ test("PostgreSQL roles enforce runtime least privilege over verified TLS", { ski
     try {
       const ledger = await migrator.query(
         "SELECT version, checksum FROM binance_announcement_schema_migrations WHERE version = ANY($1::text[]) ORDER BY version",
-        [["001_initial_schema", "002_ingestion_receipts"]],
+        [["001_initial_schema", "002_ingestion_receipts", "003_receipt_observations"]],
       );
-      assert.deepEqual(ledger.rows.map((row) => row.version), ["001_initial_schema", "002_ingestion_receipts"]);
+      assert.deepEqual(ledger.rows.map((row) => row.version), [
+        "001_initial_schema", "002_ingestion_receipts", "003_receipt_observations",
+      ]);
       assert.ok(ledger.rows.every((row) => /^[a-f0-9]{64}$/.test(row.checksum.trim())));
     } finally {
       await migrator.end();
@@ -61,33 +64,103 @@ test("PostgreSQL roles enforce runtime least privilege over verified TLS", { ski
     }
   }
 
-  const worker = new Pool({ connectionString: workerUrl, max: 1 });
+  const worker = new Pool({ connectionString: workerUrl, max: 2 });
   const importer = new Pool({ connectionString: importerUrl, max: 1 });
-  let testEvent;
+  const testEvents = [];
   try {
     const store = new AnnouncementStore(worker);
     await store.initialize();
 
-    const event = makeEvent();
-    testEvent = event;
     const signingKey = Buffer.from("postgres-integration-cms-receipt-key-32-bytes", "utf8");
+    const secondSigningKey = Buffer.from("postgres-integration-cms-second-key-32-bytes", "utf8");
     const receiptConfig = loadReceiptSigningConfig({
-      BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON: JSON.stringify({ "cms-ci-v1": signingKey.toString("hex") }),
+      BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON: JSON.stringify({
+        "cms-ci-v1": signingKey.toString("hex"),
+        "cms-ci-v2": secondSigningKey.toString("hex"),
+      }),
       BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID: "cms-ci-v1",
-      BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS: "cms-ci-v1",
+      BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS: "cms-ci-v1,cms-ci-v2",
     });
-    const receipt = createSourceIngestionReceipt(event, receiptConfig);
-    assert.equal(await store.save(event, receipt), true, "worker can insert normalized event and receipt in one SQL statement");
-    assert.equal(await store.save(event, receipt), false, "content hash uniqueness prevents duplicate persistence");
-    await store.setState("LISTENING", { startedAt: new Date().toISOString() });
 
-    const imported = await importer.query(
-      "SELECT content_hash, title, ingestion_receipt FROM binance_announcement_events WHERE content_hash = $1",
-      [event.contentHash],
+    // Legacy duplicate replay: first persist the event without a receipt,
+    // then attach the signed observation without mutating the event row.
+    const legacyEvent = makeEvent();
+    testEvents.push(legacyEvent);
+    const receiptFactory = (receiptEvent) => createSourceIngestionReceipt(receiptEvent, receiptConfig);
+    const legacyReceipt = receiptFactory(legacyEvent);
+    assert.equal(await store.save(legacyEvent, null), true, "worker inserts a legacy-style NULL-receipt event");
+    const replayedEvent = {
+      ...legacyEvent,
+      observedAt: new Date(Date.parse(legacyEvent.observedAt) + 60_000).toISOString(),
+    };
+    const replayReceipt = receiptFactory(replayedEvent);
+    const concurrentReplay = await Promise.all([
+      store.save(replayedEvent, replayReceipt, receiptFactory),
+      store.save(replayedEvent, replayReceipt, receiptFactory),
+    ]);
+    assert.deepEqual(concurrentReplay.sort(), [false, true], "concurrent duplicate replay appends one receipt observation");
+    assert.equal(await store.save(replayedEvent, replayReceipt, receiptFactory), false, "same event remains idempotent after timestamp rebinding");
+
+    const legacyImported = await importer.query(
+      `SELECT e.content_hash, e.title, o.observation_id, o.receipt,
+              COUNT(*) OVER (PARTITION BY e.id) AS observation_count
+       FROM binance_announcement_events e
+       JOIN binance_announcement_receipt_observations o
+         ON o.event_id = e.id AND o.source_id = e.source_id AND o.content_hash = e.content_hash
+       WHERE e.content_hash = $1`,
+      [legacyEvent.contentHash],
     );
-    assert.equal(imported.rowCount, 1, "importer can read the event ledger");
-    assert.equal(imported.rows[0].title, event.title);
-    assert.deepEqual(imported.rows[0].ingestion_receipt, receipt, "importer can read the exact persisted receipt");
+    assert.equal(legacyImported.rowCount, 1, "importer sees one receipt observation for the legacy event");
+    assert.equal(legacyImported.rows[0].title, legacyEvent.title);
+    assert.equal(legacyImported.rows[0].observation_id.trim(), legacyReceipt.signature);
+    assert.equal(legacyImported.rows[0].observation_count, 1);
+    assert.deepEqual(legacyImported.rows[0].receipt, legacyReceipt);
+
+    // A distinct receipt for an existing event is appended, not used to
+    // rewrite the immutable event-level receipt column. Importers see conflict.
+    const immutableEvent = makeEvent();
+    testEvents.push(immutableEvent);
+    const firstReceipt = createSourceIngestionReceipt(immutableEvent, receiptConfig);
+    const secondReceipt = createSourceIngestionReceipt(immutableEvent, {
+      activeKeyId: "cms-ci-v2", signingKey: secondSigningKey,
+    });
+    assert.equal(await store.save(immutableEvent, firstReceipt), true);
+    assert.equal(await store.save(immutableEvent, secondReceipt), true);
+    const immutableRow = await importer.query(
+      "SELECT ingestion_receipt FROM binance_announcement_events WHERE content_hash = $1",
+      [immutableEvent.contentHash],
+    );
+    assert.deepEqual(immutableRow.rows[0].ingestion_receipt, firstReceipt, "event-level receipt remains immutable");
+    const conflicts = await importer.query(
+      `SELECT observation_id, receipt, COUNT(*) OVER () AS observation_count
+       FROM binance_announcement_receipt_observations
+       WHERE content_hash = $1 ORDER BY observation_id`,
+      [immutableEvent.contentHash],
+    );
+    assert.equal(conflicts.rowCount, 2, "both conflicting receipt observations remain auditable");
+    assert.ok(conflicts.rows.every((row) => Number(row.observation_count) === 2));
+
+    if (migrationUrl) {
+      const migrator = new Pool({ connectionString: migrationUrl, max: 1 });
+      try {
+        await migrator.query(
+          "DELETE FROM binance_announcement_receipt_observations WHERE content_hash = $1",
+          [immutableEvent.contentHash],
+        );
+        await migrator.query(RECEIPT_OBSERVATIONS_MIGRATION_SQL);
+      } finally {
+        await migrator.end();
+      }
+      const backfilled = await importer.query(
+        "SELECT observation_id, receipt FROM binance_announcement_receipt_observations WHERE content_hash = $1",
+        [immutableEvent.contentHash],
+      );
+      assert.equal(backfilled.rowCount, 1, "re-running the additive migration backfills the immutable event receipt");
+      assert.equal(backfilled.rows[0].observation_id.trim(), firstReceipt.signature);
+      assert.deepEqual(backfilled.rows[0].receipt, firstReceipt);
+    }
+
+    await store.setState("LISTENING", { startedAt: new Date().toISOString() });
 
     await assert.rejects(
       worker.query("SELECT title FROM binance_announcement_events LIMIT 1"),
@@ -98,6 +171,26 @@ test("PostgreSQL roles enforce runtime least privilege over verified TLS", { ski
       worker.query("SELECT ingestion_receipt FROM binance_announcement_events LIMIT 1"),
       /permission denied/i,
       "worker cannot read back persisted receipt or event provenance",
+    );
+    await assert.rejects(
+      worker.query("SELECT receipt FROM binance_announcement_receipt_observations LIMIT 1"),
+      /permission denied/i,
+      "worker cannot read receipt-observation payloads",
+    );
+    await assert.rejects(
+      worker.query("UPDATE binance_announcement_receipt_observations SET inserted_at = NOW()"),
+      /permission denied/i,
+      "worker cannot update the append-only receipt ledger",
+    );
+    await assert.rejects(
+      worker.query("DELETE FROM binance_announcement_receipt_observations"),
+      /permission denied/i,
+      "worker cannot delete receipt observations",
+    );
+    await assert.rejects(
+      importer.query("INSERT INTO binance_announcement_receipt_observations (observation_id, event_id, source_id, content_hash, receipt) VALUES ('x', 1, 'x', 'x', '{}'::jsonb)"),
+      /permission denied/i,
+      "importer cannot write to the receipt ledger",
     );
     await assert.rejects(
       worker.query("CREATE TABLE public.worker_must_not_ddl(id integer)"),
@@ -111,14 +204,20 @@ test("PostgreSQL roles enforce runtime least privilege over verified TLS", { ski
     );
   } finally {
     await Promise.all([worker.end(), importer.end()]);
-    if (migrationUrl && testEvent) {
+    if (migrationUrl && testEvents.length) {
       const cleanup = new Pool({ connectionString: migrationUrl, max: 1 });
       try {
-        const deleted = await cleanup.query(
-          "DELETE FROM binance_announcement_events WHERE content_hash = $1 RETURNING id",
-          [testEvent.contentHash],
-        );
-        assert.equal(deleted.rowCount, 1, "staging integration fixture is removed");
+        for (const event of testEvents) {
+          await cleanup.query(
+            "DELETE FROM binance_announcement_receipt_observations WHERE content_hash = $1",
+            [event.contentHash],
+          );
+          const deleted = await cleanup.query(
+            "DELETE FROM binance_announcement_events WHERE content_hash = $1 RETURNING id",
+            [event.contentHash],
+          );
+          assert.equal(deleted.rowCount, 1, "staging integration fixture is removed");
+        }
         if (previousWorkerState) {
           await cleanup.query(
             `INSERT INTO binance_announcement_worker_state
