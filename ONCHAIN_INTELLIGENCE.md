@@ -1701,3 +1701,12 @@ Render service metadata did not expose environment-variable names or values, so 
 - Changes are local/uncommitted; latest pushed base remains `9964e96cf046c69492acdb0311db172b2a258f47`. No provider calls, production DB, Render, publisher, or PR merge.
 
 - Final full-repository regression completed after these changes: **1,637 tests, 0 failures/errors, 91 skipped** (2 December 2026). This supersedes the pending full-suite status above.
+
+
+## 2 December 2026 — AUD-ONCHAIN-107 aggregator mapping lookup (local validation)
+
+- Removed the aggregator's remaining production `list_verified_mappings()` materializers. Constructor threshold coverage now streams `iter_verified_mappings()` and retains only mapping IDs already represented in the explicit threshold configuration.
+- Added `get_verified_mapping(mapping_id)` to SQLite/PostgreSQL stores: primary-key lookup, payload/denormalized identity consistency check, VERIFIED-state check and engine revalidation. Aggregation resolves mappings on demand and keeps bounded 128-entry LRU caches for mapping and eligibility results; final group summaries re-fetch the immutable mapping by primary key.
+- TDD regression first failed on the old materializer path, then passed with the indexed lookup. Added SQLite projection-tamper and PostgreSQL SQL-contract tests plus a real disposable-PostgreSQL round-trip assertion. `list_verified_mappings()` now remains only as a compatibility API/test surface; no production Module 9 call site uses it.
+- Full repository suite after implementation and protocol-fixture correction: **1,640 tests, 0 failures/errors, 91 skipped**. Focused aggregator/intelligence/PostgreSQL adapter suite: **144 tests, 30 skipped, 0 failures**. `compileall` and `git diff --check` PASS. The real PostgreSQL round-trip assertion is gated and must be confirmed by hosted isolated PostgreSQL CI.
+- These aggregator lookup changes are local/uncommitted. Previous streaming commit `5a674e402b4fa14ab8256dd4199ca712d6938160` remains pushed and hosted CI PASS. No live provider, production DB, Render, publisher or merge action.

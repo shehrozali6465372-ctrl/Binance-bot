@@ -8,6 +8,7 @@ movement and no price/oracle proof is available in this layer.
 from __future__ import annotations
 
 import hashlib
+from collections import OrderedDict
 import json
 import os
 import re
@@ -25,6 +26,9 @@ from .onchain_protocols import (
     OnChainIngestionStoreProtocol, OnChainMappingStoreProtocol,
     require_ingestion_store, require_mapping_store,
 )
+
+
+MAX_AGGREGATION_MAPPING_CACHE_ENTRIES = 128
 
 
 class AcceptedEventKeyIndex:
@@ -419,18 +423,24 @@ class OnChainTransferAggregator:
                     "(at most 256 integer digits and 36 fractional places)"
                 )
             thresholds[mapping_id] = amount
-        verified_ids = {mapping.mapping_id for mapping in mapping_store.list_verified_mappings()}
-        if not verified_ids:
+        verified_threshold_ids: set[str] = set()
+        verified_count = 0
+        for mapping in mapping_store.iter_verified_mappings():
+            verified_count += 1
+            if mapping.mapping_id not in thresholds:
+                raise ValueError(
+                    "threshold configuration must exactly cover verified mappings: "
+                    f"unknown={mapping.mapping_id}"
+                )
+            verified_threshold_ids.add(mapping.mapping_id)
+        if not verified_count:
             raise ValueError("at least one verified asset mapping is required before aggregation")
-        missing_thresholds = verified_ids - thresholds.keys()
-        unknown_thresholds = thresholds.keys() - verified_ids
-        if missing_thresholds or unknown_thresholds:
-            details = []
-            if missing_thresholds:
-                details.append("missing=" + ",".join(sorted(missing_thresholds)))
-            if unknown_thresholds:
-                details.append("unknown=" + ",".join(sorted(unknown_thresholds)))
-            raise ValueError("threshold configuration must exactly cover verified mappings: " + "; ".join(details))
+        missing_thresholds = thresholds.keys() - verified_threshold_ids
+        if missing_thresholds:
+            raise ValueError(
+                "threshold configuration must exactly cover verified mappings: "
+                "missing=" + ",".join(sorted(missing_thresholds))
+            )
         self.mapping_store = mapping_store
         self.minimum_amount_by_mapping = thresholds
         self._ingestion_store: Optional[OnChainIngestionStoreProtocol] = None
@@ -443,15 +453,6 @@ class OnChainTransferAggregator:
         if not isinstance(current, datetime) or current.tzinfo is None or current.utcoffset() is None:
             raise ValueError("aggregation clock must be timezone-aware")
         return current.astimezone(timezone.utc)
-
-    def _mappings(self) -> dict[str, OnChainAssetMapping]:
-        mappings = self.mapping_store.list_verified_mappings()
-        mapping_ids = {mapping.mapping_id for mapping in mappings}
-        missing = mapping_ids - self.minimum_amount_by_mapping.keys()
-        unknown = self.minimum_amount_by_mapping.keys() - mapping_ids
-        if missing or unknown:
-            raise ValueError("verified mappings and explicit threshold configuration no longer match")
-        return {mapping.mapping_id: mapping for mapping in mappings}
 
     def _eligibility_error(
         self, mapping: OnChainAssetMapping,
@@ -537,8 +538,8 @@ class OnChainTransferAggregator:
             raise ValueError("canonical ingestion store must be bound before aggregation")
         if not isinstance(eligibility_by_asset, Mapping):
             raise ValueError("current Binance eligibility decisions must be supplied by canonical asset ID")
-        mappings = self._mappings()
-        eligibility_cache: dict[str, Optional[str]] = {}
+        mapping_cache: OrderedDict[str, OnChainAssetMapping] = OrderedDict()
+        eligibility_cache: OrderedDict[str, Optional[str]] = OrderedDict()
         spool = AggregationEventSpool()
         deduplicated = 0
         rejected: dict[str, int] = {}
@@ -553,9 +554,16 @@ class OnChainTransferAggregator:
                 if event.canonical_status != "CANONICAL":
                     reject("NON_CANONICAL_EVENT")
                     continue
-                mapping = mappings.get(event.mapping_id)
+                mapping = mapping_cache.get(event.mapping_id)
                 if mapping is None:
-                    raise ValueError(f"event references an unknown or unverified mapping: {event.mapping_id}")
+                    mapping = self.mapping_store.get_verified_mapping(event.mapping_id)
+                    if mapping is None:
+                        raise ValueError(f"event references an unknown or unverified mapping: {event.mapping_id}")
+                    mapping_cache[event.mapping_id] = mapping
+                    if len(mapping_cache) > MAX_AGGREGATION_MAPPING_CACHE_ENTRIES:
+                        mapping_cache.popitem(last=False)
+                else:
+                    mapping_cache.move_to_end(event.mapping_id)
                 if (event.asset_id != mapping.asset_id or event.network_id != mapping.network_id
                         or event.decimals != mapping.decimals):
                     raise ValueError("event asset/network/decimal metadata conflicts with its verified mapping")
@@ -642,6 +650,10 @@ class OnChainTransferAggregator:
                 if mapping.mapping_id not in eligibility_cache:
                     eligibility_cache[mapping.mapping_id] = self._eligibility_error(
                         mapping, eligibility_by_asset, current)
+                    if len(eligibility_cache) > MAX_AGGREGATION_MAPPING_CACHE_ENTRIES:
+                        eligibility_cache.popitem(last=False)
+                else:
+                    eligibility_cache.move_to_end(mapping.mapping_id)
                 eligibility_error = eligibility_cache[mapping.mapping_id]
                 if eligibility_error:
                     reject(eligibility_error)
@@ -656,7 +668,9 @@ class OnChainTransferAggregator:
         try:
             for group in spool.groups():
                 group = tuple(group)
-                mapping = mappings[group[2]]
+                mapping = self.mapping_store.get_verified_mapping(group[2])
+                if mapping is None:
+                    raise ValueError("aggregation mapping disappeared or became unverified before summary emission")
                 summaries.append(spool.group_summary(
                     group, mapping, self.minimum_amount_by_mapping[group[2]],
                 ))

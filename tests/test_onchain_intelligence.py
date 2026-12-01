@@ -796,6 +796,27 @@ class OnChainIntelligenceTests(unittest.TestCase):
         self.assertEqual(result.status, "UNAVAILABLE")
         self.assertEqual(result.reason_code, "NETWORK_NOT_CONFIGURED")
 
+    def test_get_verified_mapping_uses_primary_key_and_revalidates_projection(self):
+        from layer1.onchain import OnChainStore
+        store = OnChainStore(":memory:", engine=self.engine)
+        try:
+            store.conn.execute(
+                "INSERT INTO layer1_onchain_asset_mappings VALUES (?, ?, ?, ?)",
+                (self.mapping.mapping_id, self.mapping.asset_id, self.mapping.network_id,
+                 store._canonical(self.mapping.__dict__)),
+            )
+            store.conn.commit()
+            self.assertEqual(store.get_verified_mapping(self.mapping.mapping_id), self.mapping)
+            self.assertIsNone(store.get_verified_mapping("not-present"))
+            store.conn.execute(
+                "UPDATE layer1_onchain_asset_mappings SET asset_id=? WHERE mapping_id=?",
+                ("coingecko:tampered", self.mapping.mapping_id),
+            )
+            store.conn.commit()
+            self.assertIsNone(store.get_verified_mapping(self.mapping.mapping_id))
+        finally:
+            store.close()
+
     def test_verified_mapping_iterator_uses_bounded_keyset_batches(self):
         from dataclasses import replace
         from layer1.onchain import OnChainStore

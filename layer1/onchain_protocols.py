@@ -33,9 +33,7 @@ class OnChainMappingStoreProtocol(Protocol):
 
     engine: OnChainValidationEngineProtocol
 
-    def list_verified_mappings(
-        self, network_id: Optional[str] = None,
-    ) -> list[OnChainAssetMapping]: ...
+    def get_verified_mapping(self, mapping_id: str) -> Optional[OnChainAssetMapping]: ...
 
     def iter_verified_mappings(
         self, network_id: Optional[str] = None, *, page_size: int = 100,
@@ -145,7 +143,7 @@ class OnChainIngestionStoreProtocol(Protocol):
 
 
 _MAPPING_METHODS = (
-    "list_verified_mappings", "iter_verified_mappings",
+    "iter_verified_mappings", "get_verified_mapping",
     "get_latest_accepted_observation", "get_observation",
 )
 _INGESTION_METHODS = (

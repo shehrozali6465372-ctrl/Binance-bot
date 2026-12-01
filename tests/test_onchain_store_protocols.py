@@ -22,6 +22,10 @@ def postgres_shaped_stores(mapping=None):
     mapping_store.list_verified_mappings = lambda network_id=None: (
         [mapping] if mapping is not None else []
     )
+    mapping_store.iter_verified_mappings = lambda network_id=None, page_size=100: iter(
+        [mapping] if mapping is not None and (network_id is None or mapping.network_id == network_id) else []
+    )
+    mapping_store.get_verified_mapping = lambda mapping_id: mapping if mapping is not None and mapping.mapping_id == mapping_id else None
     mapping_store.get_latest_accepted_observation = lambda mapping_id: None
 
     ingestion_store = object.__new__(PostgresOnChainIngestionStore)

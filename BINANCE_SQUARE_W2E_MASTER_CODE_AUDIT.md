@@ -9609,3 +9609,12 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Local worktree only, not committed/pushed. No provider, production DB, Render, publisher or merge action.
 
 - Final full repository suite after mapping streaming and audit-note updates: **1,637 tests / 91 skipped / 0 failures**. Focused on-chain: 558 / 31 skipped / 0 failures; workers: 134 / 0 skipped / 0 failures.
+
+
+## Section 439 — AUD-ONCHAIN-107 aggregator mapping materialization removal (2 December 2026)
+
+- Constructor threshold coverage now streams verified mappings instead of materializing a full list/set. Added indexed `get_verified_mapping()` in SQLite/PostgreSQL with denormalized identity, VERIFIED-state and engine revalidation.
+- Aggregation now resolves mapping records on demand and bounds mapping/eligibility LRU caches to 128 entries. Group summaries re-fetch the immutable mapping by primary key. No production Module 9 call site uses `list_verified_mappings()`; it remains a compatibility API only.
+- RED/GREEN regression proves aggregator works with `list_verified_mappings()` disabled. SQLite tamper check, PostgreSQL adapter query contract and gated real PostgreSQL round-trip assertion added.
+- Local full suite **1,640 / 91 skipped / 0 failures**; focused aggregator + on-chain intelligence + PG adapter suite **144 / 30 skipped / 0 failures**; compileall/diff-check PASS. Real PostgreSQL round-trip assertion awaits hosted CI.
+- Changes are local/uncommitted; previous mapping-streaming commit `5a674e4` is pushed and exact-head CI passed. Runtime remains NO-GO.

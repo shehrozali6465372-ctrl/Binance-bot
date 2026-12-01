@@ -3280,3 +3280,10 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - `onchain_aggregation.py` still has two compatibility-list materialization call sites; a bounded aggregation join design remains outstanding. AUD-ONCHAIN-107 stays open for this and the previously recorded operational budgets/scratch-disk/lifecycle guarantees.
 
 - Final full repository regression: **1,637 tests / 91 skipped / 0 failures/errors**. Focused on-chain 558 / 31 skipped / 0 failures; worker suite 134 PASS.
+
+
+## 2026-12-02 — AUD-ONCHAIN-107 aggregator mapping lookup (PARTIAL / OPEN)
+
+- Removed aggregator list materialization: constructor streams verified mappings for exact threshold coverage; event processing performs indexed primary-key mapping lookup with denormalized identity/status/engine revalidation.
+- Mapping and eligibility caches are LRU-bounded to 128 entries. Group summaries re-read mapping by primary key. `list_verified_mappings()` remains only as compatibility API; no production Module 9 call sites use it.
+- Full repo **1,640 tests / 91 skipped / 0 failures**; focused aggregator/on-chain/PG adapter **144 / 30 skipped / 0 failures**. Real PostgreSQL round-trip assertion added; hosted CI pending. Operational budgets, scratch-disk capacity/cleanup and worker lifecycle guarantees remain open.

@@ -9014,3 +9014,11 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Runtime remains NO-GO. No live providers, production DB, Render, publisher or PR merge.
 
 - Full repository suite completed successfully: **1,637 tests, 91 skipped, 0 failures/errors**. Worker suite 134 PASS; focused on-chain 558 tests / 31 skipped / 0 failures. Next: inspect final diff, run post-doc checks, then commit/push same PR branch and verify hosted CI.
+
+
+## ACTIVE LOCAL FOLLOW-UP — 2026-12-02 — AUD-ONCHAIN-107 aggregator mapping reads
+
+- After pushed commit `5a674e402b4fa14ab8256dd4199ca712d6938160`, continued the same AUD-ONCHAIN-107 audit. Local uncommitted changes add SQLite/PostgreSQL `get_verified_mapping()` indexed lookup and remove aggregator production dependence on `list_verified_mappings()`.
+- Aggregator constructor validates threshold coverage by streaming verified mapping IDs. Event validation resolves mappings by PK; mapping and eligibility LRU caches are each capped at 128 entries; group summary mapping is re-read by PK. Compatibility list API remains but has no production Module 9 call sites.
+- TDD RED/GREEN regression: the new aggregator test failed against old list materialization, then passed. Full repo: **1,640 tests / 91 skipped / 0 failures**. Focused aggregator/intelligence/PG adapter: **144 tests / 30 skipped / 0 failures**. Compileall/diff-check PASS. Real PG mapping lookup round-trip assertion is added to the disposable-DB test and awaits hosted CI.
+- Next: finish diff review, run final checks, commit/push same branch to PR #14, verify exact-head Module 9 + Phase 1 mocked + isolated PostgreSQL workflows. Do not merge/deploy.

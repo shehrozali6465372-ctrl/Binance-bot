@@ -1615,6 +1615,31 @@ class PostgresOnChainStore:
                 )
         return observation, validation
 
+    def get_verified_mapping(self, mapping_id: str):
+        """Fetch one verified mapping through its primary-key index."""
+        from .onchain import OnChainAssetMapping
+        if not isinstance(mapping_id, str) or not mapping_id.strip():
+            return None
+        row = self.conn.execute(
+            "SELECT mapping_id, asset_id, network_id, payload_json "
+            "FROM layer1_onchain_asset_mappings WHERE mapping_id=%s",
+            (mapping_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        stored_mapping_id, stored_asset_id, stored_network_id, payload = row
+        try:
+            mapping = OnChainAssetMapping(**payload)
+            if (mapping.mapping_id, mapping.asset_id, mapping.network_id) != (
+                stored_mapping_id, stored_asset_id, stored_network_id,
+            ):
+                return None
+            if mapping.mapping_status != "VERIFIED" or self.engine._validate_mapping(mapping) is not None:
+                return None
+        except (TypeError, ValueError, KeyError):
+            return None
+        return mapping
+
     def iter_verified_mappings(
         self, network_id: Optional[str] = None, *, page_size: int = 100,
     ) -> Iterator[OnChainAssetMapping]:

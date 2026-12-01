@@ -1314,6 +1314,8 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 "DUPLICATE",
             )
             self.assertEqual(store.list_verified_mappings("bitcoin-mainnet"), [fixture.mapping])
+            self.assertEqual(store.get_verified_mapping(fixture.mapping.mapping_id), fixture.mapping)
+            self.assertIsNone(store.get_verified_mapping("missing-mapping-id"))
             self.assertEqual(store.get_latest_accepted_observation(
                 fixture.mapping.mapping_id), fixture.observation)
             self.assertEqual(store.get_observation(
@@ -2270,6 +2272,31 @@ class PostgresLatestObservationOrderingIntegrityTests(unittest.TestCase):
 
 
 class PostgresMappingProjectionIntegrityTests(unittest.TestCase):
+    def test_postgres_get_verified_mapping_uses_primary_key_and_revalidates_projection(self):
+        from dataclasses import asdict
+        from layer1.onchain_postgres import PostgresOnChainStore
+        from tests.test_onchain_intelligence import OnChainIntelligenceTests
+        fixture = OnChainIntelligenceTests()
+        fixture.setUp()
+        class Result:
+            def fetchone(self):
+                return (fixture.mapping.mapping_id, fixture.mapping.asset_id,
+                        fixture.mapping.network_id, asdict(fixture.mapping))
+        class Connection:
+            def __init__(self): self.query = None
+            def execute(self, query, params=()):
+                self.query = (query, params)
+                return Result()
+        class Engine:
+            @staticmethod
+            def _validate_mapping(value): return None
+        store = object.__new__(PostgresOnChainStore)
+        store.conn = Connection()
+        store.engine = Engine()
+        self.assertEqual(store.get_verified_mapping(fixture.mapping.mapping_id), fixture.mapping)
+        self.assertIn("WHERE mapping_id=%s", store.conn.query[0])
+        self.assertEqual(store.conn.query[1], (fixture.mapping.mapping_id,))
+
     def test_postgres_verified_mapping_iterator_uses_bounded_keyset_batches(self):
         from dataclasses import asdict, replace
         from layer1.onchain_postgres import PostgresOnChainStore

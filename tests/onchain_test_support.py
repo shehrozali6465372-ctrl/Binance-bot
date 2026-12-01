@@ -15,6 +15,9 @@ class MappingStoreStub:
             if network_id is None or mapping.network_id == network_id
         ]
 
+    def get_verified_mapping(self, mapping_id):
+        return next((row for row in self.list_verified_mappings() if row.mapping_id == mapping_id), None)
+
     def iter_verified_mappings(self, network_id=None, *, page_size=100):
         yield from self.list_verified_mappings(network_id)
 

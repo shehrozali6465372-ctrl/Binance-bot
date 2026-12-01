@@ -205,6 +205,28 @@ class OnChainTransferAggregatorTests(unittest.TestCase):
         self.mapping_store.close()
         self.tmp.cleanup()
 
+    def test_aggregation_uses_bounded_mapping_lookup_not_list_materializer(self):
+        original_list = self.mapping_store.list_verified_mappings
+        self.mapping_store.list_verified_mappings = lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("unbounded mapping materializer must not be used")
+        )
+        try:
+            aggregator = OnChainTransferAggregator(
+                self.mapping_store,
+                minimum_amount_by_mapping={
+                    "btc-native-v1": "0.75", "wbtc-ethereum-v1": "0.75", "sol-btc-v1": "0.75",
+                },
+                eligibility_max_age_seconds=300, identity_proof_max_age_seconds=900,
+            )
+            rows = [event(self.btc, event_id="btc-out:0", amount_raw="100000000")]
+            self.bind_events(rows)
+            aggregator.bind_ingestion_store(self.ingestion_store)
+            result = aggregator.aggregate(rows, {ASSET: self.decision}, now=NOW)
+            self.assertEqual(len(result.network_summaries), 1)
+            self.assertEqual(result.network_summaries[0].mapping_id, "btc-native-v1")
+        finally:
+            self.mapping_store.list_verified_mappings = original_list
+
     def test_groups_asset_across_networks_but_keeps_units_and_thresholds_network_specific(self):
         events = [
             event(self.btc, event_id="btc-out:0", amount_raw="100000000"),
