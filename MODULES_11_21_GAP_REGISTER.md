@@ -1,3 +1,14 @@
+## 2026-12-01 — AUD-LIFE-003 caller-asserted materiality flag (FIXED; EXACT PR-HEAD POSTGRESQL CI PASS)
+
+- Root cause: both SQLite and PostgreSQL lifecycle `observe()` trusted the caller's `materially_new` boolean after verifying the source ClaimRegistry. A caller could force a cosmetic/case-only revision into DEVELOPING with `True`, or suppress a genuinely material change with `False`.
+- RED: both direct API spoofing cases reproduced. GREEN: `observe()` in both adapters now loads the persisted latest revision payload and recomputes materiality while holding the event transaction/lock. The caller boolean is not used as evidence. `sync_announcements()` no longer performs a redundant pre-read; adapter owns the comparison.
+- Added direct SQLite regressions for both spoofing directions and a DSN-gated PostgreSQL integration test for the same scenarios.
+- Final full suite **1,592 tests, 0 failures/errors, 85 skipped**; lifecycle modules **46 tests, 0 failures/errors, 8 skipped**; compileall/diff-check PASS.
+- Exact PR-head Phase 1 run `46692554123` for code commit `35c26ac` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **193 tests, OK**, including `test_postgres_direct_api_derives_materiality_from_persisted_revision`. CMS workflow `46692554000` success; package install and tests skipped because the CMS package was unchanged.
+- Disposition: AUD-LIFE-003 FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. AUD-LIFE-001 remains PARTIALLY REMEDIATED / OPEN pending a typed verifier-issued resolution/withdrawal proof contract.
+
+---
+
 ## 2026-12-01 — AUD-LIFE-002 caller-asserted CONTRADICTED/STALE states (FIXED; EXACT PR-HEAD POSTGRESQL CI PASS)
 
 - Root cause: SQLite/PostgreSQL lifecycle `observe()` required a verifier-issued registry for `VERIFIED`/`CORROBORATED`, but accepted direct `verification_state="CONTRADICTED"` or `"STALE"`. A caller could force an event into DISPUTED or STALE without proof.

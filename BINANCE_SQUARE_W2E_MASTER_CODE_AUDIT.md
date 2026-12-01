@@ -937,6 +937,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-GRAPH-001 | MEDIUM | FIXED LOCALLY / NOT HOSTED-CI VERIFIED — explicit semantic status priority now wins equal-timestamp ties |
 | AUD-LIFE-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — caller-asserted confirmation and low-level PostgreSQL terminal-state bypass blocked; exact verifier-issued ClaimRegistry and asset/evidence linkage required; typed resolution/withdrawal proof remains open |
 | AUD-LIFE-002 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46690773153`) — caller-asserted CONTRADICTED/STALE rejected; exact unchanged ClaimRegistry must prove requested material state; SQLite and PostgreSQL positive/negative paths tested |
+| AUD-LIFE-003 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46692554123`) — caller `materially_new` flag no longer trusted; adapters derive materiality from persisted latest revision under event transaction/lock; false-positive and false-negative regressions passed |
 | AUD-RESEARCH-001 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`) — typed and legacy generic payload hashes recomputed on save/read; tamper, append-only/idempotency and fresh-process linked-package tests passed |
 | AUD-RESEARCH-002 | MEDIUM | CLOSED — DeepResearchEngine and ContentVerificationEngine require verifier-issued in-process ClaimRegistry proof + content-digest mutation check; AUD-EVID-001 remains open for source provenance authenticity |
 | AUD-LLM-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — mandatory operator byte cap, bounded incremental read, Content-Length precheck and chunked overflow guard; no live provider acceptance |
@@ -9247,3 +9248,31 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - **AUD-LIFE-002: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS.**
 - **AUD-LIFE-001 remains MEDIUM / PARTIALLY REMEDIATED / OPEN** because no positive typed verifier-issued resolution/withdrawal proof contract exists. RESOLVED/WITHDRAWN remain disabled through all direct and mirrored paths. Do not infer terminal proof from a normal ClaimRegistry, arbitrary evidence reference or reason code.
 - No production DB, secret, migration, live provider, deployment, merge or publication used. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 415 — AUD-LIFE-003 caller-asserted materiality flag (1 December 2026)
+
+**Disposition: FIXED / EXACT PR-HEAD MOCKED-SAFETY AND POSTGRESQL CI PASS (`46692554123`).**
+
+### Root cause
+- SQLite `EventLifecycleStore.observe()` and PostgreSQL `PostgresEventLifecycleStore.observe()` accepted a `materially_new` boolean from the caller. A valid ClaimRegistry proves source claims, but it does not prove that a new revision is materially different from the previously persisted revision.
+- A direct caller could pass `materially_new=True` for a case-only title change and force an incorrect DEVELOPING transition, or pass `False` for a real schedule/title/body change and suppress the transition. `sync_announcements()` computed this flag correctly, but the public direct adapters did not independently verify it.
+
+### TDD remediation
+- Added `test_direct_api_cannot_assert_material_new_for_cosmetic_revision`: RED showed an uppercase-only title revision could be forced to DEVELOPING with caller flag `True`.
+- Added `test_direct_api_cannot_suppress_material_revision_with_false_flag`: RED showed a material schedule/title/body revision stayed CONFIRMED with caller flag `False`.
+- Both adapters now derive `materially_new` from the persisted latest revision payload inside the SQLite transaction / PostgreSQL event advisory lock and row transaction. The incoming boolean is no longer trusted. PostgreSQL JSONB payloads are normalized through the existing canonical JSON serializer before comparison.
+- Removed the redundant pre-read/materiality calculation from `sync_announcements()`; the persistence adapter is now the sole authority for revision comparison.
+- Added `test_postgres_direct_api_derives_materiality_from_persisted_revision` to the isolated PostgreSQL integration suite, covering both a cosmetic case-only revision and a genuinely material revision while supplying the opposite caller flags.
+
+### Verification
+- Full local repository suite: **1,592 tests, 0 failures/errors, 85 skipped** (115.167 seconds).
+- Lifecycle modules: **46 tests, 0 failures/errors, 8 skipped**.
+- `compileall` and `git diff --check`: PASS.
+- Exact PR-head Phase 1 run `46692554123` for code commit `35c26ac` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **193 tests, OK**. The new direct PostgreSQL materiality regression passed.
+- CMS workflow `46692554000` completed success; dependency install and mocked tests skipped because the CMS worker package was unchanged.
+
+### Remaining status
+- **AUD-LIFE-003: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS.**
+- AUD-LIFE-001 remains MEDIUM / PARTIALLY REMEDIATED / OPEN pending typed verifier-issued resolution/withdrawal proof. AUD-LIFE-002 is FIXED / exact PR-head CI pass.
+- No production DB, secret, deployment, merge, migration or publication used. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

@@ -1,3 +1,15 @@
+# 2026-12-01 continuation — AUD-LIFE-003 caller-asserted materiality removed
+
+- Found that `EventLifecycleStore.observe()` and `PostgresEventLifecycleStore.observe()` trusted caller-controlled `materially_new` booleans. With a valid ClaimRegistry but a cosmetic case-only title revision, a caller could force a false DEVELOPING transition by passing `materially_new=True`; conversely, a caller could suppress a genuinely material change by passing `False`.
+- TDD RED: both cases reproduced in SQLite. A cosmetic uppercase-only title change became DEVELOPING when the caller asserted true; a material schedule/title/body change remained CONFIRMED when the caller asserted false.
+- GREEN: both adapters now recompute materiality from the persisted latest revision payload while inside their event transaction/lock. Caller-supplied boolean is no longer used as evidence. `sync_announcements()` no longer performs a redundant pre-read; the adapter owns the authoritative comparison.
+- Added SQLite direct-API regressions for both spoofing directions and a PostgreSQL integration test covering the same cases.
+- Final full local suite: **1,592 tests, 0 failures/errors, 85 skipped** (115.167s). Lifecycle modules: **46 tests, 0 failures/errors, 8 skipped**. `compileall` and `git diff --check` PASS.
+- Code commit `35c26ac` exact-head Phase 1 run `46692554123` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **193 tests, OK**, including `test_postgres_direct_api_derives_materiality_from_persisted_revision`. CMS workflow `46692554000` success; CMS package install/tests skipped because package unchanged.
+- `AUD-LIFE-003` FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. `AUD-LIFE-001` remains PARTIALLY REMEDIATED / OPEN pending typed terminal proof. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 # 2026-12-01 continuation — AUD-LIFE-002 caller-asserted negative verification states blocked
 
 - Found that both SQLite and PostgreSQL `EventLifecycleStore.observe()` required verifier-issued `ClaimRegistry` for `VERIFIED`/`CORROBORATED`, but accepted direct caller strings `CONTRADICTED` and `STALE`. These could force `DISPUTED` or `STALE` without an attributable verifier result.
