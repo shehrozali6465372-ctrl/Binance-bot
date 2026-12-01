@@ -1,3 +1,11 @@
+# 2026-12-01 continuation — content allowlist and publisher attribution hosted acceptance
+
+- `AUD-CONTENT-001`: the exact PR-head PostgreSQL job `46700794473` passed the new negative integration case. A draft with a verifier-issued PASS but a claim outside its persisted READY editorial brief is rejected by `PostgresPublicationAuthorizationEngine.authorize()`.
+- `AUD-CONTENT-002`: exact PR-head mocked-safety job `46700794473` passed missing, wrong and exact supporting-publisher attribution tests for `SOURCE_ASSERTION`, plus the verified-claim-outside-brief test.
+- Both application-boundary findings are now hosted verified. Upstream publisher/evidence authenticity remains a separate open `AUD-EVID-001`; Module 18 remains PARTIAL. No live publishing or production DB operation occurred.
+
+---
+
 # 2026-12-01 continuation — publication validation and remote-identity hosted acceptance
 
 - Exact PR-head Phase 1 run `46697659375` passed the relevant publication gates:

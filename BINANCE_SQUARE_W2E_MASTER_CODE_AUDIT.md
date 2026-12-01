@@ -953,8 +953,8 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-PUB-005 | MEDIUM | PARTIALLY REMEDIATED / OPEN — SQLite/PostgreSQL receipt-backed canonical-row recovery and analytics/JSONL projection repair exist locally; operator-only recovery, bounded automatic sweep, guarded PostgreSQL acceptance and operational drills remain open |
 | AUD-PUB-006 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46697659375`) — invalid/missing remote identity remains UNKNOWN; PostgreSQL requires and preserves remote identity without terminal rewrite |
 | AUD-DRAFT-001 | MEDIUM | CLOSED — SQLite + guarded disposable PostgreSQL migration/integration acceptance passed 24 Nov 2026; Module 17 remains PARTIAL for separate DeepSeek/semantic gaps |
-| AUD-CONTENT-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — typed brief allowlist enforced through content gate and authorization; PostgreSQL execution pending |
-| AUD-CONTENT-002 | MEDIUM | PARTIALLY REMEDIATED / OPEN — deterministic content gate now requires exact supporting-publisher attribution |
+| AUD-CONTENT-001 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46700794473`) — PostgreSQL authorization rejects a persisted draft whose verifier-approved claim IDs exceed the READY brief allowlist; negative integration regression passed |
+| AUD-CONTENT-002 | MEDIUM | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46700794473`) — SOURCE_ASSERTION requires exact supporting-publisher attribution; missing, wrong and correct publisher regressions passed; upstream source authenticity remains AUD-EVID-001 |
 | AUD-PUB-001 | HIGH | IMPLEMENTED — HOSTED CI VERIFIED (run `45041348631`); production multiprocess/SLO acceptance remains open |
 | AUD-PUB-002 | HIGH | IMPLEMENTED — HOSTED CI VERIFIED (run `45041348631`); production multiprocess/SLO acceptance remains open |
 | AUD-VIS-001 | HIGH | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — visual-quality-v3 verifies actual final-image glyph pixels; blank, shifted and solid-fill spoof regressions passed; generated-background OCR remains outside scope |
@@ -1045,7 +1045,7 @@ Reasons production readiness cannot be approved:
 | M15 DeepSeek integration | PARTIAL | `AUD-LLM-001` exact PR-head mocked-safety CI PASS; live provider verification and deployed byte-cap provisioning remain unverified |
 | M16 Editorial strategy | PARTIALLY REMEDIATED | `AUD-EDITORIAL-001` generic typed/legacy payload digest integrity FIXED / exact PR-head PostgreSQL CI PASS (`46684002742`); full provider/editorial acceptance remains open |
 | M17 Content generation | PARTIAL | `AUD-DRAFT-001` CLOSED after SQLite + PostgreSQL sequence-based gate acceptance; live DeepSeek and semantic quality gaps remain |
-| M18 Content verification / safety | PARTIALLY REMEDIATED | `AUD-CONTENT-001/002` allowlist and source attribution gates added; persisted-validation trust and hosted acceptance remain |
+| M18 Content verification / safety | PARTIALLY REMEDIATED | `AUD-CONTENT-001` PostgreSQL allowlist authorization and `AUD-CONTENT-002` publisher-attribution gate exact PR-head hosted verified; upstream source authenticity and broader semantic coverage remain |
 | M19 Cloudflare image generation | PARTIAL | Provider docs cross-checked; no authenticated runtime/account smoke test; Pillow unavailable |
 | M20 Visual QA | PARTIAL | `AUD-VIS-001` deterministic overlay pixel proof v3 exact PR-head hosted verified; generated-background OCR and live generated-image acceptance remain open |
 | M21 Publication / persistence / recovery | PARTIAL | Dedicated PostgreSQL publication suite 55/55 and additional atomicity/scheduled/legacy/claim-registry suites 15/15 passed; broader crash/recovery and hosted CI evidence remain open |
@@ -9387,3 +9387,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - **AUD-PUB-004:** full mocked suite explicitly passed `test_content_gate_rejects_more_than_five_hashtags` and `test_outbound_text_is_exactly_the_authorized_content_without_rewriting`. This verifies the deterministic hashtag limit and that outbound content is not silently rewritten after authorization. No real Binance POST was attempted.
 - **AUD-PUB-006:** isolated PostgreSQL job explicitly passed `test_attempt_completion_requires_remote_identity_and_prevents_terminal_identity_rewrite` and `test_confirmed_publication_requires_and_preserves_remote_identity`. Mocked safety suite also passed SQLite invalid/missing/untrusted response identity cases. Success-shaped responses without a valid canonical remote identity remain UNKNOWN and non-retryable.
 - The exact Phase 1 run `46697659375` completed SUCCESS: mocked-safety and isolated PostgreSQL jobs both PASS; PostgreSQL job ran **195 tests**. These results verify the PR #14 branch, not a production deployment. No live Binance post, media upload, production DB, deployment or merge occurred.
+
+
+## Addendum — AUD-CONTENT-001 / AUD-CONTENT-002 exact PR-head hosted acceptance (1 December 2026)
+
+**Disposition: BOTH FINDINGS FIXED AT THE APPLICATION CONTENT/AUTHORIZATION BOUNDARIES / EXACT PR-HEAD MOCKED-SAFETY AND POSTGRESQL CI PASS (`46700794473`).**
+
+- **AUD-CONTENT-001:** extended `PublicationPostgresAuthorizationTests.test_authorization_is_persisted_only_when_all_exact_provenance_is_present` with a negative DB-backed case. It persists a draft containing a claim ID outside the READY editorial brief, persists a verifier-issued PASS for that exact draft/claim set, and proves `PostgresPublicationAuthorizationEngine.authorize()` still rejects with `draft approved claims exceed the persisted editorial brief allowlist`. The real PostgreSQL integration test passed in run `46700794473` (195 tests, OK).
+- **AUD-CONTENT-002:** the exact PR-head full mocked suite explicitly passed `test_source_assertion_without_named_publisher_attribution_is_rejected`, `test_source_assertion_with_wrong_publisher_attribution_is_rejected`, and `test_source_assertion_with_exact_supporting_publisher_attribution_passes`. It also passed `test_verified_claim_outside_editorial_allowlist_is_rejected` and the full suite ran **1,596 tests**.
+- **AUD-CONTENT-001: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. AUD-CONTENT-002: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS.** These close the editorial allowlist and final-text attribution defects only. They do not authenticate the upstream publisher/evidence source; `AUD-EVID-001` remains open. Module 18 remains PARTIAL for source authenticity and broader semantic/runtime acceptance.
+- No production database, live provider, publication, deployment or merge used.
