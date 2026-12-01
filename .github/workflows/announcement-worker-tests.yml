@@ -10,6 +10,7 @@ on:
       - "tests/**"
       - "main.py"
       - ".github/workflows/announcement-worker-tests.yml"
+      - ".github/workflows/binance-cms-announcement-ingestion.yml"
   pull_request:
     paths:
       - "announcement-worker/**"
@@ -17,6 +18,7 @@ on:
       - "tests/**"
       - "main.py"
       - ".github/workflows/announcement-worker-tests.yml"
+      - ".github/workflows/binance-cms-announcement-ingestion.yml"
   workflow_dispatch:
 
 permissions:
