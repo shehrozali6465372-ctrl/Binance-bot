@@ -1,3 +1,12 @@
+# 2026-12-01 continuation — Module 9 PostgreSQL worker/store compatibility hosted verified
+
+- Exact PR-head Phase 1 run `46700794473` isolated PostgreSQL job (**195 tests, OK**) passed real worker + aggregator execution for all four network families: Bitcoin, EVM, Solana and XRPL. It also passed atomic event/checkpoint persistence, fresh-process restart, reorg replay, stale-reorg CAS, competing-worker checkpoint locking and duplicate-event concurrency.
+- The original structural PostgreSQL worker/store incompatibility (`AUD-ONCHAIN-005` Sections 46/48/49/79/352) is now FIXED / exact PR-head PostgreSQL CI verified.
+- Important audit-ID collision: a separate downstream page-HMAC consumer enforcement finding later reused `AUD-ONCHAIN-005` in Sections 125/152. That second finding remains open; this verification does not close it.
+- Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO because provider authenticity, source authority/mapping policy, response limits, key custody, downstream HMAC enforcement, runtime composition and operator acceptance remain open.
+
+---
+
 # 2026-12-01 continuation — AUD-ONCHAIN-013 hosted EVM token-standard verification
 
 - Exact PR-head Phase 1 run `46700794473` passed both `test_evm_token_mapping_rejects_unsupported_token_standard` and `test_worker_rejects_non_erc20_mapping_standard` in the full mocked suite.

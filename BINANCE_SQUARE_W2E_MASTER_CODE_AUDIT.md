@@ -872,7 +872,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-ONCHAIN-002 | HIGH | OPEN — mapping VERIFIED state lacks reproducible source proof/freshness |
 | AUD-ONCHAIN-003 | HIGH | CLOSED — documented summary-only corroboration interface; no defect in the intended main path |
 | AUD-ONCHAIN-004 | MEDIUM | PARTIALLY REMEDIATED / OPEN — bounded reader implemented; explicit operator cap and provider payload acceptance remain pending |
-| AUD-ONCHAIN-005 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — all four worker families and aggregator now pass real disposable PostgreSQL integration; store transaction, checkpoint, reorg, concurrency and restart tests pass |
+| AUD-ONCHAIN-005 (structural PostgreSQL worker/store compatibility; duplicate historical ID) | HIGH | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46700794473`) — Bitcoin, EVM, Solana and XRPL workers + aggregator real PostgreSQL integrations, atomic checkpoint, reorg, concurrency and fresh-process restart passed; distinct page-HMAC consumer finding remains open in Sections 125/152 |
 | AUD-ONCHAIN-007 | MEDIUM | FIXED LOCALLY / CURRENT FOCUSED VERIFICATION PASS — pending-page recovery isolates known malformed persisted-data exceptions, leaves bad pages unsigned, and continues to later valid pages; PostgreSQL live runtime parity not re-run in this verification |
 | AUD-ONCHAIN-008 | MEDIUM | FIXED LOCALLY / CURRENT FOCUSED VERIFICATION PASS — SQLite commit_page requires explicit expected_cursor and stale replay cannot rewind checkpoint; PostgreSQL adapter contract rejects omission before DB access |
 | AUD-ONCHAIN-039 | MEDIUM | FIXED LOCALLY / FULL LOCAL VERIFICATION PASS — provider REST and JSON-RPC parsing now reject duplicate JSON object member names instead of silently accepting Python last-key-wins values |
@@ -1036,7 +1036,7 @@ Reasons production readiness cannot be approved:
 | M6 Candidate discovery | NOT VERIFIED | Full module and cross-layer behavior not completed |
 | M7 Relevance / scoring | PARTIAL | `AUD-SCORE-001` fallback heuristic exact PR-head hosted verified; Skills Hub policy/provider path and broader module acceptance remain unverified |
 | M8 Market analysis | PARTIAL | `AUD-MARKET-001` historical baseline coverage incomplete |
-| M9 On-chain intelligence | FAIL / PARTIAL | `AUD-ONCHAIN-005` fixed locally with all four PostgreSQL-backed workers + aggregator tested; `AUD-ONCHAIN-001`, `002`, `004` and runtime activation remain open; `AUD-ONCHAIN-003` closed as documented summary-only ClaimRegistry design |
+| M9 On-chain intelligence | FAIL / PARTIAL | Structural `AUD-ONCHAIN-005` worker/store compatibility exact PR-head PostgreSQL CI verified; `AUD-ONCHAIN-001`, `002`, `004`, downstream page-HMAC enforcement and runtime activation remain open; `AUD-ONCHAIN-003` closed as documented summary-only ClaimRegistry design |
 | M10 Event graph | PARTIALLY REMEDIATED | `AUD-GRAPH-001` exact PR-head hosted mocked-safety suite PASS; broader graph/provider and durable replay acceptance remain pending |
 | M11 Evidence verification | PARTIAL | `AUD-EVID-001` partially remediated; exact provider mapping is enforced, but CMS/Spot/on-chain receipts and durable source authentication remain open |
 | M12 Event lifecycle | PARTIALLY REMEDIATED | `AUD-LIFE-001` caller-asserted confirmation and low-level terminal-state bypass blocked; verifier-issued ClaimRegistry required; typed resolution/withdrawal proof remains unimplemented |
@@ -7819,14 +7819,14 @@ No code/schema changed in this read-only trace. No database connection, migratio
 
 ## Section 352 — AUD-ONCHAIN-005 PostgreSQL worker/aggregator storage-contract re-audit (28 November 2026)
 
-**Disposition: STRUCTURAL SQLITE/POSTGRESQL ADAPTER COMPATIBILITY IMPLEMENTED LOCALLY; LIVE POSTGRESQL WORKER/AGGREGATOR ACCEPTANCE AND RUNTIME COMPOSITION REMAIN OPEN.**
+**Disposition: STRUCTURAL SQLITE/POSTGRESQL ADAPTER COMPATIBILITY FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46700794473`); MODULE 9 RUNTIME COMPOSITION REMAINS OPEN.**
 
 - Re-opened the actual current source rather than relying on the older Section 38 finding. All four worker constructors (`EvmTransferIngestionWorker`, `BitcoinAddressIngestionWorker`, `SolanaAddressIngestionWorker`, `XrplIssuedCurrencyIngestionWorker`) now accept `OnChainMappingStoreProtocol` and `OnChainIngestionStoreProtocol`, and call `require_mapping_store()` / `require_ingestion_store()` instead of requiring concrete SQLite classes.
 - `layer1/onchain_protocols.py` defines structural mapping, validation-engine and ingestion-store contracts. `require_ingestion_store()` validates required callable methods and binds the actual call signatures, including the checkpoint snapshot, scope identity, canonical block/slot, receipt and reorg keyword arguments. Solana additionally requires the durable quarantine recovery method. `OnChainTransferAggregator` uses the same structural contracts for its mapping and bound ingestion store.
 - `PostgresOnChainStore` and `PostgresOnChainIngestionStore` are explicitly documented/implemented as PostgreSQL adapters for these contracts. This directly supersedes the old Section 38 assertion that concrete SQLite-only constructor checks make PostgreSQL workers impossible.
-- Current focused acceptance: `tests.test_onchain_store_protocols` **14/14 passed**. Tests instantiate actual PostgreSQL adapter classes and all four worker types/aggregator against structural fakes without opening a database or making provider requests. This verifies constructor/contract compatibility only; it does not prove that worker operations, transactions, reorg reconciliation, page signing or aggregation complete correctly against a live PostgreSQL database.
-- No source behavior changed in this re-audit. No PostgreSQL server, provider, secret, migration, worker runtime, publisher or production deployment was used.
-- **Updated finding:** AUD-ONCHAIN-005 is **STRUCTURAL GAP REMEDIATED LOCALLY / POSTGRESQL OPERATIONAL ACCEPTANCE OPEN**. The older blanket statement “PostgreSQL stores cannot be passed to current workers/aggregator” is stale and must not be repeated. Module 9 remains NOT ACTIVATED because runtime composition, provider authenticity/mapping policy, response budgets, key custody, owner policy and end-to-end PostgreSQL acceptance remain independent blockers. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+- Exact PR-head Phase 1 run `46700794473` isolated PostgreSQL job passed all four real adapter integrations: `test_bitcoin_worker_and_aggregator_run_against_real_postgres_adapters`, `test_evm_worker_and_aggregator_run_against_real_postgres_adapters`, `test_solana_worker_and_aggregator_run_against_real_postgres_adapters`, and `test_xrpl_worker_and_aggregator_run_against_real_postgres_adapters`. The same job passed atomic event/journal/checkpoint commit, fresh-process reopen, reorg tombstone/replay, stale-reorg CAS, competing-worker checkpoint serialization, and duplicate-event concurrency regressions (**195 tests, OK**).
+- This is guarded disposable PostgreSQL acceptance only. No production database, provider, secret, migration, worker runtime, publisher or production deployment was used.
+- **Updated finding:** the structural PostgreSQL worker/store compatibility gap is **FIXED / EXACT PR-HEAD POSTGRESQL CI PASS**. The older blanket statement “PostgreSQL stores cannot be passed to current workers/aggregator” is stale and must not be repeated. This does not close the distinct downstream page-HMAC enforcement finding that also historically reused `AUD-ONCHAIN-005` in Sections 125/152; see the identifier-hygiene note at Section 129. Module 9 remains NOT ACTIVATED because runtime composition, provider authenticity/mapping policy, response budgets, key custody, owner policy and end-to-end production acceptance remain independent blockers. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
 
 ## Section 353 — Module 9 runtime activation gate revalidation (28 November 2026)
 
@@ -9426,3 +9426,14 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Exact PR-head full mocked-safety suite passed `test_evm_token_mapping_rejects_unsupported_token_standard` and `test_worker_rejects_non_erc20_mapping_standard`.
 - Shared EVM mapping validation and the EVM ingestion worker both reject non-ERC-20 standards before the ERC-20 `Transfer` decoder/provider path. This closes the declared-standard/decoder semantic mismatch only.
 - AUD-ONCHAIN-002 source authority/freshness, AUD-ONCHAIN-001 provider authenticity, AUD-ONCHAIN-005 page-HMAC downstream acceptance, response-byte policy and Module 9 runtime activation remain separate blockers. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## Addendum — AUD-ONCHAIN-005 structural PostgreSQL worker/store acceptance exact hosted verification (1 December 2026)
+
+**Disposition: STRUCTURAL WORKER/STORE COMPATIBILITY FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46700794473`).**
+
+- The exact guarded PostgreSQL job ran **195 tests, OK**, and explicitly passed real PostgreSQL worker+aggregator integrations for Bitcoin, EVM, Solana and XRPL.
+- It also passed atomic event/journal/checkpoint commit, fresh-process checkpoint/event reopen, reorg tombstone and recanonicalized replay, stale-reorg compare-and-swap, same-checkpoint competing worker serialization, and concurrent duplicate event insertion.
+- This closes only the structural storage adapter/worker compatibility gap originally recorded in Sections 46/48/49/79/352. It does not prove production runtime composition or provider authenticity, mapping policy, response budget, key custody or operations.
+- **Identifier collision warning:** `AUD-ONCHAIN-005` was later reused for a distinct downstream page-HMAC consumer enforcement finding in Sections 125/152. That second finding remains PARTIALLY REMEDIATED / OPEN and is not closed by these worker/store integration tests. Preserve the duplicate-ID distinction until the audit index is reconciled.
+- Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
