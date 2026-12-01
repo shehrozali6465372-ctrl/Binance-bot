@@ -118,13 +118,16 @@ def _require_lifecycle_verification(
         )
 
 
-def _time(value: str) -> datetime:
-    if not isinstance(value, str) or not value.strip():
+def _time(value: str | datetime) -> datetime:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError("lifecycle timestamp must be ISO-8601") from None
+    else:
         raise ValueError("lifecycle timestamp is required")
-    try:
-        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    except ValueError:
-        raise ValueError("lifecycle timestamp must be ISO-8601") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise ValueError("lifecycle timestamp must include timezone")
     return parsed.astimezone(timezone.utc)

@@ -48,6 +48,12 @@ class EventLifecycleStoreTests(unittest.TestCase):
             raise AssertionError("single-asset verified test observation must produce exactly one record")
         return records[0]
 
+    def test_lifecycle_timestamp_parser_accepts_timezone_aware_postgres_datetime(self):
+        from layer1.event_lifecycle import _time
+
+        value = datetime.now(timezone.utc)
+        self.assertEqual(_time(value), value.astimezone(timezone.utc))
+
     def test_event_lifecycle_store_can_own_a_separate_sqlite_connection(self):
         import sqlite3
         connection = sqlite3.connect(":memory:")
