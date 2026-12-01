@@ -662,3 +662,28 @@ This section supersedes earlier status/gap statements above where they conflict.
 ### Safety record
 - This checkpoint is documentation of verified CI and role separation only. No secrets, variables, Render environment, database, code, workflow, PR state, or deployment were changed.
 - No real Binance Square post was published.
+
+## Progress update — live Render heartbeat and official CMS replay research (2026-12-01 UTC)
+
+### Render runtime re-check (3rd Render 3500 account)
+- Service binance-cms-announcement-worker remains not suspended, Free Web Service, Singapore, one instance, branch feature/binance-cms-announcement-worker; auto-deploy on commit.
+- Latest deployment is still dep-dc6s2759fdbs73f3l4mg, LIVE, code SHA 9f91646a398d95765072b300c462987f4350fc5e. No deployment occurred for the documentation-only branch commits 303c151 or f4373b3.
+- Newest returned application-log sample contains repeated 'Binance CMS heartbeat pong received' messages through 2026-12-01T00:12:26Z. This demonstrates heartbeat activity at the sampled time, not receipt of announcements or database persistence.
+- Render service details still show plan=free and type=web_service. This is not an always-on production Background Worker guarantee. Health endpoint could not be independently retrieved through the web fetch route during this check.
+- No deployment, environment update, restart, manual run, database access, or publish action was performed.
+
+### Official Binance announcement interface research
+- Official developer documentation identifies topic `com_announcement_en` and says English announcements are delivered to subscribed users as push notifications. It documents the event payload fields catalogId, catalogName, publishDate, title, body, and disclaimer: https://developers.binance.com/en/docs/products/announcements/announcement
+- Official changelog lists the announcement subscription feature as added 2025-07-21; it does not document a historical replay or backfill API: https://developers.binance.com/en/docs/products/announcements/cms-log
+- The official Binance Support announcement page exposes a public latest-articles listing, but the reviewed public documentation does not establish a supported machine API, pagination contract, completeness guarantee, or stable ID mapping suitable for automated gap reconciliation: https://www.binance.com/en/support/announcement/list/51
+- Conclusion: no supported historical replay endpoint has been verified. Do not build a scraper against undocumented internal endpoints or claim gap-free recovery. Any future reconciliation must first establish a supported source and provenance contract.
+
+### Current technical status
+- Current feature HEAD at the time of this checkpoint: f4373b3a391181dd5ef5045c9199fc39925358d8 (context documentation update only).
+- PR #2 remains OPEN, Draft, unmerged. Current HEAD CI run 46542514146 passed all three jobs: postgres-security-integration, mocked-announcement-tests, python-layer1-tests.
+- Remaining configuration blockers unchanged: missing/not verified BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID; workflow-required BINANCE_ANNOUNCEMENT_DATABASE_URL not verified and must be a dedicated worker-role connection (not the importer-role ANNOUNCEMENT_DATABASE_URL); keyring contents not validated; Render runtime env not readable via connector.
+- Next safe step: human config completion and then an explicitly approved bounded manual CMS ingestion test. Do not dispatch until config and authorization are confirmed. Then verify a real announcement's receipt, persistence ledger row, and timestamps without publishing.
+
+### Safety record
+- Research and read-only Render inspection only. No application source, workflows, database, secrets, variables, PR state, deployment, or Square publisher was modified.
+- No real Binance Square post was published.
