@@ -9154,3 +9154,19 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Repository variable `PERSISTENCE_BACKEND` and secret `POSTGRES_DSN` presence were not inspected. No secret values were read, no workflow dispatched, no DB connection opened and no migration run.
 - Therefore the exact current status is: scheduled execution is intentionally blocked unless durable PostgreSQL is configured; whether that owner configuration is present and whether two scheduled invocations actually round-trip market history remain unverified.
 - **AUD-MARKET-001: DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / MULTI-RUN RUNTIME ACCEPTANCE OPEN.** Do not weaken/remove the guard or switch to SQLite artifacts as a substitute. No production DB, deployment or publication action occurred.
+
+
+## Section 409 — AUD-MARKET-001 cross-process market history return acceptance test (1 December 2026)
+
+**Disposition: TEST ADDED IN COMMIT `9b7b8e0`; HOSTED ISOLATED POSTGRESQL ACCEPTANCE PENDING.**
+
+### Acceptance test added
+- `tests/test_layer1_postgres.py::test_market_history_from_prior_process_produces_return_in_next_process` creates a unique canonical asset ID and persists a 24h baseline (price 100, explicit `price=FRESH`) through `PostgresLayer1Store` in the parent process, then closes the connection.
+- A new Python child process opens the isolated PostgreSQL DSN, retrieves the previous run's baseline by asset/provider/currency, creates a fresh current observation (price 110), invokes `MarketAnalysisEngine.analyze()`, and asserts a 10% 24h return. It then persists the current observation and analysis and returns the SHA-256 analysis ID to the parent for validation/cleanup.
+- This extends the existing `test_layer1_market_observation_survives_fresh_process_reopen`: the old test proved that a single record could be read in a new process; the new test proves that the prior-process record is usable as a real historical return baseline in the next process.
+
+### Verification and limits
+- The new test is included in `tests.test_layer1_postgres`, which is explicitly run by `.github/workflows/phase1-safety-tests.yml` against the guarded ephemeral `binance_onchain_test` PostgreSQL service. It does not use production DSN or secrets.
+- Local `tests.test_layer1_postgres`: **4 skipped** because `TEST_POSTGRES_DSN` is not configured. `compileall` and `git diff --check` PASS. Commit `9b7b8e0` pushed to PR #14; exact-head hosted acceptance pending.
+- This test proves the storage/analysis path when PostgreSQL is supplied; it does not prove that the repository's production `POSTGRES_DSN` secret or `PERSISTENCE_BACKEND` variable is configured. No production settings were read or modified.
+- **AUD-MARKET-001 remains DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / MULTI-RUN RUNTIME ACCEPTANCE OPEN until hosted test passes and owner-controlled PostgreSQL configuration is confirmed.** No production DB, workflow dispatch, deployment or publication used.

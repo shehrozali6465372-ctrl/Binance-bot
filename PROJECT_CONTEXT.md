@@ -1,3 +1,13 @@
+# 2026-12-01 continuation — cross-process market history acceptance test
+
+- Added `test_market_history_from_prior_process_produces_return_in_next_process` in `tests/test_layer1_postgres.py`, commit `9b7b8e0` on PR #14.
+- Acceptance path simulates scheduled run A writing a timestamped, explicitly FRESH 24h market baseline to the isolated PostgreSQL store, closes the process/connection, then starts a fresh Python process for run B. Run B reopens PostgreSQL, retrieves run A's baseline, calculates a 10% 24h return from a 110/100 price pair, persists its current observation and analysis, and reports a deterministic SHA-256 analysis ID.
+- This is the first test that exercises cross-process persistence and actual historical return calculation together, rather than only verifying that a single observation can be reopened in another process. The test is DSN-guarded and skipped locally because `TEST_POSTGRES_DSN` is not configured; the hosted Phase 1 workflow runs `tests.test_layer1_postgres` against its isolated PostgreSQL service.
+- `compileall` and `git diff --check` PASS. Local `tests.test_layer1_postgres`: 4 skipped due missing local test DSN. Exact-head hosted acceptance for `9b7b8e0` is pending.
+- AUD-MARKET-001 remains DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / MULTI-RUN RUNTIME ACCEPTANCE OPEN until this hosted test passes. No production DB/DSN, secret, workflow dispatch or deployment used.
+
+---
+
 # 2026-12-01 continuation — AUD-MARKET-001 scheduled workflow revalidation
 
 - Revalidated `.github/workflows/run_bot.yml` against its history and current tests. Commit `9426e689e19669740972ebabd6264cc16649f703` (26 November 2026) added an explicit pre-execution guard: if `PERSISTENCE_BACKEND != postgresql` or `POSTGRES_DSN` is blank/whitespace, the scheduled step exits before `python main.py` with `Scheduled run requires durable PostgreSQL; refusing ephemeral SQLite`.

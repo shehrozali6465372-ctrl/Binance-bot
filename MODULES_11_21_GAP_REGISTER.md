@@ -1,3 +1,12 @@
+## 2026-12-01 — AUD-MARKET-001 cross-process market history acceptance (CODED; HOSTED CI PENDING)
+
+- Added `test_market_history_from_prior_process_produces_return_in_next_process` to `tests/test_layer1_postgres.py` (commit `9b7b8e0`). It simulates run A persisting an explicitly FRESH timestamped baseline to PostgreSQL, closes the connection/process, then simulates run B reopening the store, reading the prior observation, calculating a 10% 24h return from a 110/100 pair, and persisting the new observation/analysis.
+- This validates both durable cross-process read and the actual `MarketAnalysisEngine` timestamped baseline calculation in a fresh process. The test is included in the hosted Phase 1 workflow's `tests.test_layer1_postgres` module.
+- Local execution is skipped because `TEST_POSTGRES_DSN` is absent (4 tests skipped in that module). Compileall and diff-check PASS. Exact-head hosted PostgreSQL CI for `9b7b8e0` is pending.
+- Disposition: AUD-MARKET-001 DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / MULTI-RUN RUNTIME ACCEPTANCE OPEN until hosted acceptance passes. No production DB or secret accessed.
+
+---
+
 ## 2026-12-01 — AUD-MARKET-001 scheduled persistence guard revalidation (STATUS CORRECTION)
 
 - The previous Section 100 statement that the current scheduled workflow can repeatedly execute with ephemeral SQLite is superseded by the actual current workflow guard. Commit `9426e689e19669740972ebabd6264cc16649f703` (26 Nov 2026) added a shell check before `python main.py`: non-PostgreSQL backend or empty/whitespace `POSTGRES_DSN` exits with an explicit error, refusing ephemeral SQLite.
