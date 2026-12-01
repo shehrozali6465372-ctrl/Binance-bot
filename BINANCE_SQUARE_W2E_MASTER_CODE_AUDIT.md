@@ -936,6 +936,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-MKT-001 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — renamed and typed as provider-sourced 24h turnover-to-market-cap percentage; all x-volume/spike claims removed; historical surge baseline remains unavailable |
 | AUD-GRAPH-001 | MEDIUM | FIXED LOCALLY / NOT HOSTED-CI VERIFIED — explicit semantic status priority now wins equal-timestamp ties |
 | AUD-LIFE-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — caller-asserted confirmation and low-level PostgreSQL terminal-state bypass blocked; exact verifier-issued ClaimRegistry and asset/evidence linkage required; typed resolution/withdrawal proof remains open |
+| AUD-LIFE-002 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46690773153`) — caller-asserted CONTRADICTED/STALE rejected; exact unchanged ClaimRegistry must prove requested material state; SQLite and PostgreSQL positive/negative paths tested |
 | AUD-RESEARCH-001 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`) — typed and legacy generic payload hashes recomputed on save/read; tamper, append-only/idempotency and fresh-process linked-package tests passed |
 | AUD-RESEARCH-002 | MEDIUM | CLOSED — DeepResearchEngine and ContentVerificationEngine require verifier-issued in-process ClaimRegistry proof + content-digest mutation check; AUD-EVID-001 remains open for source provenance authenticity |
 | AUD-LLM-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — mandatory operator byte cap, bounded incremental read, Content-Length precheck and chunked overflow guard; no live provider acceptance |
@@ -9214,3 +9215,34 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - CMS workflow `46688469602` completed success, but package dependency installation and mocked tests were skipped because the CMS worker package was unchanged. This is not counted as a CMS package test pass.
 - No positive typed resolution/withdrawal proof is implemented. A future contract must bind a verifier-issued result to the exact event and asset, supported resolution/withdrawal claim type, authoritative source, evidence identity/freshness and conflict handling. Until then, `RESOLVED`/`WITHDRAWN` remain unavailable through all current API and mirror paths. Do not treat arbitrary evidence references, reason codes, caller flags or an ordinary ClaimRegistry as terminal proof.
 - `AUD-LIFE-001` remains MEDIUM / PARTIALLY REMEDIATED / OPEN; the newly found lower-level bypass is fixed and exact PR-head PostgreSQL CI passed, while the positive typed proof contract remains unimplemented. No production DB, secret, provider, migration, workflow dispatch, deployment, merge or publication used. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 414 — AUD-LIFE-002 caller-asserted CONTRADICTED/STALE state assertions (1 December 2026)
+
+**Disposition: FIXED / EXACT PR-HEAD MOCKED-SAFETY AND POSTGRESQL CI PASS (`46690773153`).**
+
+### Root cause
+- `EventLifecycleStore.observe()` in both SQLite and PostgreSQL adapters previously required an exact verifier-issued ClaimRegistry for `VERIFIED`/`CORROBORATED`, but returned early from `_require_lifecycle_verification()` for `CONTRADICTED` and `STALE`.
+- A caller could therefore pass a status string without evidence and force an active event into `DISPUTED` (`CONTRADICTED`) or `STALE`. This could suppress a valid event, corrupt event graph state and block publication through the lifecycle gate.
+
+### TDD remediation
+- Added `test_direct_api_rejects_caller_asserted_contradicted_or_stale_state` and the equivalent PostgreSQL adapter pre-database-access regression. RED: both SQLite direct assertions were accepted before the fix.
+- `_require_lifecycle_verification()` now requires an exact verifier-issued unchanged ClaimRegistry for `VERIFIED`, `CORROBORATED`, `CONTRADICTED` and `STALE`.
+  - VERIFIED/CORROBORATED: all event material-claim results must be VERIFIED or CORROBORATED.
+  - CONTRADICTED: at least one event material-claim result must be CONTRADICTED.
+  - STALE: at least one event material-claim result must be STALE and no material claim may be CONTRADICTED.
+  - UNVERIFIED remains the only caller-supplied state that does not assert a verifier conclusion. The separate `mark_stale()` method still requires its explicit age-window policy and is unchanged.
+- `sync_announcements()` derives these states from the exact verifier-issued registry. Added fixture builders that use `EvidenceVerificationEngine.verify()` to create actual contradictory and stale registry results, not caller-mutated result objects.
+- Added SQLite positive-path tests and `test_postgres_sync_accepts_only_verifier_issued_contradicted_and_stale_states` to the isolated PostgreSQL integration suite.
+
+### Verification
+- Full local repository suite: **1,589 tests, 0 failures/errors, 84 skipped** (108.310 seconds).
+- Lifecycle modules: **43 tests, 0 failures/errors, 7 skipped**.
+- `compileall` and `git diff --check`: PASS.
+- Exact PR-head Phase 1 run `46690773153` for code commit `5179881` completed SUCCESS. Mocked publication-safety PASS; isolated PostgreSQL job **192 tests, OK**. Both new PostgreSQL tests passed: direct adapter rejection before DB access and DB-backed verifier-issued CONTRADICTED/STALE transitions.
+- CMS workflow `46690773189` completed success; package dependency install and mocked tests skipped because the CMS worker package was unchanged.
+
+### Remaining boundary
+- **AUD-LIFE-002: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS.**
+- **AUD-LIFE-001 remains MEDIUM / PARTIALLY REMEDIATED / OPEN** because no positive typed verifier-issued resolution/withdrawal proof contract exists. RESOLVED/WITHDRAWN remain disabled through all direct and mirrored paths. Do not infer terminal proof from a normal ClaimRegistry, arbitrary evidence reference or reason code.
+- No production DB, secret, migration, live provider, deployment, merge or publication used. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

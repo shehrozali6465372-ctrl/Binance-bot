@@ -1,3 +1,15 @@
+# 2026-12-01 continuation — AUD-LIFE-002 caller-asserted negative verification states blocked
+
+- Found that both SQLite and PostgreSQL `EventLifecycleStore.observe()` required verifier-issued `ClaimRegistry` for `VERIFIED`/`CORROBORATED`, but accepted direct caller strings `CONTRADICTED` and `STALE`. These could force `DISPUTED` or `STALE` without an attributable verifier result.
+- TDD RED: direct SQLite `observe(..., verification_state="CONTRADICTED")` and `STALE` both changed lifecycle state without a ClaimRegistry. Added equivalent PostgreSQL adapter pre-DB rejection tests.
+- GREEN: `_require_lifecycle_verification()` now requires an exact unchanged verifier-issued ClaimRegistry for all state assertions except `UNVERIFIED`. `VERIFIED`/`CORROBORATED` require every material claim verified; `CONTRADICTED` requires at least one material contradiction; `STALE` requires at least one stale material claim and no contradictory material claim. `sync_announcements()` remains the trusted derivation path; `mark_stale()` remains the separate age-window path.
+- Added real verifier-issued contradictory/stale ClaimRegistry fixtures and SQLite positive-path tests. Added a PostgreSQL integration test covering both states.
+- Final full local suite: **1,589 tests, 0 failures/errors, 84 skipped** (108.310s). Lifecycle modules: **43 tests, 0 failures/errors, 7 skipped**. `compileall` and `git diff --check` PASS.
+- Code commit `5179881` exact-head Phase 1 run `46690773153` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **192 tests, OK**, including direct adapter rejection and DB-backed verifier-issued CONTRADICTED/STALE transitions. CMS workflow `46690773189` success; CMS package install/tests skipped because package unchanged.
+- `AUD-LIFE-002` FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. `AUD-LIFE-001` remains PARTIALLY REMEDIATED / OPEN for the positive typed resolution/withdrawal proof contract. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 # 2026-12-01 continuation — AUD-LIFE-001 lower-level terminal transition bypass closed
 
 - Found a second lifecycle trust-boundary bypass beneath the already-hardened SQLite/PostgreSQL `EventLifecycleStore.observe()` APIs: `PostgresPublicationStore.observe_event_lifecycle()` validated transition legality but accepted caller-supplied `RESOLVED`/`WITHDRAWN` plus arbitrary reason/evidence strings; `sync_event_lifecycle_snapshot()` could mirror a manually edited SQLite terminal transition into the PostgreSQL authorization ledger.

@@ -1,3 +1,14 @@
+## 2026-12-01 — AUD-LIFE-002 caller-asserted CONTRADICTED/STALE states (FIXED; EXACT PR-HEAD POSTGRESQL CI PASS)
+
+- Root cause: SQLite/PostgreSQL lifecycle `observe()` required a verifier-issued registry for `VERIFIED`/`CORROBORATED`, but accepted direct `verification_state="CONTRADICTED"` or `"STALE"`. A caller could force an event into DISPUTED or STALE without proof.
+- RED: both direct SQLite state assertions reproduced; PostgreSQL adapter rejection was added as a pre-database-access regression. GREEN: `_require_lifecycle_verification()` now requires an exact unchanged ClaimRegistry for `VERIFIED`, `CORROBORATED`, `CONTRADICTED`, and `STALE`. It verifies that the registry actually supports the requested state for the event's material claims: all verified for VERIFIED/CORROBORATED, at least one contradicted for CONTRADICTED, and at least one stale with no contradicted material claim for STALE. `UNVERIFIED` remains the only caller-supplied non-proof state; time-window staleness remains `mark_stale()`.
+- Positive path verified using actual `EvidenceVerificationEngine.verify()` registries: contradictory evidence moves lifecycle to DISPUTED; stale material evidence moves it to STALE. Equivalent PostgreSQL integration test covers both.
+- Final full suite **1,589 tests, 0 failures/errors, 84 skipped**; lifecycle modules **43 tests, 0 failures/errors, 7 skipped**; compileall/diff-check PASS.
+- Exact PR-head Phase 1 run `46690773153` for commit `5179881` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **192 tests, OK**, including both new adapter rejection and DB-backed positive-state integration tests. CMS workflow `46690773189` success; install and mocked tests skipped because the CMS package was unchanged.
+- Disposition: AUD-LIFE-002 FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. AUD-LIFE-001 remains PARTIALLY REMEDIATED / OPEN pending a typed verifier-issued resolution/withdrawal proof contract.
+
+---
+
 ## 2026-12-01 — AUD-LIFE-001 lower-level terminal transition bypass (FIXED; EXACT PR-HEAD POSTGRESQL CI PASS)
 
 - Reproduced an additional bypass below the already-hardened SQLite/PostgreSQL lifecycle `observe()` adapters: `PostgresPublicationStore.observe_event_lifecycle()` accepted arbitrary caller-authored `RESOLVED`/`WITHDRAWN` transitions because its low-level validator checked legal state edges but did not require verifier-issued proof. The SQLite-to-PostgreSQL `sync_event_lifecycle_snapshot()` mirror likewise accepted manually edited terminal transitions and would import them into the PostgreSQL authorization ledger.
