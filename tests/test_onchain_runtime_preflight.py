@@ -1,0 +1,81 @@
+import json
+import unittest
+from unittest.mock import patch
+
+from scripts.preflight_onchain_runtime import audit_onchain_runtime_config
+
+
+TEST_KEY = b"test-only-onchain-runtime-preflight-key-32-bytes"
+VALID_ENV = {
+    "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES": "1048576",
+    "ALCHEMY_API_KEY": "test_alchemy_key",
+    "CHAINSTACK_XRPL_ENDPOINT": "https://xrpl-mainnet.core.chainstack.com/test-token",
+    "ONCHAIN_RECEIPT_HMAC_KEYRING_JSON": json.dumps({"test-v1": TEST_KEY.hex()}),
+    "ONCHAIN_RECEIPT_ACTIVE_KEY_ID": "test-v1",
+    "ONCHAIN_RECEIPT_TRUSTED_KEY_IDS": "test-v1",
+}
+
+
+class OnChainRuntimePreflightTests(unittest.TestCase):
+    def test_empty_environment_reports_exact_missing_settings_without_values(self):
+        report = audit_onchain_runtime_config({})
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(
+            set(report["missing_settings"]),
+            set(VALID_ENV),
+        )
+        self.assertEqual(report["validation_errors"], {})
+        self.assertEqual(report["side_effects"], {
+            "provider_calls": 0, "database_connections": 0, "writes": 0,
+        })
+        self.assertNotIn("test_alchemy_key", repr(report))
+        self.assertNotIn("test-token", repr(report))
+        self.assertNotIn(TEST_KEY.hex(), repr(report))
+
+    def test_valid_settings_are_configured_but_never_reported_as_activated(self):
+        with patch("urllib.request.urlopen") as urlopen:
+            report = audit_onchain_runtime_config(VALID_ENV)
+        self.assertEqual(report["status"], "CONFIGURED_BUT_NOT_ACTIVATED")
+        self.assertEqual(report["missing_settings"], [])
+        self.assertTrue(all(value == "PASS" for value in report["checks"].values()))
+        self.assertEqual(report["runtime_activation"], "NOT_VERIFIED")
+        self.assertEqual(report["side_effects"]["provider_calls"], 0)
+        self.assertEqual(report["side_effects"]["database_connections"], 0)
+        urlopen.assert_not_called()
+        self.assertNotIn("test_alchemy_key", repr(report))
+        self.assertNotIn("test-token", repr(report))
+        self.assertNotIn(TEST_KEY.hex(), repr(report))
+
+    def test_invalid_response_cap_is_reported_without_echoing_other_secrets(self):
+        env = {**VALID_ENV, "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES": "9000000"}
+        report = audit_onchain_runtime_config(env)
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES"], "INVALID")
+        self.assertIn("ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES", report["blocking_settings"])
+        self.assertNotIn("test_alchemy_key", repr(report))
+
+    def test_invalid_chainstack_endpoint_is_not_echoed(self):
+        secret_endpoint = "https://user:password@attacker.example/private-token"
+        report = audit_onchain_runtime_config({
+            **VALID_ENV, "CHAINSTACK_XRPL_ENDPOINT": secret_endpoint,
+        })
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["CHAINSTACK_XRPL_ENDPOINT"], "INVALID")
+        self.assertNotIn("password", repr(report))
+        self.assertNotIn("private-token", repr(report))
+
+    def test_verification_only_keyring_is_not_accepted_as_runtime_signer_configuration(self):
+        env = {
+            **VALID_ENV,
+            "ONCHAIN_RECEIPT_ACTIVE_KEY_ID": "",
+            "ONCHAIN_RECEIPT_TRUSTED_KEY_IDS": "test-v1",
+        }
+        report = audit_onchain_runtime_config(env)
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["ONCHAIN_RECEIPT_HMAC_KEYRING_JSON"], "PASS")
+        self.assertEqual(report["checks"]["ONCHAIN_RECEIPT_ACTIVE_KEY_ID"], "NOT_CONFIGURED")
+        self.assertIn("ONCHAIN_RECEIPT_ACTIVE_KEY_ID", report["blocking_settings"])
+
+
+if __name__ == "__main__":
+    unittest.main()

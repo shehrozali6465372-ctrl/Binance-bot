@@ -3197,3 +3197,11 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - PostgreSQL integration now proves that a page with malformed persisted receipt fields remains unsigned/pending and does not prevent a later valid page on the same cursor/scope from being signed and verified. The test uses a structurally malformed JSONB receipt object with a matching stored digest, and sequential expected-cursor snapshots.
 - Exact PR-head run `46716669028`: mocked-safety 1,597 tests PASS; isolated PostgreSQL 196 tests PASS. Same-SHA push run `46716650314` PASS.
 - Status: **POSTGRESQL RECOVERY PARITY VERIFIED** for malformed receipt isolation. Production provider/key configuration, Module 9 runtime activation and operational acceptance remain open; overall Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+
+## 2026-12-01 — Module 9 secret-safe runtime configuration preflight
+
+- Added a non-mutating preflight for the six Module 9 settings. It validates the 8 MiB response ceiling, Alchemy key syntax, approved Chainstack XRPL endpoint profile and explicit receipt keyring/trust relationship without printing secret values or endpoint paths.
+- Five new tests pass; full local suite 1,602 passed, 88 skipped, 0 failures/errors.
+- Current RDC process preflight: **BLOCKED**, all six settings NOT_CONFIGURED. It does not read `.env`, Render/GitHub secret stores, or make provider/database calls; do not infer deployment secret-store state.
+- Activation requires human provisioning/approval of the six settings and the remaining runtime, key-custody, egress, policy and operations controls. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.

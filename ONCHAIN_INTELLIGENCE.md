@@ -1606,3 +1606,20 @@ Module 9 is implemented as isolated components and testable adapters, but it is 
 - Complete isolated repository suite at HEAD `4841643cc888a2f90d1ba394e788cdda06766bf9`: **1,528 tests run, 0 failures/errors, 80 skipped** (128.659 seconds), including current AUD-CI-009 workflow guard and AUD-ONCHAIN-108 replay keyset regressions.
 - `TEST_POSTGRES_DSN` was unset, so PostgreSQL runtime tests were skipped; this is not new PostgreSQL acceptance. Guarded migration 0009 acceptance remains separately recorded above.
 - Compileall and `git diff --check` PASS. No commit, push, merge, deployment, provider workflow dispatch, publication or production database operation. Module 9 remains NO-GO.
+
+## Section 306 — Secret-safe Module 9 runtime configuration preflight (1 December 2026)
+
+Run from the repository root:
+
+```bash
+python scripts/preflight_onchain_runtime.py
+```
+
+The command checks the current process environment for the six required Module 9 settings: `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES`, `ALCHEMY_API_KEY`, `CHAINSTACK_XRPL_ENDPOINT`, `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON`, `ONCHAIN_RECEIPT_ACTIVE_KEY_ID`, and `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS`. It validates the response-byte ceiling, Alchemy key syntax, the exact approved Chainstack XRPL endpoint profile, and the explicit receipt keyring/active/trusted-key relationship.
+
+- The output contains status values and setting names only. It never prints API keys, endpoint paths, key IDs, or HMAC key material.
+- It does not read `.env` files or external secret stores, connect to providers or databases, write state, or activate Module 9.
+- Exit code `2` means one or more settings are missing or invalid. Exit code `0` means the six settings are syntactically configured only; `runtime_activation` remains `NOT_VERIFIED` and the result is **not** production approval.
+- It cannot verify Render/GitHub secret-store state, production runtime composition, egress restrictions, signer isolation/key custody, source-policy approval, freshness/finality policy, or operational budgets.
+
+Current inspected Remote Desktop process result (1 December 2026): **BLOCKED**; all six settings are `NOT_CONFIGURED`. No secret values were read, and the preflight made zero provider calls, database connections, or writes. This is process-environment evidence only, not a claim about Render or GitHub deployment secrets. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
