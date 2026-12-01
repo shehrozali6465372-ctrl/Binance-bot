@@ -73,6 +73,8 @@ jobs:
           tests.test_onchain_solana_worker
           tests.test_onchain_xrpl_worker
           tests.test_onchain_ingestion
+          tests.test_onchain_aggregation
+          tests.test_onchain_postgres.PostgresAdapterContractTests
           tests.test_onchain_acceptance_receipts
           tests.test_onchain_receipt_config
           tests.test_onchain_store_protocols

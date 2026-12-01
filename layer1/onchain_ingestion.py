@@ -48,6 +48,25 @@ def _validate_onchain_page_read_options(limit: int, after_page_id: Optional[str]
         raise ValueError("after_page_id must be a non-empty bounded string")
     return limit, after_page_id
 
+def _validate_onchain_event_page_cursor(after, *, include_network: bool) -> Optional[tuple]:
+    if after is None:
+        return None
+    expected = 6 if include_network else 5
+    if not isinstance(after, (tuple, list)) or len(after) != expected:
+        raise ValueError("event page continuation key has an invalid shape")
+    values = tuple(after)
+    block_index = 1 if include_network else 0
+    block_number = values[block_index]
+    if isinstance(block_number, bool) or not isinstance(block_number, int) or block_number < 0:
+        raise ValueError("event page continuation key block number is invalid")
+    for index, value in enumerate(values):
+        if index == block_index:
+            continue
+        if not isinstance(value, str) or not value.strip() or len(value.encode("utf-8")) > 512:
+            raise ValueError("event page continuation key contains an invalid identity component")
+    return values
+
+
 def _enforce_onchain_json_budget(value: Any, *, maximum: int, label: str) -> str:
     encoded = OnChainIngestionStore._canonical(value)
     if len(encoded.encode("utf-8")) > maximum:
@@ -166,6 +185,12 @@ class OnChainIngestionStore:
             ON layer1_onchain_transfer_events(network_id, block_number, block_hash);
         CREATE INDEX IF NOT EXISTS idx_onchain_transfer_tx
             ON layer1_onchain_transfer_events(network_id, transaction_hash);
+        CREATE INDEX IF NOT EXISTS idx_onchain_transfer_event_keyset
+            ON layer1_onchain_transfer_events(
+                network_id COLLATE BINARY, block_number,
+                transaction_hash COLLATE BINARY, event_id COLLATE BINARY,
+                provider COLLATE BINARY, scope COLLATE BINARY
+            );
         CREATE TABLE IF NOT EXISTS layer1_onchain_ingestion_pages (
             page_id TEXT PRIMARY KEY,
             cursor_key TEXT NOT NULL,
@@ -807,18 +832,23 @@ class OnChainIngestionStore:
             self.conn.rollback()
             raise
 
-    def list_page_receipts(self, cursor_key: str) -> tuple[ProviderResponseReceipt, ...]:
-        """Load persisted provider response receipts in ingestion-page order."""
+    def iter_page_receipts(self, cursor_key: str):
+        """Stream validated provider receipts one immutable ingestion page at a time."""
         if not isinstance(cursor_key, str) or not cursor_key.strip():
             raise ValueError("cursor_key must be a non-empty string")
-        rows = self.conn.execute(
-            """SELECT page_id, page_material_json, receipt_sha256, receipts_json
-               FROM layer1_onchain_ingestion_pages
-               WHERE cursor_key=? ORDER BY created_at, page_id""",
-            (cursor_key,),
-        ).fetchall()
-        result = []
-        for page_id, page_material_json, expected_digest, receipts_json in rows:
+        after_page_id = None
+        while True:
+            query = """SELECT page_id, page_material_json, receipt_sha256, receipts_json
+                       FROM layer1_onchain_ingestion_pages WHERE cursor_key=?"""
+            params: list[Any] = [cursor_key]
+            if after_page_id is not None:
+                query += " AND (created_at, page_id) > (SELECT created_at, page_id FROM layer1_onchain_ingestion_pages WHERE cursor_key=? AND page_id=?)"
+                params.extend((cursor_key, after_page_id))
+            query += " ORDER BY created_at, page_id LIMIT 1"
+            row = self.conn.execute(query, params).fetchone()
+            if row is None:
+                return
+            page_id, page_material_json, expected_digest, receipts_json = row
             page_material = json.loads(page_material_json)
             page_digest = hashlib.sha256(
                 self._canonical(page_material).encode("utf-8")
@@ -835,8 +865,14 @@ class OnChainIngestionStore:
             receipts = tuple(ProviderResponseReceipt(**item) for item in payload)
             if any(item.sequence != index for index, item in enumerate(receipts, 1)):
                 raise ValueError("persisted provider receipt sequence is invalid")
-            result.extend(receipts)
-        return tuple(result)
+            yield from receipts
+            if page_id == after_page_id:
+                raise RuntimeError("provider receipt page keyset did not advance")
+            after_page_id = page_id
+
+    def list_page_receipts(self, cursor_key: str) -> tuple[ProviderResponseReceipt, ...]:
+        """Compatibility wrapper; use iter_page_receipts() for bounded memory."""
+        return tuple(self.iter_page_receipts(cursor_key))
 
     def get_page_acceptance_material(self, cursor_key: str, page_id: str) -> dict:
         """Re-read and validate the committed page, its receipts and canonical evidence."""
@@ -1036,9 +1072,9 @@ class OnChainIngestionStore:
         query = "SELECT cursor_key, page_id FROM layer1_onchain_ingestion_pages"
         params: list[Any] = []
         if after_page_id is not None:
-            query += " WHERE (created_at, page_id) > (SELECT created_at, page_id FROM layer1_onchain_ingestion_pages WHERE page_id=?)"
+            query += " WHERE page_id > ?"
             params.append(after_page_id)
-        query += " ORDER BY created_at, page_id LIMIT ?"
+        query += " ORDER BY page_id LIMIT ?"
         params.append(limit)
         rows = self.conn.execute(query, params).fetchall()
         return tuple((cursor_key, page_id) for cursor_key, page_id in rows)
@@ -1082,9 +1118,9 @@ class OnChainIngestionStore:
                      )"""
         params: list[Any] = []
         if after_page_id is not None:
-            query += " AND (p.created_at, p.page_id) > (SELECT created_at, page_id FROM layer1_onchain_ingestion_pages WHERE page_id=?)"
+            query += " AND p.page_id > ?"
             params.append(after_page_id)
-        query += " ORDER BY p.created_at, p.page_id LIMIT ?"
+        query += " ORDER BY p.page_id LIMIT ?"
         params.append(limit)
         rows = self.conn.execute(query, params).fetchall()
         return tuple((cursor_key, page_id) for cursor_key, page_id in rows)
@@ -1249,6 +1285,61 @@ class OnChainIngestionStore:
         query += " ORDER BY network_id, block_number, transaction_hash, event_id, scope"
         return [NormalizedTransferEvent(**json.loads(row[0]))
                 for row in self.conn.execute(query).fetchall()]
+
+    _validate_event_page_cursor = staticmethod(_validate_onchain_event_page_cursor)
+
+    @staticmethod
+    def event_page_cursor(event: NormalizedTransferEvent, *, include_network: bool = True) -> tuple:
+        if not isinstance(event, NormalizedTransferEvent):
+            raise ValueError("event page cursor requires a normalized event")
+        cursor = (
+            event.network_id, event.block_number, event.transaction_hash,
+            event.event_id, event.provider, event.scope,
+        ) if include_network else (
+            event.block_number, event.transaction_hash, event.event_id,
+            event.provider, event.scope,
+        )
+        _validate_onchain_event_page_cursor(cursor, include_network=include_network)
+        return cursor
+
+    def list_events_page(
+        self, network_id: str, canonical_only: bool = False, *,
+        limit: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE, after: Optional[tuple] = None,
+    ) -> list[NormalizedTransferEvent]:
+        limit, _ = _validate_onchain_page_read_options(limit, None)
+        if not isinstance(network_id, str) or not network_id.strip():
+            raise ValueError("network_id must be a non-empty string")
+        cursor = _validate_onchain_event_page_cursor(after, include_network=False)
+        query = "SELECT payload_json FROM layer1_onchain_transfer_events WHERE network_id=?"
+        params: list[Any] = [network_id]
+        if canonical_only:
+            query += " AND canonical_status='CANONICAL'"
+        if cursor is not None:
+            query += " AND (block_number, transaction_hash COLLATE BINARY, event_id COLLATE BINARY, provider COLLATE BINARY, scope COLLATE BINARY) > (?, ?, ?, ?, ?)"
+            params.extend(cursor)
+        query += " ORDER BY block_number, transaction_hash COLLATE BINARY, event_id COLLATE BINARY, provider COLLATE BINARY, scope COLLATE BINARY LIMIT ?"
+        params.append(limit)
+        return [NormalizedTransferEvent(**json.loads(row[0]))
+                for row in self.conn.execute(query, params).fetchall()]
+
+    def list_all_events_page(
+        self, canonical_only: bool = False, *,
+        limit: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE, after: Optional[tuple] = None,
+    ) -> list[NormalizedTransferEvent]:
+        limit, _ = _validate_onchain_page_read_options(limit, None)
+        cursor = _validate_onchain_event_page_cursor(after, include_network=True)
+        query = "SELECT payload_json FROM layer1_onchain_transfer_events"
+        params: list[Any] = []
+        if canonical_only:
+            query += " WHERE canonical_status='CANONICAL'"
+        if cursor is not None:
+            query += " WHERE " if " WHERE " not in query else " AND "
+            query += "(network_id COLLATE BINARY, block_number, transaction_hash COLLATE BINARY, event_id COLLATE BINARY, provider COLLATE BINARY, scope COLLATE BINARY) > (?, ?, ?, ?, ?, ?)"
+            params.extend(cursor)
+        query += " ORDER BY network_id COLLATE BINARY, block_number, transaction_hash COLLATE BINARY, event_id COLLATE BINARY, provider COLLATE BINARY, scope COLLATE BINARY LIMIT ?"
+        params.append(limit)
+        return [NormalizedTransferEvent(**json.loads(row[0]))
+                for row in self.conn.execute(query, params).fetchall()]
 
     def get_block_hash(self, network_id: str, provider: str, scope: str,
                        block_number: int) -> Optional[str]:

@@ -44,6 +44,27 @@ def iter_ingestion_pages(ingestion_store, *, page_size: int = DEFAULT_ONCHAIN_RE
             return
 
 
+def iter_all_events(ingestion_store, *, canonical_only: bool = True,
+                    page_size: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE):
+    """Yield event rows through bounded, deterministic keyset queries."""
+    if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
+        raise ValueError("event read page size must be a positive integer")
+    after = None
+    while True:
+        page = ingestion_store.list_all_events_page(
+            canonical_only=canonical_only, limit=page_size, after=after,
+        )
+        if not page:
+            return
+        next_after = ingestion_store.event_page_cursor(page[-1])
+        if next_after == after:
+            raise RuntimeError("canonical event keyset did not advance")
+        yield from page
+        after = next_after
+        if len(page) < page_size:
+            return
+
+
 @dataclass(frozen=True)
 class NetworkTransferSummary:
     summary_id: str
@@ -457,6 +478,9 @@ class OnChainTransferAggregator:
         now: Optional[datetime] = None,
     ) -> TransferAggregationResult:
         require_ingestion_store(ingestion_store)
+        if (not callable(getattr(ingestion_store, "list_all_events_page", None))
+                or not callable(getattr(ingestion_store, "event_page_cursor", None))):
+            raise ValueError("bounded canonical event keyset reader is required before aggregation")
         acceptance_verifier = getattr(self.mapping_store.engine, "verify_ingestion_page_acceptance", None)
         if not callable(acceptance_verifier):
             raise ValueError("trusted ingestion page acceptance verifier is required before aggregation")
@@ -477,11 +501,12 @@ class OnChainTransferAggregator:
                     page_event.provider, page_event.scope,
                 ))
 
-        events = ingestion_store.list_all_events(canonical_only=True)
-        for event in events:
-            event_key = (event.event_id, event.network_id, event.provider, event.scope)
-            if event_key not in accepted_event_keys:
-                raise ValueError("canonical event lacks a valid signed ingestion page acceptance")
+        def verified_events():
+            for event in iter_all_events(ingestion_store, canonical_only=True):
+                event_key = (event.event_id, event.network_id, event.provider, event.scope)
+                if event_key not in accepted_event_keys:
+                    raise ValueError("canonical event lacks a valid signed ingestion page acceptance")
+                yield event
 
         self._ingestion_store = ingestion_store
-        return self.aggregate(events, eligibility_by_asset, now=now)
+        return self.aggregate(verified_events(), eligibility_by_asset, now=now)

@@ -3223,3 +3223,14 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Still open: per-cursor receipt enumeration, canonical event enumeration, accepted-event-key set and canonical-event aggregation memory, and reorg invalidation's per-scope page-material scan remain unbounded. Concurrent-insert snapshot semantics and owner-approved backlog/retention/alert/compaction policy remain unresolved.
 - Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO. See Master Audit Section 429 and `ONCHAIN_INTELLIGENCE.md` Section 306 addendum.
 - Local verification 2 December 2026: on-chain suite 536 tests / 28 skipped / 0 failures; full repository suite 1,615 tests / 88 skipped / 0 failures; compileall and diff check PASS. PostgreSQL DB runtime checks remain hosted-CI-gated.
+
+
+## 2026-12-02 — AUD-ONCHAIN-107 event/receipt keyset continuation (PARTIAL / OPEN)
+
+- Added SQLite/PostgreSQL canonical event keyset reads and migrated `aggregate_store()` to stream event batches instead of loading a complete canonical event result list.
+- Added page-at-a-time provider receipt iterator with page/receipt digest and sequence verification; legacy tuple API remains materializing for compatibility. Added additive PostgreSQL migration `0010_onchain_event_keyset_index.sql` and SQLite bootstrap index for the complete composite event keyset; disposable CI only, no persistent/production DB migration.
+- Tests cover composite event ordering, provider/scope tie-breakers, exclusive cursors, 237-event batch iteration, receipt page streaming, PostgreSQL query contracts and guarded PostgreSQL integration.
+- Remaining: accepted-event-key and deduplication maps remain history-sized; reorg invalidation page-material scan remains unbounded; legacy list wrappers materialize complete result sets; concurrent snapshot semantics and owner-approved backlog/retention/alert policy remain open.
+- See Master Audit Section 430. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+- Follow-up full local regression after event/receipt keyset and SQLite index changes: **1,626 tests, 0 failures/errors, 89 skipped**; SQLite event keyset index test passes. Hosted isolated PostgreSQL migration/index and actual composite keyset test pending after push.
+- Final focused on-chain suite after event/receipt/index changes: **548 tests, 0 failures/errors, 29 skipped**; full repository suite **1,626 tests, 0 failures/errors, 89 skipped**. PostgreSQL runtime remains hosted-CI-gated.

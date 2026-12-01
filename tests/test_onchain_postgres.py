@@ -54,7 +54,7 @@ def _attach_test_provider_receipt_capture(provider, provider_name, network_id):
 
 
 class PostgresAdapterContractTests(unittest.TestCase):
-    def test_postgres_ingestion_page_listing_uses_created_keyset_and_limit(self):
+    def test_postgres_ingestion_page_listing_uses_primary_key_keyset_and_limit(self):
         from layer1.onchain_postgres import PostgresOnChainIngestionStore
 
         class Result:
@@ -71,8 +71,8 @@ class PostgresAdapterContractTests(unittest.TestCase):
             store.list_ingestion_pages(limit=7, after_page_id="page-1"),
             (("cursor", "page-2"),),
         )
-        self.assertIn("(created_at, page_id) > (SELECT created_at, page_id", store.conn.query)
-        self.assertIn("ORDER BY created_at, page_id LIMIT %s", store.conn.query)
+        self.assertIn("page_id > %s", store.conn.query)
+        self.assertIn("ORDER BY page_id LIMIT %s", store.conn.query)
         self.assertEqual(store.conn.params, ["page-1", 7])
 
     def test_postgres_pending_acceptance_listing_filters_evidence_and_uses_keyset_limit(self):
@@ -94,8 +94,55 @@ class PostgresAdapterContractTests(unittest.TestCase):
         )
         self.assertIn("p.page_material_json->'events'", store.conn.query)
         self.assertIn("p.receipts_json <> '[]'::jsonb", store.conn.query)
-        self.assertIn("ORDER BY p.created_at, p.page_id LIMIT %s", store.conn.query)
+        self.assertIn("AND p.page_id > %s ORDER BY p.page_id LIMIT %s", store.conn.query)
         self.assertEqual(store.conn.params, ["prior-page", 5])
+
+    def test_postgres_all_event_page_query_uses_complete_c_keyset_and_limit(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class Result:
+            def fetchall(self): return []
+
+        class Connection:
+            def execute(self, query, params):
+                self.query, self.params = query, params
+                return Result()
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        self.assertEqual(store.list_all_events_page(
+            canonical_only=True, limit=9,
+            after=("bnb-smart-chain-mainnet", 42, "tx", "event", "alchemy", "scope"),
+        ), [])
+        self.assertIn('network_id COLLATE "C", block_number', store.conn.query)
+        self.assertIn('provider COLLATE "C", scope COLLATE "C") >', store.conn.query)
+        self.assertIn('ORDER BY network_id COLLATE "C"', store.conn.query)
+        self.assertEqual(store.conn.params, [
+            "bnb-smart-chain-mainnet", 42, "tx", "event", "alchemy", "scope", 9,
+        ])
+
+    def test_postgres_network_event_page_query_uses_complete_c_keyset_and_limit(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class Result:
+            def fetchall(self): return []
+
+        class Connection:
+            def execute(self, query, params):
+                self.query, self.params = query, params
+                return Result()
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        self.assertEqual(store.list_events_page(
+            "bnb-smart-chain-mainnet", limit=4,
+            after=(42, "tx", "event", "alchemy", "scope"),
+        ), [])
+        self.assertIn('block_number, transaction_hash COLLATE "C"', store.conn.query)
+        self.assertIn('provider COLLATE "C", scope COLLATE "C") >', store.conn.query)
+        self.assertEqual(store.conn.params, [
+            "bnb-smart-chain-mainnet", 42, "tx", "event", "alchemy", "scope", 4,
+        ])
 
     def test_postgres_invalidated_acceptance_listing_uses_keyset_limit(self):
         from layer1.onchain_postgres import PostgresOnChainIngestionStore
@@ -212,6 +259,24 @@ class PostgresAdapterContractTests(unittest.TestCase):
                 "solana-mainnet", "alchemy", "scope", after=(True, 0, "signature"),
             )
 
+    def test_postgres_receipt_iterator_uses_one_page_keyset_query(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+
+        class Result:
+            def fetchone(self): return None
+
+        class Connection:
+            def execute(self, query, params):
+                self.query, self.params = query, params
+                return Result()
+
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        self.assertEqual(tuple(store.iter_page_receipts("cursor")), ())
+        self.assertIn("WHERE cursor_key=%s", store.conn.query)
+        self.assertIn("ORDER BY created_at, page_id LIMIT 1", store.conn.query)
+        self.assertEqual(store.conn.params, ["cursor"])
+
     def test_postgres_pending_query_surfaces_unreceipted_evidence_pages(self):
         from layer1.onchain_postgres import PostgresOnChainIngestionStore
 
@@ -256,8 +321,8 @@ class PostgresAdapterContractTests(unittest.TestCase):
         ).hexdigest()
 
         class Result:
-            def fetchall(self):
-                return [(page_id, page_material, receipt_digest, payload)]
+            def fetchone(self):
+                return (page_id, page_material, receipt_digest, payload)
 
         class Connection:
             def execute(self, query, params):
@@ -765,6 +830,33 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             allow_recanonicalized=allow_recanonicalized,
         )
 
+    def test_real_postgres_event_keyset_pages_are_exclusive_and_stable(self):
+        from dataclasses import asdict, replace
+        from layer1.onchain_ingestion import OnChainIngestionStore
+
+        base = self.event()
+        events = [
+            replace(base, event_id=f"event-{i}", transaction_hash=f"{i + 1:064x}",
+                    block_number=100 + i, scope=f"scope-{i}")
+            for i in range(3)
+        ]
+        for event in events:
+            self.store.conn.execute(
+                """INSERT INTO layer1_onchain_transfer_events
+                   (network_id, provider, scope, event_id, transaction_hash, block_number,
+                    block_hash, canonical_status, payload_json, inserted_at, updated_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,now(),now())""",
+                (event.network_id, event.provider, event.scope, event.event_id,
+                 event.transaction_hash, event.block_number, event.block_hash,
+                 event.canonical_status, OnChainIngestionStore._canonical(asdict(event))),
+            )
+        first = self.store.list_all_events_page(limit=2)
+        second = self.store.list_all_events_page(
+            limit=2, after=self.store.event_page_cursor(first[-1]),
+        )
+        self.assertEqual(first + second, events)
+        self.assertEqual(self.store.list_all_events_page(limit=2, after=self.store.event_page_cursor(second[-1])), [])
+
     def test_migrations_are_repeatable_and_create_required_storage(self):
         from layer1.onchain_postgres import apply_postgres_migrations
         apply_postgres_migrations(TEST_DSN)
@@ -779,6 +871,12 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             "layer1_onchain_ingestion_blocks", "layer1_onchain_solana_slot_journal",
             "layer1_onchain_ingestion_pages", "layer1_onchain_ingestion_page_acceptances",
         }.issubset(names))
+        event_keyset_index = self.store.conn.execute(
+            """SELECT indexname FROM pg_indexes
+               WHERE schemaname=current_schema()
+                 AND indexname='idx_onchain_transfer_event_keyset'"""
+        ).fetchone()
+        self.assertEqual(event_keyset_index[0], "idx_onchain_transfer_event_keyset")
         lifecycle_fk = self.store.conn.execute(
             """SELECT confrelid::regclass::text FROM pg_constraint
                WHERE conrelid='layer1_onchain_ingestion_page_acceptance_lifecycle'::regclass
@@ -887,6 +985,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         from layer1.onchain_postgres import PostgresOnChainIngestionStore
         self.store = PostgresOnChainIngestionStore(TEST_DSN)
         self.assertEqual(self.store.list_page_receipts("alchemy:bnb:contract-1"), (receipt,))
+        self.assertEqual(tuple(self.store.iter_page_receipts("alchemy:bnb:contract-1")), (receipt,))
 
     def test_reorg_invalidates_unsigned_block_only_page_before_recovery_can_sign_it(self):
         from layer1.onchain import OnChainIntelligenceEngine

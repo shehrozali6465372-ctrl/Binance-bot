@@ -1683,3 +1683,144 @@ class OnChainBoundedReadTests(unittest.TestCase):
                 method(limit=0)
             with self.subTest(method=method.__name__), self.assertRaises(ValueError):
                 method(after_page_id=" ")
+
+
+class OnChainEventKeysetReadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = OnChainIngestionStore(os.path.join(self.tmp.name, "event-keyset.sqlite3"))
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def add_event(self, index, *, provider="alchemy", scope=None, network_id="bnb-smart-chain-mainnet"):
+        from dataclasses import asdict
+        from layer1.onchain_ingestion import NormalizedTransferEvent
+
+        tx_hash = f"{index + 1:064x}"
+        event = NormalizedTransferEvent(
+            event_id=f"{tx_hash}:0", network_id=network_id, provider=provider,
+            scope=scope or f"scope-{index:04d}", asset_id="coingecko:bitcoin",
+            mapping_id="mapping-test", transaction_hash=tx_hash,
+            block_number=index, block_hash="b" * 64, event_index=0,
+            from_address="0x" + "1" * 40, to_address="0x" + "2" * 40,
+            amount_raw="1", decimals=18, block_time="2026-12-01T00:00:00+00:00",
+            observed_at="2026-12-01T00:00:01+00:00", canonical_status="CANONICAL",
+            provenance="provider", from_addresses=(), from_addresses_complete=True,
+        )
+        payload = self.store._canonical(asdict(event))
+        self.store.conn.execute(
+            """INSERT INTO layer1_onchain_transfer_events
+               (network_id, provider, scope, event_id, transaction_hash, block_number,
+                block_hash, canonical_status, payload_json, inserted_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (event.network_id, event.provider, event.scope, event.event_id,
+             event.transaction_hash, event.block_number, event.block_hash,
+             event.canonical_status, payload, "2026-12-01T00:00:02+00:00",
+             "2026-12-01T00:00:02+00:00"),
+        )
+        self.store.conn.commit()
+        return event
+
+    def test_all_event_keyset_pages_cover_tied_identities_without_duplicates(self):
+        expected = [
+            self.add_event(0, provider="alchemy", scope="scope-a"),
+            self.add_event(0, provider="chainstack", scope="scope-b"),
+            self.add_event(1, provider="alchemy", scope="scope-c"),
+        ]
+        expected.sort(key=lambda event: (
+            event.network_id, event.block_number, event.transaction_hash,
+            event.event_id, event.provider, event.scope,
+        ))
+        first = self.store.list_all_events_page(limit=2)
+        cursor = self.store.event_page_cursor(first[-1])
+        second = self.store.list_all_events_page(limit=2, after=cursor)
+
+        self.assertEqual(first + second, expected)
+        self.assertEqual(len({(e.network_id, e.provider, e.scope, e.event_id) for e in first + second}), 3)
+
+    def test_network_event_keyset_pages_preserve_provider_scope_tiebreakers(self):
+        expected = [
+            self.add_event(0, provider="alchemy", scope="scope-a"),
+            self.add_event(0, provider="chainstack", scope="scope-b"),
+            self.add_event(1, provider="alchemy", scope="scope-c"),
+        ]
+        expected.sort(key=lambda event: (
+            event.block_number, event.transaction_hash, event.event_id,
+            event.provider, event.scope,
+        ))
+        first = self.store.list_events_page("bnb-smart-chain-mainnet", limit=2)
+        second = self.store.list_events_page(
+            "bnb-smart-chain-mainnet", limit=2,
+            after=self.store.event_page_cursor(first[-1], include_network=False),
+        )
+
+        self.assertEqual(first + second, expected)
+
+    def test_event_keyset_order_has_matching_covering_index(self):
+        indexes = {row[1] for row in self.store.conn.execute(
+            "PRAGMA index_list(layer1_onchain_transfer_events)"
+        ).fetchall()}
+        self.assertIn("idx_onchain_transfer_event_keyset", indexes)
+
+    def test_event_keyset_rejects_malformed_cursor_before_sql(self):
+        with self.assertRaises(ValueError):
+            self.store.list_all_events_page(after=("network", True, "tx", "event", "provider", "scope"))
+        with self.assertRaises(ValueError):
+            self.store.list_events_page("bnb-smart-chain-mainnet", after=(0, "tx", "event"))
+
+
+class OnChainReceiptPageIteratorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = OnChainIngestionStore(os.path.join(self.tmp.name, "receipt-pages.sqlite3"))
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def add_receipt_page(self, cursor_key, index):
+        import hashlib
+        from dataclasses import asdict
+        from layer1.onchain_providers import ProviderResponseReceipt
+
+        material = {"events": [], "page_number": index}
+        canonical_material = self.store._canonical(material)
+        page_id = hashlib.sha256(canonical_material.encode("utf-8")).hexdigest()
+        receipt = ProviderResponseReceipt(
+            sequence=1, provider="alchemy", network_id="bnb-smart-chain-mainnet",
+            method="eth_getLogs", request_sha256=f"{index:064x}",
+            response_sha256=f"{index + 1:064x}", response_bytes=128, http_status=200,
+            received_at=f"2026-12-01T00:00:{index:02d}+00:00",
+            endpoint_profile_sha256="ae9831d8c7fdd434108aa17b839f42f5c0ae1ce57069587a04bc0983e422252a",
+        )
+        receipts_json = self.store._canonical([asdict(receipt)])
+        receipt_sha256 = hashlib.sha256(receipts_json.encode("utf-8")).hexdigest()
+        self.store.conn.execute(
+            """INSERT INTO layer1_onchain_ingestion_pages
+               (page_id, cursor_key, page_material_json, receipt_sha256, receipts_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (page_id, cursor_key, canonical_material, receipt_sha256, receipts_json,
+             f"2026-12-01T00:00:{index:02d}+00:00"),
+        )
+        self.store.conn.commit()
+        return receipt
+
+    def test_receipt_iterator_reads_one_page_per_query_and_preserves_order(self):
+        key = "alchemy:bnb:receipt-iterator"
+        expected = tuple(self.add_receipt_page(key, index) for index in range(3))
+        statements = []
+        self.store.conn.set_trace_callback(statements.append)
+
+        actual = tuple(self.store.iter_page_receipts(key))
+
+        page_queries = [sql for sql in statements if "SELECT page_id, page_material_json, receipt_sha256, receipts_json" in sql]
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(page_queries), 4)
+        self.assertTrue(all("LIMIT 1" in sql for sql in page_queries))
+
+    def test_legacy_receipt_list_wrapper_matches_streamed_iterator(self):
+        key = "alchemy:bnb:receipt-list-compat"
+        expected = tuple(self.add_receipt_page(key, index) for index in range(2))
+        self.assertEqual(self.store.list_page_receipts(key), expected)

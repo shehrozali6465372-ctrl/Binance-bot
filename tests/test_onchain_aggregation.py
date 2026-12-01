@@ -472,3 +472,48 @@ class IngestionPageKeysetIterationTests(unittest.TestCase):
         self.assertEqual(next(iterator), ("cursor", "same-page"))
         with self.assertRaisesRegex(RuntimeError, "did not advance"):
             next(iterator)
+
+
+class CanonicalEventKeysetIterationTests(unittest.TestCase):
+    def test_canonical_event_iteration_reads_large_history_in_bounded_batches(self):
+        from layer1.onchain_aggregation import iter_all_events
+
+        events = [type("Event", (), {"network_id": "network", "block_number": i,
+                  "transaction_hash": f"tx-{i:04d}", "event_id": f"event-{i:04d}",
+                  "provider": "provider", "scope": "scope"})() for i in range(237)]
+        cursors = [
+            (event.network_id, event.block_number, event.transaction_hash,
+             event.event_id, event.provider, event.scope) for event in events
+        ]
+
+        class Store:
+            def __init__(self): self.calls = []
+            def event_page_cursor(self, event):
+                index = events.index(event)
+                return cursors[index]
+            def list_all_events_page(self, *, canonical_only, limit, after):
+                self.calls.append((canonical_only, limit, after))
+                start = 0 if after is None else cursors.index(after) + 1
+                return events[start:start + limit]
+
+        store = Store()
+        result = tuple(iter_all_events(store, page_size=100))
+        self.assertEqual(result, tuple(events))
+        self.assertEqual(len(store.calls), 3)
+        self.assertEqual([call[1] for call in store.calls], [100, 100, 100])
+
+    def test_canonical_event_iteration_rejects_non_advancing_keyset(self):
+        from layer1.onchain_aggregation import iter_all_events
+        event = type("Event", (), {"network_id": "network", "block_number": 0,
+                  "transaction_hash": "tx", "event_id": "event",
+                  "provider": "provider", "scope": "scope"})()
+        cursor = ("network", 0, "tx", "event", "provider", "scope")
+
+        class Store:
+            def event_page_cursor(self, _event): return cursor
+            def list_all_events_page(self, **kwargs): return [event]
+
+        iterator = iter_all_events(Store(), page_size=1)
+        self.assertIs(next(iterator), event)
+        with self.assertRaisesRegex(RuntimeError, "did not advance"):
+            next(iterator)

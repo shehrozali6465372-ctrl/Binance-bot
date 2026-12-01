@@ -75,6 +75,8 @@ class OnChainIngestionStoreProtocol(Protocol):
         self, cursor_key: str,
     ) -> tuple[ProviderResponseReceipt, ...]: ...
 
+    def iter_page_receipts(self, cursor_key: str): ...
+
     def get_page_acceptance_material(self, cursor_key: str, page_id: str) -> dict: ...
 
     def save_page_acceptance(
@@ -127,6 +129,15 @@ class OnChainIngestionStoreProtocol(Protocol):
     def list_all_events(
         self, canonical_only: bool = False,
     ) -> list[NormalizedTransferEvent]: ...
+
+    def list_all_events_page(
+        self, canonical_only: bool = False, *, limit: int = 100,
+        after: Optional[tuple] = None,
+    ) -> list[NormalizedTransferEvent]: ...
+
+    def event_page_cursor(
+        self, event: NormalizedTransferEvent, *, include_network: bool = True,
+    ) -> tuple: ...
 
 
 _MAPPING_METHODS = (
