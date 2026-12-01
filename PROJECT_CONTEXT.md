@@ -628,3 +628,37 @@ This section supersedes earlier status/gap statements above where they conflict.
 - Workflow-required BINANCE_ANNOUNCEMENT_DATABASE_URL secret: NOT VERIFIED / appears absent in screenshot; only ANNOUNCEMENT_DATABASE_URL is visible.
 - PR #2: OPEN, Draft, unmerged.
 - Current overall status: NOT PRODUCTION READY / NO-GO.
+
+## Progress update — post-context CI and database-role clarification (2026-12-01 UTC)
+
+### Current branch and PR
+- Feature branch HEAD: 303c151368642e0e46f2d77d21294941a6bb004d (documentation-only context update; parent 9f91646a398d95765072b300c462987f4350fc5e).
+- PR #2 remains OPEN, Draft, unmerged, and mergeable; base layer-1/completion-hardening.
+- The context-only commit did not change application code or Render deployment. Latest Render deployment remains the prior code SHA 9f91646a398d95765072b300c462987f4350fc5e.
+
+### CI verification on current feature HEAD
+- GitHub Actions run 46542514146, PR event, exact head SHA 303c151368642e0e46f2d77d21294941a6bb004d: completed SUCCESS.
+- All three jobs succeeded: postgres-security-integration, mocked-announcement-tests, python-layer1-tests.
+- PostgreSQL job completed disposable PostgreSQL 16 TLS setup, migration-role execution, least-privilege grants, and runtime permission/TLS verification.
+- Mocked worker tests and SDK contract test passed.
+- Python Layer 1 compile and mocked test suite passed.
+- This was the PR test workflow only. The bounded CMS ingestion workflow was NOT dispatched and no live Binance CMS connection or real event persistence was verified.
+
+### Important database-role clarification
+- README explicitly documents ANNOUNCEMENT_DATABASE_URL as the Layer 1 importer's separate read-only importer-role connection.
+- The bounded CMS ingestion workflow expects BINANCE_ANNOUNCEMENT_DATABASE_URL as its worker-role database connection, with PostgreSQL sslmode=verify-full.
+- These are intentionally different roles and must NOT be treated as interchangeable. Do not copy the existing ANNOUNCEMENT_DATABASE_URL into BINANCE_ANNOUNCEMENT_DATABASE_URL unless the target is independently proven to be the dedicated worker-role connection; current README indicates the visible secret is for the importer role, so it is NOT an acceptable substitute.
+- The Render CMS worker uses DATABASE_URL for the dedicated worker role. Its actual configured value and role have not been read by the Render connector.
+
+### Remaining blockers / next action
+1. The Actions variable BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS is screenshot-verified as cms-render-2026-v1.
+2. BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID remains not verified/presumed missing from the screenshot. Set it to cms-render-2026-v1 only after verifying that the secret keyring contains that key ID.
+3. The keyring secret name exists, but its JSON contents have not been inspected or validated. Keep its value private; validate only in a workflow step that emits pass/fail and never prints secret content.
+4. The exact workflow secret BINANCE_ANNOUNCEMENT_DATABASE_URL remains not verified. It must be the dedicated worker-role PostgreSQL URL with sslmode=verify-full, not the importer-role ANNOUNCEMENT_DATABASE_URL.
+5. Verify the Render service environment separately; connector cannot read environment values. Do not replace all environment variables; any approved update must merge and preserve existing values.
+6. Once the human-managed GitHub configuration is complete, run the bounded CMS ingestion workflow manually from the feature branch and inspect only safe logs/state. Do not schedule/activate it on main, merge PR, or deploy without separate explicit approval.
+7. No application changes were required by this checkpoint. Keep focus on configuration validation and actual event-to-database evidence; heartbeat alone is insufficient.
+
+### Safety record
+- This checkpoint is documentation of verified CI and role separation only. No secrets, variables, Render environment, database, code, workflow, PR state, or deployment were changed.
+- No real Binance Square post was published.
