@@ -1,3 +1,12 @@
+# 2026-12-01 continuation — research/editorial PostgreSQL integrity CI acceptance
+
+- Re-inspected the exact hosted Phase 1 PostgreSQL job logs from run `46684002742` (PR head `7b1b1ee`, including all preceding code commits). Confirmed `tests.test_publication_postgres` ran **188 tests** successfully.
+- Specifically verified these tamper/idempotency tests passed: `test_research_package_versions_are_append_only_and_idempotent` and `test_editorial_brief_is_versioned_idempotent_and_research_bound`; fresh-process linked research/editorial/draft/image/opportunity round-trip `test_research_editorial_draft_validation_image_and_opportunity_survive_fresh_process` also passed.
+- This upgrades `AUD-RESEARCH-001` and `AUD-EDITORIAL-001` from FIXED LOCALLY / HOSTED CI PENDING to FIXED / EXACT PR-HEAD POSTGRESQL CI PASS for their generic typed/legacy payload digest, tamper-on-read, append-only/idempotency and linkage coverage. It does not authenticate against a malicious DB administrator; SHA-256 remains integrity detection, not a MAC/signature.
+- No new code changed in this verification; audit documentation only. PR #14 remains OPEN / DRAFT / UNMERGED. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO because other module and owner-config blockers remain.
+
+---
+
 # 2026-12-01 continuation — PostgreSQL market-history multi-process acceptance PASS
 
 - Cross-process acceptance test `tests.test_layer1_postgres.PostgresLayer1StoreIntegrationTests.test_market_history_from_prior_process_produces_return_in_next_process` passed in hosted Phase 1 run `46684002742` against the workflow's isolated PostgreSQL service.

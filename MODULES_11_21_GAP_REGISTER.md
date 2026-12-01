@@ -1,3 +1,11 @@
+## 2026-12-01 — AUD-RESEARCH-001 / AUD-EDITORIAL-001 hosted PostgreSQL CI acceptance PASS
+
+- Exact PR-head Phase 1 run `46684002742` (head `7b1b1ee`) ran `tests.test_publication_postgres`: **188 tests passed**. Explicitly confirmed `test_research_package_versions_are_append_only_and_idempotent`, `test_editorial_brief_is_versioned_idempotent_and_research_bound`, and `test_research_editorial_draft_validation_image_and_opportunity_survive_fresh_process` all passed.
+- `AUD-RESEARCH-001` and `AUD-EDITORIAL-001` are now FIXED / EXACT PR-HEAD POSTGRESQL CI PASS for canonical payload digest validation, tamper-on-read/write rejection, append-only/idempotent versioning and linked fresh-process round-trip.
+- SHA-256 detects payload mismatch but does not authenticate against a malicious database administrator. No claim of cryptographic authenticity is made. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 ## 2026-12-01 — AUD-MARKET-001 cross-process market history acceptance (HOSTED ISOLATED POSTGRESQL PASS; PRODUCTION CONFIG UNVERIFIED)
 
 - Added `test_market_history_from_prior_process_produces_return_in_next_process` to `tests/test_layer1_postgres.py` (commit `9b7b8e0`). It simulates run A persisting an explicitly FRESH timestamped baseline to PostgreSQL, closes the connection/process, then simulates run B reopening the store, reading the prior observation, calculating a 10% 24h return from a 110/100 pair, and persisting the new observation/analysis.
@@ -2556,7 +2564,7 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Main runtime path remains compatible: source-store rebuild → asset scope → package claim verification → research builder.
 - Adversarial coverage: fabricated VERIFIED result, duplicate/mismatched claim IDs, missing evidence, changed registry content, and valid scoped registry.
 - Focused suite: 106 passed, 0 failures/errors, 6 skipped. Full suite: 975 passed, 0 failures/errors, 63 skipped. Compileall and diff check passed.
-- **AUD-RESEARCH-002 CLOSED**. This is an in-process boundary, not cryptographic authentication against arbitrary hostile Python code. **AUD-EVID-001 remains OPEN** for caller-controlled evidence provenance flags; **AUD-RESEARCH-001 remains PARTIALLY REMEDIATED / OPEN** for the legacy generic PostgreSQL package path.
+- **AUD-RESEARCH-002 CLOSED**. This is an in-process boundary, not cryptographic authentication against arbitrary hostile Python code. **AUD-EVID-001 remains OPEN** for caller-controlled evidence provenance flags; **AUD-RESEARCH-001 was PARTIALLY REMEDIATED / OPEN at this 24-Nov snapshot** for the legacy generic PostgreSQL package path; superseded by the 1-Dec exact PR-head PostgreSQL CI acceptance recorded at the top of this register.
 - Next exact task: **AUD-EVID-001** — audit source-record creation/provenance, write adversarial RED tests, then remediate only verified reachable paths.
 
 
@@ -2730,12 +2738,12 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 
 # LATEST AUTHORITATIVE GAP REGISTER UPDATE — 2026-11-24 (AUD-RESEARCH-001 / AUD-EDITORIAL-001 generic payload hashes)
 
-## AUD-RESEARCH-001 — FIXED LOCALLY / HOSTED CI PENDING
+## AUD-RESEARCH-001 — FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (run `46684002742`)
 - TDD reproduced generic PostgreSQL research payloads accepted with mismatched hashes and tampered generic payloads returned on read.
 - Typed research payloads keep their identity-excluding canonical hash. Generic legacy JSON payloads now hash the complete canonical object using the existing ASCII-escaped JSON byte convention. SQLite and PostgreSQL read paths recompute and compare both typed and generic hashes; PostgreSQL write validation also recomputes both.
 - Added generic payload save/read tamper regressions and a SQLite legacy generic read-tamper regression.
 
-## AUD-EDITORIAL-001 — FIXED LOCALLY / HOSTED CI PENDING
+## AUD-EDITORIAL-001 — FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (run `46684002742`)
 - TDD reproduced generic PostgreSQL editorial payloads accepted with mismatched hashes and tampered generic payloads returned on read.
 - Typed editorial briefs keep their existing identity-excluding canonical hash. Generic legacy JSON payloads now hash the complete canonical object using the existing ASCII-escaped JSON byte convention. PostgreSQL write validation and read validation now recompute both typed and generic payload hashes.
 - Combined research/editorial focused suite: **62 passed, 0 failures/errors**. Full suite: **1055 tests, 0 failures/errors, 63 skipped**. Compileall and diff check pass.
@@ -2755,14 +2763,14 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 ## Updated gap dispositions
 - `AUD-ONCHAIN-005`: **FIXED LOCALLY / HOSTED CI PENDING** for all four worker families + aggregator on disposable PostgreSQL. Module 9 still FAIL/PARTIAL due `AUD-ONCHAIN-001/002/004`, policy approval and runtime activation.
 - `AUD-LIFE-001`: PARTIALLY REMEDIATED / OPEN; PostgreSQL lifecycle 10/10, but typed resolution/withdrawal proof remains open.
-- `AUD-RESEARCH-001` and `AUD-EDITORIAL-001`: FIXED LOCALLY / HOSTED CI PENDING; PostgreSQL generic tamper-on-read coverage passed in the 55-test publication suite.
+- `AUD-RESEARCH-001` and `AUD-EDITORIAL-001`: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`); generic tamper-on-read, append-only/idempotency and fresh-process linked-package tests passed.
 - M21 PARTIAL, not certified; crash/recovery operational evidence and hosted CI remain outstanding.
 - Full non-DSN suite after changes: **1059 tests, 0 failures/errors, 67 skipped**. No live provider, production DB, Binance post, deployment, workflow dispatch, stage, commit, push or merge.
 
 
 # STATUS RECONCILIATION — 2026-11-24 (disposable PostgreSQL results supersede earlier DSN-gated status text)
 - `AUD-M21-001` remains PARTIAL / OPEN, but the reason is now production crash/recovery/operator drills and hosted CI, not absence of a disposable DB run. Dedicated PostgreSQL publication suite 55/55 and additional atomicity/scheduled/claim-registry/Layer1/legacy suites 15/15 passed.
-- `AUD-RESEARCH-001` and `AUD-EDITORIAL-001` remain FIXED LOCALLY / HOSTED CI PENDING; actual disposable PostgreSQL generic-payload tamper-on-read acceptance passed within the 55/55 publication suite.
+- `AUD-RESEARCH-001` and `AUD-EDITORIAL-001` are now FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`); generic-payload tamper-on-read and linked fresh-process round-trip tests passed.
 - `AUD-LIFE-001` remains PARTIALLY REMEDIATED / OPEN; PostgreSQL lifecycle suite 10/10 passed, but typed resolution/withdrawal proof remains open.
 
 

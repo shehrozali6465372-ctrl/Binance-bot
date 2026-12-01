@@ -936,10 +936,10 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-MKT-001 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — renamed and typed as provider-sourced 24h turnover-to-market-cap percentage; all x-volume/spike claims removed; historical surge baseline remains unavailable |
 | AUD-GRAPH-001 | MEDIUM | FIXED LOCALLY / NOT HOSTED-CI VERIFIED — explicit semantic status priority now wins equal-timestamp ties |
 | AUD-LIFE-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — caller-asserted confirmation blocked; exact verifier-issued ClaimRegistry and asset/evidence linkage required; disposable PostgreSQL lifecycle suite 10/10 passed; typed resolution/withdrawal proof remains open |
-| AUD-RESEARCH-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — typed and legacy generic payload hashes recomputed on save/read in SQLite/PostgreSQL; dedicated disposable PostgreSQL tamper acceptance passed in 55/55 publication suite |
+| AUD-RESEARCH-001 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`) — typed and legacy generic payload hashes recomputed on save/read; tamper, append-only/idempotency and fresh-process linked-package tests passed |
 | AUD-RESEARCH-002 | MEDIUM | CLOSED — DeepResearchEngine and ContentVerificationEngine require verifier-issued in-process ClaimRegistry proof + content-digest mutation check; AUD-EVID-001 remains open for source provenance authenticity |
 | AUD-LLM-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — mandatory operator byte cap, bounded incremental read, Content-Length precheck and chunked overflow guard; no live provider acceptance |
-| AUD-EDITORIAL-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — typed and legacy generic brief hashes recomputed on save/read; dedicated disposable PostgreSQL tamper acceptance passed in 55/55 publication suite |
+| AUD-EDITORIAL-001 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`) — typed and legacy generic brief hashes recomputed on save/read; tamper, append-only/idempotency and fresh-process linkage tests passed |
 | AUD-EVID-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — CMS worker/importer and Spot pair receipt paths exist with hosted acceptance on unmerged PRs; CMS receipt is not propagated into downstream EvidenceRecord; provider-origin trust, production key custody/deployment and Module 9 response provenance remain open |
 | AUD-EVID-002 | MEDIUM | FIXED IN PR #2 / PR #14 BRANCHES; HOSTED POSTGRESQL CI VERIFIED — append-only receipt-observation ledger supports idempotent legacy duplicate re-attestation, preserves conflicting receipts for audit, and importer fails closed on ambiguity; production deployment/key custody and AUD-ANN-001 feed replay/coverage remain open |
 | AUD-EVID-003 | MEDIUM | CONFIRMED SYNTHETIC ADAPTER + RESTORATION REPRODUCTION / OPEN — caller-constructed CoinGecko market/trending records can receive verifier provenance based only on provider/endpoint labels; persisted proof restoration reissues trust without an authenticated source receipt; registry SHA-256 is integrity-only, not authenticity |
@@ -1037,10 +1037,10 @@ Reasons production readiness cannot be approved:
 | M10 Event graph | PARTIALLY REMEDIATED | `AUD-GRAPH-001` fixed locally; hosted CI and broader graph review pending |
 | M11 Evidence verification | PARTIAL | `AUD-EVID-001` partially remediated; exact provider mapping is enforced, but CMS/Spot/on-chain receipts and durable source authentication remain open |
 | M12 Event lifecycle | PARTIALLY REMEDIATED | `AUD-LIFE-001` caller-asserted confirmation blocked; verifier-issued ClaimRegistry required; dedicated PostgreSQL lifecycle suite 10/10 passed; typed resolution/withdrawal proof remains unimplemented |
-| M13 Deep research | PARTIALLY REMEDIATED | `AUD-RESEARCH-001` generic typed/legacy payload digests fixed and PostgreSQL 55-test suite passed; primary-source completeness still correctly returns `RESEARCH_MORE` when PRIMARY evidence is absent |
+| M13 Deep research | PARTIALLY REMEDIATED | `AUD-RESEARCH-001` generic typed/legacy payload digest integrity FIXED / exact PR-head PostgreSQL CI PASS (`46684002742`); primary-source completeness still correctly returns `RESEARCH_MORE` when PRIMARY evidence is absent |
 | M14 Opportunity evaluation | FAIL / DEFER | `AUD-M14-001/002/003`; no approved calibrated scoring policy; persisted decision state is caller-forgeable without evaluator-issued proof |
 | M15 DeepSeek integration | PARTIAL | `AUD-LLM-001` fixed locally / hosted CI pending; live provider verification and deployed byte-cap provisioning remain unverified |
-| M16 Editorial strategy | PARTIALLY REMEDIATED | `AUD-EDITORIAL-001` generic typed/legacy payload digests fixed and PostgreSQL 55-test suite passed; full provider/editorial acceptance remains open |
+| M16 Editorial strategy | PARTIALLY REMEDIATED | `AUD-EDITORIAL-001` generic typed/legacy payload digest integrity FIXED / exact PR-head PostgreSQL CI PASS (`46684002742`); full provider/editorial acceptance remains open |
 | M17 Content generation | PARTIAL | `AUD-DRAFT-001` CLOSED after SQLite + PostgreSQL sequence-based gate acceptance; live DeepSeek and semantic quality gaps remain |
 | M18 Content verification / safety | PARTIALLY REMEDIATED | `AUD-CONTENT-001/002` allowlist and source attribution gates added; persisted-validation trust and hosted acceptance remain |
 | M19 Cloudflare image generation | PARTIAL | Provider docs cross-checked; no authenticated runtime/account smoke test; Pillow unavailable |
@@ -9170,3 +9170,22 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Local `tests.test_layer1_postgres`: **4 skipped** because `TEST_POSTGRES_DSN` is not configured. `compileall` and `git diff --check` PASS. Commit `9b7b8e0` pushed to PR #14. Exact-head Phase 1 run `46684002742` completed SUCCESS: mocked-safety and isolated PostgreSQL integration jobs PASS; the new cross-process market history/10% return test passed in the isolated DB.
 - This test proves the storage/analysis path when PostgreSQL is supplied; it does not prove that the repository's production `POSTGRES_DSN` secret or `PERSISTENCE_BACKEND` variable is configured. No production settings were read or modified.
 - **AUD-MARKET-001: ISOLATED MULTI-PROCESS POSTGRESQL ACCEPTANCE PASS / PRODUCTION CONFIGURATION UNVERIFIED.** The hosted test proves the storage and analysis path, but does not prove that repository variable `PERSISTENCE_BACKEND` and secret `POSTGRES_DSN` are configured in production. The scheduled workflow still fails closed until they are. No production DB, workflow dispatch, deployment or publication used.
+
+
+## Section 411 — AUD-RESEARCH-001 / AUD-EDITORIAL-001 exact PR-head PostgreSQL acceptance (1 December 2026)
+
+**Disposition: BOTH DIGEST-INTEGRITY FINDINGS FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (run `46684002742`).**
+
+### Exact hosted evidence
+- Phase 1 run `46684002742` (PR head `7b1b1ee`, including all preceding code and test commits) completed SUCCESS. Its isolated PostgreSQL job ran `tests.test_publication_postgres` and reported **188 tests in 6.895 seconds**.
+- Verified directly in job logs:
+  - `test_research_package_versions_are_append_only_and_idempotent` — PASS. This exercises canonical hash validation, payload tamper-on-read rejection, tamper-on-write rejection, append-only versions and idempotent replay.
+  - `test_editorial_brief_is_versioned_idempotent_and_research_bound` — PASS. This exercises editorial brief digest validation, tamper-on-read/write rejection, idempotency and research-package linkage.
+  - `test_research_editorial_draft_validation_image_and_opportunity_survive_fresh_process` — PASS. This exercises linked research/editorial/draft/validation/image/opportunity persistence across a fresh process.
+- The same Phase 1 run also passed `tests.test_layer1_postgres` and the newly added cross-process market history test (Section 410). Mocked publication-safety job PASS.
+
+### Disposition and security limits
+- `AUD-RESEARCH-001`: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS for typed and generic legacy canonical payload digest validation on save/read, tamper rejection and version immutability.
+- `AUD-EDITORIAL-001`: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS for typed and generic legacy canonical brief digest validation on save/read, tamper rejection and version immutability.
+- These unkeyed SHA-256 digests detect payload mismatch/corruption; they do **not** authenticate against a malicious database administrator who can rewrite both payload and digest. Do not describe them as MACs or signatures.
+- M13 remains PARTIAL because primary-source completeness and live provider acceptance remain open; M16 remains PARTIAL pending full provider/editorial acceptance. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
