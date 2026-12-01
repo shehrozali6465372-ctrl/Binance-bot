@@ -9591,3 +9591,10 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - No live provider calls, production/persistent DB, Render deployment, Binance publication or PR merge. Module 9 runtime remains NO-GO pending provider/source and signer policy acceptance, durable runtime scheduling, and owner-approved operational limits.
 
 - GitHub Actions workflow now pins `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES=8388608` (the previously owner-approved 8 MiB transport cap) directly as non-secret workflow configuration, so this does not depend on a repository variable. The remaining missing runtime credentials/trust settings are Alchemy API key, Chainstack XRPL endpoint, Module 9 receipt HMAC keyring, active key ID and trusted key IDs. No secret values are copied or reused from other trust domains.
+
+## Section 437 — final GitHub Actions config audit (PR head 1a8e289, 2 December 2026)
+
+- Module 9 Safe Validation run `46749507990` PASS; Phase 1 run `46749507863` PASS (**1,635 mocked / 91 skipped**, **206 isolated PostgreSQL**).
+- The approved 8 MiB HTTP response cap is now pinned as non-secret workflow config and preflight reports it PASS.
+- Current runner preflight reports these five settings NOT_CONFIGURED: `ALCHEMY_API_KEY`, `CHAINSTACK_XRPL_ENDPOINT`, `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON`, `ONCHAIN_RECEIPT_ACTIVE_KEY_ID`, `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS`. GitHub API inventory confirms the sole `Binance bot` environment has no environment-scoped secret/variable names; repository-level secret names also lack the five. No values read. Do not reuse exchange API or CMS HMAC credentials.
+- Module 9 runtime remains BLOCKED pending those five Module 9-specific settings plus remaining source-authority, signer custody/rotation, freshness/finality and operational policy gates. No live provider/production DB/Render/publisher action.

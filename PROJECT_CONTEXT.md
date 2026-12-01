@@ -8994,3 +8994,11 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - AUD-ONCHAIN-107 remains open for operator-approved backlog/recovery/alert/retention/compaction budgets, scratch-disk capacity/cleanup monitoring, and worker snapshot/lifecycle guarantees. Do not mark the full audit closed.
 
 - GitHub Actions workflow now pins `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES=8388608` (the previously owner-approved 8 MiB transport cap) directly as non-secret workflow configuration, so this does not depend on a repository variable. The remaining missing runtime credentials/trust settings are Alchemy API key, Chainstack XRPL endpoint, Module 9 receipt HMAC keyring, active key ID and trusted key IDs. No secret values are copied or reused from other trust domains.
+
+
+# LATEST CONFIGURATION CHECKPOINT — 2026-12-02 (PR head 1a8e289)
+
+- Latest code/workflow commit `1a8e289bf130163c6da37a71ff9555e4ebc3cc7b` is pushed to the existing continuation branch. The workflow now pins the previously owner-approved 8 MiB response cap (`ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES=8388608`) as non-secret config.
+- Exact-head CI: Module 9 Safe Validation run `46749507990` SUCCESS; Phase 1 run `46749507863` SUCCESS — mocked **1,635 / 91 skipped** and isolated PostgreSQL **206 tests**. PostgreSQL tests include migration chain and current 237-row reorg and bounded observation regressions.
+- Latest runtime config audit (from the Actions runner; values never printed): response-size cap PASS. Remaining NOT_CONFIGURED: `ALCHEMY_API_KEY`, `CHAINSTACK_XRPL_ENDPOINT`, `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON`, `ONCHAIN_RECEIPT_ACTIVE_KEY_ID`, `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS`. The repository has one environment, `Binance bot`; its environment secret/variable name lists are empty. Repository-level secret names do not include those five Module 9 settings. Existing Binance/CMS credentials are not interchangeable with Alchemy/Chainstack or Module 9 receipt signer material. No secret values were accessed.
+- Runtime stays BLOCKED / NO-GO: no provider calls, no DB connections/writes in preflight, no production DB, no Render deployment, no Binance publication. Human action required only to add the five Module 9-specific GitHub Actions settings under the repository or its `Binance bot` environment. Do not send secret values in chat.
