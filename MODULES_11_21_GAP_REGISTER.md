@@ -3249,3 +3249,10 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 
 - PR head `f1ea22e8a62057ae6df120f810e028446e5dba9c`: Module 9 Safe Validation PASS (447 tests); Phase 1 PASS (1,629 mocked tests / 90 skipped + 205 isolated PostgreSQL tests). Migration chain through 0011 and real 237-page reorg integration passed. PR #14 remains open/draft/unmerged.
 - Exact Module 9 provider/signer names are not present in repository Actions secret/variable inventory. Existing Binance API keys and CMS HMAC material are not interchangeable; existing `POSTGRES_DSN` is not presumed safe for Module 9. No values read; no live provider/DB operation.
+
+
+## 2026-12-02 — AUD-ONCHAIN-107 accepted event lineage disk index (PARTIAL / OPEN)
+
+- Replaced accepted event lineage Python set in `aggregate_store()` with a temporary disk-backed SQLite key index; per-page inserts and indexed membership lookups avoid history-sized Python key retention. Temporary DB is removed after aggregation.
+- Remaining: unique-event dedup dictionary and group event/address aggregation structures still grow with history. Full bounded-memory aggregation and owner operational policy remain open. See Master Audit Section 433.
+- Verification after accepted-event disk index: focused on-chain 551 tests / 30 skipped / 0 failures; full suite 1,630 tests / 90 skipped / 0 failures.

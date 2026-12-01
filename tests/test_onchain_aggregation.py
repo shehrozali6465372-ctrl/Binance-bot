@@ -517,3 +517,23 @@ class CanonicalEventKeysetIterationTests(unittest.TestCase):
         self.assertIs(next(iterator), event)
         with self.assertRaisesRegex(RuntimeError, "did not advance"):
             next(iterator)
+
+
+class AcceptedEventKeyDiskIndexTests(unittest.TestCase):
+    def test_accepted_event_key_index_is_disk_backed_and_deduplicates_keys(self):
+        from layer1.onchain_aggregation import AcceptedEventKeyIndex
+
+        import os
+        database_path = None
+        with AcceptedEventKeyIndex() as index:
+            database_path = index.database_path
+            self.assertNotEqual(database_path, ":memory:")
+            index.add_many([
+                ("event-1", "network-1", "alchemy", "scope-1"),
+                ("event-1", "network-1", "alchemy", "scope-1"),
+                ("event-2", "network-1", "alchemy", "scope-2"),
+            ])
+            self.assertTrue(index.contains(("event-1", "network-1", "alchemy", "scope-1")))
+            self.assertTrue(index.contains(("event-2", "network-1", "alchemy", "scope-2")))
+            self.assertFalse(index.contains(("event-2", "network-1", "alchemy", "scope-1")))
+        self.assertFalse(os.path.exists(database_path))

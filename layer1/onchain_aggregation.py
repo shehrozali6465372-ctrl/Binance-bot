@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import sqlite3
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
@@ -22,6 +25,72 @@ from .onchain_protocols import (
     OnChainIngestionStoreProtocol, OnChainMappingStoreProtocol,
     require_ingestion_store, require_mapping_store,
 )
+
+
+class AcceptedEventKeyIndex:
+    """Disk-backed membership index for signed page event lineage.
+
+    Page histories can grow for the lifetime of a monitored scope. Keeping every
+    accepted event key in a Python set made aggregation memory grow with history;
+    this temporary SQLite index bounds Python-side key retention and is deleted
+    when aggregation completes or fails.
+    """
+
+    def __init__(self):
+        self._temporary_directory = tempfile.TemporaryDirectory(prefix="onchain-accepted-event-keys-")
+        self.database_path = os.path.join(self._temporary_directory.name, "accepted-event-keys.sqlite3")
+        self._connection = sqlite3.connect(self.database_path)
+        self._connection.execute("PRAGMA journal_mode=OFF")
+        self._connection.execute("PRAGMA synchronous=OFF")
+        self._connection.execute(
+            """CREATE TABLE accepted_event_keys (
+                   event_id TEXT NOT NULL,
+                   network_id TEXT NOT NULL,
+                   provider TEXT NOT NULL,
+                   scope TEXT NOT NULL,
+                   PRIMARY KEY (event_id, network_id, provider, scope)
+               )"""
+        )
+
+    def add_many(self, keys):
+        rows = []
+        for key in keys:
+            if (not isinstance(key, (tuple, list)) or len(key) != 4
+                    or any(not isinstance(part, str) or not part.strip() for part in key)):
+                raise ValueError("accepted event key must contain four non-empty identity strings")
+            rows.append(tuple(key))
+        if rows:
+            self._connection.executemany(
+                "INSERT OR IGNORE INTO accepted_event_keys VALUES (?, ?, ?, ?)", rows,
+            )
+            self._connection.commit()
+
+    def contains(self, key) -> bool:
+        if not isinstance(key, (tuple, list)) or len(key) != 4:
+            return False
+        row = self._connection.execute(
+            """SELECT 1 FROM accepted_event_keys
+               WHERE event_id=? AND network_id=? AND provider=? AND scope=?""",
+            tuple(key),
+        ).fetchone()
+        return row is not None
+
+    def close(self):
+        connection = getattr(self, "_connection", None)
+        if connection is not None:
+            connection.close()
+            self._connection = None
+        directory = getattr(self, "_temporary_directory", None)
+        if directory is not None:
+            directory.cleanup()
+            self._temporary_directory = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()
+        return False
 
 
 def iter_ingestion_pages(ingestion_store, *, page_size: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE):
@@ -485,28 +554,30 @@ class OnChainTransferAggregator:
         if not callable(acceptance_verifier):
             raise ValueError("trusted ingestion page acceptance verifier is required before aggregation")
 
-        accepted_event_keys: set[tuple[str, str, str, str]] = set()
-        for cursor_key, page_id in iter_ingestion_pages(ingestion_store):
-            if not acceptance_verifier(ingestion_store, cursor_key, page_id):
-                continue
-            material = ingestion_store.get_page_acceptance_material(cursor_key, page_id)
-            page_material = material.get("page_material")
-            page_events = page_material.get("events") if isinstance(page_material, dict) else None
-            if not isinstance(page_events, list):
-                raise ValueError("verified ingestion page acceptance has malformed event lineage")
-            for payload in page_events:
-                page_event = NormalizedTransferEvent(**payload)
-                accepted_event_keys.add((
-                    page_event.event_id, page_event.network_id,
-                    page_event.provider, page_event.scope,
-                ))
+        with AcceptedEventKeyIndex() as accepted_event_keys:
+            for cursor_key, page_id in iter_ingestion_pages(ingestion_store):
+                if not acceptance_verifier(ingestion_store, cursor_key, page_id):
+                    continue
+                material = ingestion_store.get_page_acceptance_material(cursor_key, page_id)
+                page_material = material.get("page_material")
+                page_events = page_material.get("events") if isinstance(page_material, dict) else None
+                if not isinstance(page_events, list):
+                    raise ValueError("verified ingestion page acceptance has malformed event lineage")
+                accepted_event_keys.add_many(
+                    (page_event["event_id"], page_event["network_id"],
+                     page_event["provider"], page_event["scope"])
+                    for page_event in page_events
+                    if isinstance(page_event, dict)
+                )
+                if any(not isinstance(page_event, dict) for page_event in page_events):
+                    raise ValueError("verified ingestion page acceptance has malformed event identity")
 
-        def verified_events():
-            for event in iter_all_events(ingestion_store, canonical_only=True):
-                event_key = (event.event_id, event.network_id, event.provider, event.scope)
-                if event_key not in accepted_event_keys:
-                    raise ValueError("canonical event lacks a valid signed ingestion page acceptance")
-                yield event
+            def verified_events():
+                for event in iter_all_events(ingestion_store, canonical_only=True):
+                    event_key = (event.event_id, event.network_id, event.provider, event.scope)
+                    if not accepted_event_keys.contains(event_key):
+                        raise ValueError("canonical event lacks a valid signed ingestion page acceptance")
+                    yield event
 
-        self._ingestion_store = ingestion_store
-        return self.aggregate(verified_events(), eligibility_by_asset, now=now)
+            self._ingestion_store = ingestion_store
+            return self.aggregate(verified_events(), eligibility_by_asset, now=now)
