@@ -8901,3 +8901,12 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Repository provider path `_get_binance_listed(force_refresh=True)` successfully retrieved and parsed the public Binance Spot exchange-info response: 532 eligible base assets and 532 verified Spot pairs.
 - Using a fresh ephemeral 32-byte HMAC key in process memory only, the code generated 532 source-ingestion receipts; a sample receipt verified for authority `binance_spot_exchange_info`. No production key or account credential was used, and the ephemeral key was not persisted.
 - This advances blocker #24 for the single public Spot exchange-info path and blocker #25 for source-ingestion receipt signing/verification only. Other provider paths, durable provider-acceptance receipt, authorization snapshot live proof, production key custody, live media upload, production-like DB acceptance and Square publication remain open.
+
+### Section 398 — Production PostgreSQL target candidate metadata (2026-12-01)
+
+**Disposition: METADATA CANDIDATE IDENTIFIED; EXACT TARGET AND OWNER APPROVAL OPEN.**
+
+- Read-only Neon metadata identifies candidate project `Binance-bot-publisher-production` (`withered-cherry-74978567`), default branch `production` (`br-dry-sun-azrjwevu`), PostgreSQL 16, region `aws-ap-southeast-1`, proxy host `c-3.ap-southeast-1.aws.neon.tech`. The branch is ready but unprotected.
+- Project settings show public connections allowed, empty IP allowlist, `protected_branches_only=false`, fixed 0.25 CU compute, 6-hour history retention, 1 GiB branch logical-size limit, and `free_v3` account plan.
+- The candidate is consistent with the report's `binance_publisher_production` name, but the actual database name/schema and owner approval remain unverified. `Binance-bot-production` is a separate disposable test project and must not be substituted.
+- No database connection or mutation, settings change, role/grant change, migration, secret operation, recovery activation or deployment occurred. Client-to-proxy strict TLS does not prove proxy-to-backend TLS.
