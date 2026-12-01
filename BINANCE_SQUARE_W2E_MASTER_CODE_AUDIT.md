@@ -8972,3 +8972,27 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Follow-up commit `44814c343e08dd0c6844af2222abaa4ff8ee3824` is pushed to the existing PR #14 branch `layer-1/module9-onchain-continuation`. Exact-head Phase 1 Safety Tests run `46670022997` completed SUCCESS: isolated PostgreSQL integration acceptance PASS and mocked publication-safety tests PASS. CMS worker run `46670022945` completed SUCCESS.
 - Full local repository suite after correction: **1,560 tests, 0 failures/errors, 82 skipped** (111.180 seconds). The 82 skips require guarded `TEST_POSTGRES_DSN`; the specific PostgreSQL acceptance test was exercised in hosted CI against the ephemeral PostgreSQL 16 service container. Compileall and `git diff --check` passed.
 - PR #14 remains OPEN / DRAFT / UNMERGED. This test correction does not close AUD-EVID-003: CoinGecko market/trending fetch-boundary receipt issuance/persistence and an owner-approved trust-key/authority contract remain absent. M2/M11 remain PARTIAL; overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secret, deployment, media upload or Square publication occurred.
+
+## Section 402 — AUD-EVID-003 CoinGecko fetch-boundary receipt implementation contract (2026-12-01)
+
+**Disposition: OWNER-INDEPENDENT DATAFLOW MAPPED; IMPLEMENTATION CONTRACT SPECIFIED; TRUST AUTHORITY / KEY SCOPE STILL REQUIRES OWNER DECISION. NO CODE CHANGE.**
+
+### Verified ingestion boundaries
+- Market path: `MarketScanner._coingecko_universe()` calls `market_data_http_get()`, which receives the HTTPS response, parses JSON and returns `ProviderResponse`; each accepted market item is copied into `Coin.market_data_payload`, while `market_data_provider_metadata` currently carries only selected response headers. Layer 1 later calls `MarketDataIntelligenceEngine.normalize_coingecko_market()` and persists `MarketObservation`.
+- Trending path: `HotSearchEngine._from_coingecko_trending()` calls `http_get_json()` for `/api/v3/search/trending`, transforms each item into a dictionary, and Layer 1 later constructs/persists `TrendSignal`.
+- `SourceIngestionReceipt` already signs a canonical payload hash and verifies exact payload, authority ID and explicitly allowlisted key ID. The shared keyring/trust list exists, but the active signer variable is currently named `BINANCE_SPOT_INGESTION_KEY_ID`; no CoinGecko authority/key configuration is present. `MarketObservation` and `TrendSignal` currently have no receipt fields. Their SQLite/PostgreSQL stores serialize record payloads as JSON, so receipt persistence can be additive at the record-payload layer without a new relational column, subject to compatibility tests.
+
+### Safe implementation shape after trust approval
+1. Capture the exact HTTP method, final HTTPS endpoint, status code, retrieval timestamp and SHA-256 of raw response bytes inside the provider transport before JSON parsing. Never log or persist the raw response body by default.
+2. For each normalized market/trending item, create a signed receipt payload binding the authority ID, endpoint, status, retrieval timestamp, raw-response digest, parser contract/version, item index, canonical provider item ID and canonical item digest. This binds the parsed item to the response captured by the trusted transport boundary; a content hash alone is not an authenticity receipt.
+3. Carry the receipt and exact signed payload through `Coin` -> `MarketObservation` / `TrendSignal` -> SQLite/PostgreSQL JSON persistence -> `EvidenceRecord`. On every load/replay, verify signature, key allowlist, authority, endpoint, status, response/item hashes and the normalized evidence fields before issuing verifier proof.
+4. Keep source classification, independence groups, primary flags and source-kind policy unchanged unless separately approved. Missing, stale, malformed, untrusted-key or mismatched receipts remain UNVERIFIED; no fallback to caller labels.
+5. Add TDD coverage for raw-body tampering, item substitution/index changes, wrong endpoint/status/parser version, wrong authority/key, key rotation/revocation, persisted receipt round-trip, old records without receipt, and exact market/trend field binding. Run hosted isolated PostgreSQL acceptance plus the complete local suite.
+
+### Required owner decision before signer/verifier activation
+- Approve whether CoinGecko market and trending are trusted factual authorities at all, and which exact authority IDs/claim keys each may support.
+- Approve whether they share a signer key with Binance Spot or require separate key IDs/key custody and rotation schedules. Do not infer that the existing Spot active-key variable or allowlist authorizes CoinGecko.
+- Confirm the trusted worker boundary and accepted HTTPS endpoint/redirect policy. HMAC proves the configured worker attested to captured data; it does not independently prove CoinGecko origin authenticity.
+- Provision the approved keyring and allowlist through the existing secret/configuration control plane only after those decisions. No key, authority, allowlist or secret was created or read during this audit.
+
+**AUD-EVID-003 remains PARTIALLY REMEDIATED / OPEN.** No receipt plumbing was implemented because doing so without the owner-approved authority/key contract would risk encoding an unapproved trust decision. The existing fail-closed containment remains active; M2/M11 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
