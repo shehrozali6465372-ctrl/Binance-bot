@@ -1,3 +1,11 @@
+# 2026-12-01 continuation — AUD-MKT-001 and AUD-LLM-001 exact hosted verification
+
+- `AUD-MKT-001`: exact PR-head Phase 1 run `46697659375` passed `test_module2_coingecko_turnover_is_typed_as_percentage_not_volume_multiple` and both freshness/turnover analysis regressions. The 24h turnover-to-market-cap percentage and its unit are now FIXED / exact hosted mocked-safety verified. It is not a historical volume spike. `AUD-MARKET-001` durable historical baseline and production PostgreSQL configuration remain open.
+- `AUD-LLM-001`: the same exact hosted suite passed all five bounded DeepSeek response tests: mandatory positive byte limit, oversized declared Content-Length early rejection, malformed Content-Length rejection, bounded chunked/undeclared overflow handling, and exact-limit acceptance. Bounded transport is FIXED / exact hosted mocked-safety verified; live provider acceptance and production cap provisioning remain open.
+- Overall M2/M15 remain PARTIAL for their independent operational/data-policy blockers. No live provider, production DB, secret, deployment, merge or publication used.
+
+---
+
 # 2026-12-01 continuation — AUD-M14-002 exact hosted raw-factor verification
 
 - Exact PR-head Phase 1 run `46697659375` for code commit `57cae15` ran the full **1,596-test** mocked suite and explicitly passed `test_raw_numeric_factor_mapping_cannot_produce_proceed` and `test_unconfigured_policy_defers_instead_of_guessing_weights`.

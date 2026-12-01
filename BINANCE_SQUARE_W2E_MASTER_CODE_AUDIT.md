@@ -444,7 +444,7 @@ This matrix supersedes the preliminary matrix in section 7. Status reflects the 
 | M2 Market intelligence / provider normalization | PARTIAL | Canonical identity and market normalization tests pass; historical baseline coverage and live provider verification remain incomplete |
 | M3 Binance listing eligibility | PARTIAL | Exact Spot eligibility and fail-closed mock tests pass; live official metadata and independent identity proof not verified |
 | M4 Announcement intelligence | PARTIAL | Importer/runtime tests pass; no historical replay and unstable provider revision IDs limit completeness |
-| M5 Trend intelligence | PARTIAL | One-shot trend-engine wiring restored; turnover metric semantics and live trend-source coverage remain open |
+| M5 Trend intelligence | PARTIAL | One-shot trend-engine wiring restored; turnover metric semantics exact PR-head hosted verified; live trend-source coverage remains open |
 | M6 Candidate discovery / filtering | PARTIAL | Discovery tests and source path reviewed; depends on partial announcement/market coverage and currently defers downstream scoring |
 | M7 Relevance scoring | PARTIAL / DEFERRED | All five runtime components are passed as None; hard-coded weights lack evidence-backed calibration and are not active |
 | M8 Market analysis | PARTIAL | Timestamped same-provider history logic exists and tests pass; runtime reports baseline unavailable, so analysis remains partial for current data |
@@ -933,7 +933,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-M21-001 | HIGH | PARTIAL / OPEN — dedicated PostgreSQL acceptance evidence exists; production crash/recovery/restore/operator drills and hosted CI remain outstanding; Sections 307–311 locally harden upload/text/claim/response boundaries, while PUB-005 projection recovery remains owner-policy blocked |
 | AUD-ANN-001 | HIGH | PARTIAL / OPEN — announcement stream has no historical replay guarantee |
 | AUD-MARKET-001 | MEDIUM | PARTIAL / OPEN — incomplete timestamped historical market baselines |
-| AUD-MKT-001 | HIGH | FIXED LOCALLY / HOSTED CI PENDING — renamed and typed as provider-sourced 24h turnover-to-market-cap percentage; all x-volume/spike claims removed; historical surge baseline remains unavailable |
+| AUD-MKT-001 | HIGH | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — CoinGecko turnover typed as 24h turnover-to-market-cap percentage; trend source/consumer semantics covered; historical surge baseline remains unavailable |
 | AUD-GRAPH-001 | MEDIUM | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — equal-timestamp semantic status priority beats confidence and input order; regression passed in full hosted suite |
 | AUD-LIFE-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — caller-asserted confirmation and low-level PostgreSQL terminal-state bypass blocked; exact verifier-issued ClaimRegistry and asset/evidence linkage required; typed resolution/withdrawal proof remains open |
 | AUD-LIFE-002 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46690773153`) — caller-asserted CONTRADICTED/STALE rejected; exact unchanged ClaimRegistry must prove requested material state; SQLite and PostgreSQL positive/negative paths tested |
@@ -941,7 +941,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-LIFE-004 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46694980480`) — stale age rechecked under SQLite write lock / PostgreSQL event advisory lock + row lock; aware TIMESTAMPTZ normalization covered |
 | AUD-RESEARCH-001 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`) — typed and legacy generic payload hashes recomputed on save/read; tamper, append-only/idempotency and fresh-process linked-package tests passed |
 | AUD-RESEARCH-002 | MEDIUM | CLOSED — DeepResearchEngine and ContentVerificationEngine require verifier-issued in-process ClaimRegistry proof + content-digest mutation check; AUD-EVID-001 remains open for source provenance authenticity |
-| AUD-LLM-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — mandatory operator byte cap, bounded incremental read, Content-Length precheck and chunked overflow guard; no live provider acceptance |
+| AUD-LLM-001 | MEDIUM | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — mandatory positive cap, Content-Length precheck, bounded chunked reads and exact-limit acceptance regressions passed; runtime cap provisioning/live provider acceptance remain open |
 | AUD-EDITORIAL-001 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`) — typed and legacy generic brief hashes recomputed on save/read; tamper, append-only/idempotency and fresh-process linkage tests passed |
 | AUD-EVID-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — CMS worker/importer and Spot pair receipt paths exist with hosted acceptance on unmerged PRs; CMS receipt is not propagated into downstream EvidenceRecord; provider-origin trust, production key custody/deployment and Module 9 response provenance remain open |
 | AUD-EVID-002 | MEDIUM | FIXED IN PR #2 / PR #14 BRANCHES; HOSTED POSTGRESQL CI VERIFIED — append-only receipt-observation ledger supports idempotent legacy duplicate re-attestation, preserves conflicting receipts for audit, and importer fails closed on ambiguity; production deployment/key custody and AUD-ANN-001 feed replay/coverage remain open |
@@ -1029,7 +1029,7 @@ Reasons production readiness cannot be approved:
 | Module | Latest status | Main outstanding evidence / blocker |
 |---|---|---|
 | M1 Configuration / orchestration | PARTIAL | Runtime wiring and lease behavior reviewed; broader end-to-end failure matrix pending |
-| M2 Market data intelligence | PARTIAL | AUD-MKT-001 metric semantics fixed locally; AUD-MARKET-001 historical baseline gap remains open |
+| M2 Market data intelligence | PARTIAL | AUD-MKT-001 metric semantics exact PR-head hosted verified; AUD-MARKET-001 production durable history configuration and historical baseline policy remain open |
 | M3 Binance listing eligibility | PARTIAL | Full provider/source proof and runtime acceptance not certified |
 | M4 Announcement intelligence | PARTIAL | `AUD-EVID-002` append-only receipt-observation recovery is implemented and hosted PostgreSQL CI verified on PR #2/#14; `AUD-ANN-001` historical replay/backfill, production worker/key deployment and feed completeness remain open |
 | M5 Trend intelligence | PARTIAL | one-shot wiring restored; provider coverage, trend provenance and production acceptance remain unverified |
@@ -1042,7 +1042,7 @@ Reasons production readiness cannot be approved:
 | M12 Event lifecycle | PARTIALLY REMEDIATED | `AUD-LIFE-001` caller-asserted confirmation and low-level terminal-state bypass blocked; verifier-issued ClaimRegistry required; typed resolution/withdrawal proof remains unimplemented |
 | M13 Deep research | PARTIALLY REMEDIATED | `AUD-RESEARCH-001` generic typed/legacy payload digest integrity FIXED / exact PR-head PostgreSQL CI PASS (`46684002742`); primary-source completeness still correctly returns `RESEARCH_MORE` when PRIMARY evidence is absent |
 | M14 Opportunity evaluation | FAIL / DEFER | `AUD-M14-001/002/003`; no approved calibrated scoring policy; persisted decision state is caller-forgeable without evaluator-issued proof |
-| M15 DeepSeek integration | PARTIAL | `AUD-LLM-001` fixed locally / hosted CI pending; live provider verification and deployed byte-cap provisioning remain unverified |
+| M15 DeepSeek integration | PARTIAL | `AUD-LLM-001` exact PR-head mocked-safety CI PASS; live provider verification and deployed byte-cap provisioning remain unverified |
 | M16 Editorial strategy | PARTIALLY REMEDIATED | `AUD-EDITORIAL-001` generic typed/legacy payload digest integrity FIXED / exact PR-head PostgreSQL CI PASS (`46684002742`); full provider/editorial acceptance remains open |
 | M17 Content generation | PARTIAL | `AUD-DRAFT-001` CLOSED after SQLite + PostgreSQL sequence-based gate acceptance; live DeepSeek and semantic quality gaps remain |
 | M18 Content verification / safety | PARTIALLY REMEDIATED | `AUD-CONTENT-001/002` allowlist and source attribution gates added; persisted-validation trust and hosted acceptance remain |
@@ -9349,3 +9349,20 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - The evaluator's raw-numeric mapping hardening was already present in the current PR #14 branch. A complete caller-supplied mapping is diagnostic-only and must return `DEFER`, no score and `REGISTRY_BOUND_FACTOR_PROVENANCE_REQUIRED`; it cannot create `PROCEED` without registry-bound typed factor provenance.
 - Exact PR-head Phase 1 run `46697659375` for code commit `57cae15` ran the full mocked suite (**1,596 tests, OK**) and explicitly passed `test_raw_numeric_factor_mapping_cannot_produce_proceed` and `test_unconfigured_policy_defers_instead_of_guessing_weights`.
 - **AUD-M14-002: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS.** This does not approve or activate a production scoring policy. `AUD-M14-001` remains HIGH / OPEN; Module 14 remains FAIL / DEFER until empirically calibrated source-backed factors, chronological out-of-time validation, shadow acceptance and owner approval/activation are complete.
+
+
+## Addendum — AUD-MKT-001 turnover metric semantics exact hosted verification (1 December 2026)
+
+**Disposition: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`).**
+
+- The earlier metric correction is now verified in the exact PR-head full mocked suite. `test_module2_coingecko_turnover_is_typed_as_percentage_not_volume_multiple` passed; the test verifies the serialized unit `PCT_MARKET_CAP_24H` and `MarketScanner.high_turnover_assets(min_turnover_pct=...)` semantics.
+- `test_stale_change_and_volume_fields_are_not_reported_as_current_facts` and `test_stale_market_cap_is_not_used_in_turnover_proxy` also passed on the same head.
+- **AUD-MKT-001: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS** for metric naming, unit and consumer semantics. This does not create a historical volume-spike signal. `AUD-MARKET-001` timestamped baseline/policy and owner production PostgreSQL configuration remain independent open items; do not describe turnover as volume surge, order-book depth or demand.
+
+## Addendum — AUD-LLM-001 bounded DeepSeek response transport exact hosted verification (1 December 2026)
+
+**Disposition: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`).**
+
+- Exact PR-head mocked-safety run explicitly passed `test_response_limit_is_mandatory_and_positive`, `test_declared_oversized_response_is_rejected_before_body_read`, `test_malformed_content_length_is_rejected_before_body_read`, `test_chunked_or_undeclared_oversized_response_is_stopped_at_limit` and `test_response_at_exact_byte_limit_is_accepted`.
+- The complete mocked suite ran **1,596 tests** with no failures. The tests cover early Content-Length rejection, malformed lengths, bounded incremental reads for chunked/undeclared bodies and exact-boundary acceptance.
+- **AUD-LLM-001: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS** for bounded transport behavior. M15 remains PARTIAL: no live DeepSeek request was made, no provider account/model entitlement was validated, and no production `DEEPSEEK_MAX_RESPONSE_BYTES` value was provisioned. If `DEEPSEEK_API_KEY` is set without a valid cap, configuration continues to fail closed.
