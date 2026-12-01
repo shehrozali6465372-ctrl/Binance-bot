@@ -135,6 +135,18 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertEqual(result.hypotheses, ())
         self.assertEqual(result.status, "PARTIAL")
 
+    def test_analysis_id_changes_when_market_values_change_without_source_hashes(self):
+        first = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", self.now, 100.0, data_hash="",
+        )
+        second = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", self.now, 125.0, data_hash="",
+        )
+        first_result = self.engine.analyze(first, [])
+        second_result = self.engine.analyze(second, [])
+        self.assertNotEqual(first_result.analysis_id, second_result.analysis_id)
+        self.assertNotEqual(first_result.facts, second_result.facts)
+
     def test_store_round_trips_timestamped_history_and_analysis(self):
         store = Layer1Store(":memory:")
         try:

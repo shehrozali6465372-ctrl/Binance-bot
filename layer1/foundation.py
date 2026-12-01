@@ -825,7 +825,7 @@ class MarketAnalysisResult:
 
 class MarketAnalysisEngine:
     """Derive bounded market facts only from comparable, timestamped observations."""
-    ANALYSIS_VERSION = "market-analysis-v1"
+    ANALYSIS_VERSION = "market-analysis-v2"
     WINDOW_TOLERANCE_SECONDS = {"1h": 15 * 60, "24h": 60 * 60}
 
     @staticmethod
@@ -957,12 +957,21 @@ class MarketAnalysisEngine:
         if current.price is not None:
             facts.append(f"Observed {current.asset_id} price: {float(current.price):.12g} {current.currency}")
         status = "ANALYZED" if not unknowns and not flags else "PARTIAL"
+        # Evidence references are useful lineage labels, but they are optional and
+        # may be absent on otherwise valid observations. Include the complete,
+        # canonicalized input snapshots so distinct analyses can never collide
+        # merely because source hashes were omitted or accidentally repeated.
+        analysis_inputs = [
+            json.dumps(dict(item.__dict__), sort_keys=True, separators=(",", ":"), allow_nan=False)
+            for item in evidence_items
+        ]
         fingerprint = json.dumps({
             "version": self.ANALYSIS_VERSION, "asset_id": current.asset_id,
             "provider": current.provider, "currency": current.currency,
             "observed_at": current.observed_at, "evidence_refs": evidence_refs,
             "benchmark_asset_id": benchmark_asset_id,
-        }, sort_keys=True, separators=(",", ":"))
+            "analysis_inputs": sorted(analysis_inputs),
+        }, sort_keys=True, separators=(",", ":"), allow_nan=False)
         result = MarketAnalysisResult(
             analysis_id=hashlib.sha256(fingerprint.encode()).hexdigest(),
             asset_id=current.asset_id, provider=current.provider, currency=current.currency,
