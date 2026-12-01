@@ -28,6 +28,24 @@ class PostgresEventLifecycleAdapterTests(unittest.TestCase):
                 resolution_evidence_id="evidence:caller-asserted",
             )
 
+    def test_postgres_adapter_rejects_caller_asserted_contradicted_or_stale_state_before_database_access(self):
+        from layer1.event_lifecycle_postgres import PostgresEventLifecycleStore
+        from layer1.foundation import AnnouncementEvidence
+
+        store = object.__new__(PostgresEventLifecycleStore)
+        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        evidence = AnnouncementEvidence(
+            source_id="stable-event-lifecycle-untrusted-status-test",
+            source_url="https://www.binance.com/en/support/announcement/stable-event-lifecycle-untrusted-status-test",
+            publisher="Binance", event_type="listing", title="ABC Spot listing",
+            published_at=now, observed_at=now, asset_ids=("coingecko:abc",),
+            content_hash="c" * 64,
+        )
+        for state in ("CONTRADICTED", "STALE"):
+            with self.subTest(state=state):
+                with self.assertRaisesRegex(ValueError, "verifier-issued"):
+                    store.observe(evidence, verification_state=state)
+
     def test_postgres_adapter_rejects_caller_asserted_verified_state_before_database_access(self):
         from layer1.event_lifecycle_postgres import PostgresEventLifecycleStore
         from layer1.foundation import AnnouncementEvidence
@@ -205,6 +223,30 @@ class PostgresEventLifecycleIntegrationTests(unittest.TestCase):
         developing = self.store.sync_announcements([status_change], status_registry)[0]
         self.assertEqual(developing.state, "DEVELOPING")
         self.assertEqual(self.store.history(developing.event_id)[-1]["reason_code"], "MATERIAL_NEW_EVIDENCE")
+
+    def test_postgres_sync_accepts_only_verifier_issued_contradicted_and_stale_states(self):
+        from dataclasses import replace
+        from tests.event_lifecycle_fixtures import (
+            test_contradicted_announcement_registry, test_stale_announcement_registry,
+        )
+
+        contradicted = self._evidence("a")
+        contradicted_registry = test_contradicted_announcement_registry(contradicted)
+        disputed_record = self.store.sync_announcements([contradicted], contradicted_registry)[0]
+        self.event_ids.append(disputed_record.event_id)
+        self.assertEqual(disputed_record.state, "DISPUTED")
+        self.assertEqual(self.store.history(disputed_record.event_id)[-1]["reason_code"], "SOURCE_EVIDENCE_CONTRADICTED")
+
+        stale = replace(
+            self._evidence("b"),
+            source_id=self.source_id + "-stale",
+            source_url="https://www.binance.com/en/support/announcement/" + self.suffix + "-stale",
+        )
+        stale_registry = test_stale_announcement_registry(stale)
+        stale_record = self.store.sync_announcements([stale], stale_registry)[0]
+        self.event_ids.append(stale_record.event_id)
+        self.assertEqual(stale_record.state, "STALE")
+        self.assertEqual(self.store.history(stale_record.event_id)[-1]["reason_code"], "SOURCE_EVIDENCE_STALE")
 
     def test_postgres_event_lifecycle_persists_verified_transitions_and_material_revision(self):
         first = self._evidence("a")

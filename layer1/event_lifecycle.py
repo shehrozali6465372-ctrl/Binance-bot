@@ -95,15 +95,27 @@ def _require_lifecycle_verification(
     announcement: AnnouncementEvidence, verification_state: str,
     claim_registry: Any = None,
 ) -> None:
-    if verification_state not in VERIFIED_STATES:
+    proof_required_states = VERIFIED_STATES | {"CONTRADICTED", "STALE"}
+    if verification_state not in proof_required_states:
         return
     if claim_registry is None:
-        raise ValueError("VERIFIED lifecycle state requires verifier-issued evidence")
+        raise ValueError(
+            verification_state + " lifecycle state requires verifier-issued evidence"
+        )
     if len(announcement.asset_ids) != 1:
         raise ValueError("verified lifecycle observation must be scoped to exactly one asset")
     states = _claim_registry_material_states(announcement, announcement.asset_ids[0], claim_registry)
-    if not states or not all(state in VERIFIED_STATES for state in states):
-        raise ValueError("verifier-issued claim registry does not verify this event's material claims")
+    if verification_state in VERIFIED_STATES:
+        valid = bool(states) and all(state in VERIFIED_STATES for state in states)
+    elif verification_state == "CONTRADICTED":
+        valid = "CONTRADICTED" in states
+    else:  # STALE is derived from verifier-issued stale material evidence.
+        valid = "STALE" in states and "CONTRADICTED" not in states
+    if not valid:
+        raise ValueError(
+            "verifier-issued claim registry does not support this event's "
+            + verification_state + " material-claim state"
+        )
 
 
 def _time(value: str) -> datetime:

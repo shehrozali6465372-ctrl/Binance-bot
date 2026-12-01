@@ -5,7 +5,10 @@ from datetime import datetime, timedelta, timezone
 
 from layer1.event_lifecycle import EventLifecycleStore
 from layer1.foundation import AnnouncementEvidence, Layer1Store
-from tests.event_lifecycle_fixtures import test_receipted_announcement_registry
+from tests.event_lifecycle_fixtures import (
+    test_contradicted_announcement_registry, test_receipted_announcement_registry,
+    test_stale_announcement_registry,
+)
 
 
 def iso(delta=0):
@@ -134,7 +137,9 @@ class EventLifecycleStoreTests(unittest.TestCase):
         self.assertEqual(record.state, "CONFIRMED")
 
     def test_contradicted_event_is_disputed_and_only_material_new_evidence_reopens(self):
-        first = self.store.observe(evidence("a"), verification_state="CONTRADICTED")
+        initial_evidence = evidence("a")
+        contradicted_registry = test_contradicted_announcement_registry(initial_evidence)
+        first = self.store.sync_announcements([initial_evidence], contradicted_registry)[0]
         self.assertEqual(first.state, "DISPUTED")
         duplicate = self.observe_verified(evidence("a"))
         self.assertEqual(duplicate.state, "DISPUTED")
@@ -151,6 +156,19 @@ class EventLifecycleStoreTests(unittest.TestCase):
             ["DISCOVERED", "UNDER_VERIFICATION", "DISPUTED",
              "UNDER_VERIFICATION", "CONFIRMED"],
         )
+
+    def test_direct_api_rejects_caller_asserted_contradicted_or_stale_state(self):
+        for state in ("CONTRADICTED", "STALE"):
+            with self.subTest(state=state):
+                with self.assertRaisesRegex(ValueError, "verifier-issued"):
+                    self.store.observe(evidence(), verification_state=state)
+
+    def test_verifier_issued_stale_claim_registry_can_mark_event_stale(self):
+        item = evidence()
+        registry = test_stale_announcement_registry(item)
+        record = self.store.sync_announcements([item], registry)[0]
+        self.assertEqual(record.state, "STALE")
+        self.assertEqual(self.store.history(record.event_id)[-1]["reason_code"], "SOURCE_EVIDENCE_STALE")
 
     def test_direct_api_rejects_caller_asserted_verified_state(self):
         with self.assertRaisesRegex(ValueError, "verifier-issued"):
@@ -197,7 +215,10 @@ class EventLifecycleStoreTests(unittest.TestCase):
             )
 
     def test_disputed_event_cannot_be_resolved_by_caller_asserted_evidence_id(self):
-        disputed = self.store.observe(evidence("a"), verification_state="CONTRADICTED")
+        item = evidence("a")
+        disputed = self.store.sync_announcements(
+            [item], test_contradicted_announcement_registry(item),
+        )[0]
         with self.assertRaisesRegex(ValueError, "verifier-issued"):
             self.store.observe(
                 evidence("c"), verification_state="VERIFIED", resolved=True,
