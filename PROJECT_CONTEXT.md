@@ -1,3 +1,13 @@
+# 2026-12-01 continuation — on-chain pending-page, checkpoint and strict-JSON hosted verification
+
+- Exact PR-head Phase 1 run `46700794473` verified:
+  - `AUD-ONCHAIN-007`: malformed JSON, null receipt and missing-field pending pages remain unsigned; later valid pages can still be signed. PostgreSQL malformed-page recovery parity was not separately exercised.
+  - `AUD-ONCHAIN-008`: stale page replay cannot rewind SQLite checkpoints; PostgreSQL adapter rejects omitted expected-cursor snapshots before database access.
+  - `AUD-ONCHAIN-039`: REST/JSON-RPC and CoinGecko parsers reject duplicate JSON object members rather than accepting ambiguous last-key-wins payloads.
+- Mocked-safety suite **1,596 tests** and isolated PostgreSQL job **195 tests** passed. Module 9 remains NOT ACTIVATED / NO-GO due source authority/authenticity, approved endpoint/byte policies, downstream page-HMAC consumer semantics, key custody and runtime composition.
+
+---
+
 # 2026-12-01 continuation — Module 9 PostgreSQL worker/store compatibility hosted verified
 
 - Exact PR-head Phase 1 run `46700794473` isolated PostgreSQL job (**195 tests, OK**) passed real worker + aggregator execution for all four network families: Bitcoin, EVM, Solana and XRPL. It also passed atomic event/checkpoint persistence, fresh-process restart, reorg replay, stale-reorg CAS, competing-worker checkpoint locking and duplicate-event concurrency.
