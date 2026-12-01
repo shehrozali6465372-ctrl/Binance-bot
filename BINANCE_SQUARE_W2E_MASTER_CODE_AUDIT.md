@@ -9109,7 +9109,7 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 ## Section 407 — AUD-MARKET-005 freshness enforcement for all market facts (1 December 2026)
 
-**Disposition: FIXED IN CODE COMMIT `48852e0`; FULL LOCAL SUITE PASS; EXACT-HEAD HOSTED CI PENDING.**
+**Disposition: FIXED IN CODE COMMIT `48852e0`; FULL LOCAL SUITE PASS; EXACT PR-HEAD MOCKED-SAFETY AND HOSTED POSTGRESQL CI PASS.**
 
 ### Root cause
 - `MarketAnalysisEngine` required explicit `FRESH` for current price, but `provider_reported_change_24h_pct` was populated whenever `change_24h` was non-null, and `volume_to_market_cap_ratio_pct` was calculated whenever numeric volume and market cap were present. Field freshness for those independent values was not enforced.
@@ -9124,10 +9124,10 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Both regressions RED before fix, GREEN after; market-analysis module **14 PASS**.
 - Combined market/foundation/PostgreSQL batch: **126 tests, 123 passed, 3 skipped** (local PostgreSQL DSN absent).
 - Full repository suite: **1,582 tests, 0 failures/errors, 82 skipped** (107.951 seconds). Compileall and `git diff --check` PASS.
-- Code commit `48852e0` pushed to PR #14. Prior exact PR-head run `46681533050` passed mocked-safety and isolated PostgreSQL acceptance for preceding code including explicit price freshness; exact-head CI for `48852e0` pending.
+- Code commit `48852e0` pushed to PR #14. Exact PR-head Phase 1 run `46682814334` for head `a53c3bc` (including code `48852e0` and this audit checkpoint) completed SUCCESS: mocked publication-safety tests PASS and isolated PostgreSQL integration acceptance PASS. CMS workflow `46682814925` completed SUCCESS, but dependency install and tests were skipped because the CMS package was unchanged.
 
 ### Remaining status
-- AUD-MARKET-005: FIXED IN CODE / HOSTED CI PENDING.
+- AUD-MARKET-005: FIXED IN CODE / EXACT PR-HEAD HOSTED CI PASS (run `46682814334`).
 - AUD-MARKET-004: FIXED IN CODE / exact PR-head CI PASS (`46681533050`).
 - AUD-MARKET-003: FIXED IN CODE / exact-head hosted CI PASS (`46680363599`).
 - AUD-MARKET-002: FIXED IN CODE / exact-head hosted CI PASS (`46679521156`).
