@@ -1,3 +1,13 @@
+# 2026-12-01 continuation — AUD-MARKET-001 scheduled workflow revalidation
+
+- Revalidated `.github/workflows/run_bot.yml` against its history and current tests. Commit `9426e689e19669740972ebabd6264cc16649f703` (26 November 2026) added an explicit pre-execution guard: if `PERSISTENCE_BACKEND != postgresql` or `POSTGRES_DSN` is blank/whitespace, the scheduled step exits before `python main.py` with `Scheduled run requires durable PostgreSQL; refusing ephemeral SQLite`.
+- This supersedes the earlier Section 100 wording that the current scheduled workflow repeatedly starts with empty ephemeral SQLite. That was a valid risk analysis for an unguarded SQLite run, but it is not the current runtime behavior: the workflow now blocks before market collection. The durable-history dependency remains real; with approved PostgreSQL configured, `PostgresLayer1Store` supplies cross-run market history.
+- Workflow is intentionally dry-run (`DRY_RUN=1`, `PUBLISHER_ENABLED=0`). Whether repository variable `PERSISTENCE_BACKEND=postgresql` and secret `POSTGRES_DSN` are configured was not inspected; no secret values were accessed. No workflow was dispatched, no DB connection/migration attempted.
+- Re-ran three targeted safeguards: `test_scheduled_workflow_refuses_ephemeral_sqlite_without_git_history_writer`, `test_live_github_actions_run_requires_postgresql_persistence`, and `test_scheduled_workflow_exposes_explicit_postgresql_backend_without_enabling_live_mode` — **3 PASS**.
+- Disposition: AUD-MARKET-001 is more accurately **DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / RUNTIME ACCEPTANCE OPEN**, not evidence of ongoing SQLite data loss. Owner-controlled backend/DSN provisioning and a multi-run persistence acceptance remain necessary. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 # 2026-12-01 continuation — Module 2 freshness coverage completion
 
 - Latest code commit `48852e0` (`fix(market): gate all reported fields on freshness`) pushed to PR #14 branch `layer-1/module9-onchain-continuation`; it follows `4a831fc` (full input analysis fingerprint), `1584049` (benchmark timestamp alignment) and `2ad53bf` (explicit price freshness).

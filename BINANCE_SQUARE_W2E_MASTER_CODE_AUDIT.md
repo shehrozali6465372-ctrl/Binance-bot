@@ -2681,7 +2681,7 @@ Do not wire a raw response digest into `OnChainObservation` as if that alone sol
 - Re-read MarketAnalysisEngine._return(): 1h/24h returns require a prior observation for the exact same canonical asset, provider and currency within the documented window tolerance. Untimestamped sparkline arrays are correctly excluded. Missing history remains PARTIAL with explicit HISTORY_BASELINE_24H_UNAVAILABLE; no zero or synthetic return is generated.
 - The scheduled workflow defaults PERSISTENCE_BACKEND to sqlite unless the repository variable explicitly selects postgresql. In SQLite mode, _persist_layer1_market_intelligence() opens Layer1Store(database_path), whose market observations are stored in local agent.db. The workflow checks out the repository and uploads agent.db only as an artifact after execution; it does not restore/download the prior run's artifact, and agent.db is not tracked in Git. A GitHub-hosted job workspace is therefore not a durable cross-run market-observation store.
 - When PERSISTENCE_BACKEND=postgresql is explicitly selected, the runtime passes the PostgreSQL publication-store connection into PostgresLayer1Store for Layer 1 market history. That is the durable design path, but requires an explicitly configured PostgreSQL DSN, successful migration/runtime verification and isolated acceptance. The inspected workflow comments already state PostgreSQL must be configured before scheduled live-publishing enablement; this audit does not assume the variable/secret exists.
-- Consequence: the default GitHub scheduled workflow can repeatedly start with an empty local SQLite market-history database, so timestamped 1h/24h baselines cannot reliably accumulate across invocations. The partial status is honest and safe, but the default scheduled configuration does not meet a requirement for persistent historical market analysis.
+- Historical consequence identified in this Section 100 snapshot: an unguarded SQLite scheduled invocation would start with an empty local market-history database and could not accumulate baselines across hosted runs. This statement is superseded by Section 408: the current `run_bot.yml` guard exits before `python main.py` unless durable PostgreSQL is selected and its DSN is non-empty. The current behavior is fail-closed scheduling, not repeated ephemeral SQLite collection.
 - Disposition: AUD-MARKET-001 remains MEDIUM / OPEN. Closure requires an approved durable Layer 1 history backend for scheduled execution (or another authenticated, versioned durable store), verified retention/query semantics, and a multi-run acceptance proving observations from run A are available to run B and produce correctly windowed returns. Do not turn artifact upload into an assumed restore mechanism or switch the workflow to a production DSN without separate authorization.
 - No provider/DB connection, migration, workflow dispatch, deploy, publication, staging, commit, push or merge occurred.
 
@@ -9134,3 +9134,23 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - AUD-MARKET-001: MEDIUM / OPEN; durable cross-run history and multi-run acceptance still require an approved persistence backend/configuration.
 - AUD-EVID-003: PARTIALLY REMEDIATED / OPEN pending owner-controlled production CoinGecko signer-key/allowlist provisioning.
 - Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secret, live provider request, deployment, merge or publication used.
+
+
+## Section 408 — AUD-MARKET-001 scheduled persistence guard revalidation (1 December 2026)
+
+**Disposition: CURRENT WORKFLOW FAILS CLOSED WITHOUT POSTGRESQL; OWNER CONFIGURATION AND MULTI-RUN RUNTIME ACCEPTANCE OPEN.**
+
+### Revalidation and correction
+- Inspected current `.github/workflows/run_bot.yml` and the commit that introduced its guard. Commit `9426e689e19669740972ebabd6264cc16649f703` dated 26 November 2026 (`Harden scheduled workflow and scoring fallback`) added a shell guard immediately before `python main.py`:
+  - If `PERSISTENCE_BACKEND` is not `postgresql`, exit 1.
+  - If `POSTGRES_DSN` is empty/whitespace, exit 1.
+  - Error: `Scheduled run requires durable PostgreSQL; refusing ephemeral SQLite`.
+- The earlier Section 100 statement that the current scheduled workflow repeatedly executes with ephemeral SQLite is superseded. That would be the behavior of an unguarded workflow, but it is not the present workflow behavior because the guard blocks before Python/market collection.
+- With `PERSISTENCE_BACKEND=postgresql` and a valid owner-provisioned DSN, `_persist_layer1_market_intelligence()` selects `PostgresLayer1Store` using the shared PostgreSQL connection, which is the durable cross-run history path.
+- Workflow environment remains `DRY_RUN=1` and `PUBLISHER_ENABLED=0`; this guard does not authorize or enable live publishing.
+
+### Tests and operational boundary
+- Re-ran `test_scheduled_workflow_refuses_ephemeral_sqlite_without_git_history_writer`, `test_live_github_actions_run_requires_postgresql_persistence`, and `test_scheduled_workflow_exposes_explicit_postgresql_backend_without_enabling_live_mode`: **3 PASS**.
+- Repository variable `PERSISTENCE_BACKEND` and secret `POSTGRES_DSN` presence were not inspected. No secret values were read, no workflow dispatched, no DB connection opened and no migration run.
+- Therefore the exact current status is: scheduled execution is intentionally blocked unless durable PostgreSQL is configured; whether that owner configuration is present and whether two scheduled invocations actually round-trip market history remain unverified.
+- **AUD-MARKET-001: DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / MULTI-RUN RUNTIME ACCEPTANCE OPEN.** Do not weaken/remove the guard or switch to SQLite artifacts as a substitute. No production DB, deployment or publication action occurred.

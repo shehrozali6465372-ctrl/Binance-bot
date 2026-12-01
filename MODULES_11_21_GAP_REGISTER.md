@@ -1,3 +1,13 @@
+## 2026-12-01 — AUD-MARKET-001 scheduled persistence guard revalidation (STATUS CORRECTION)
+
+- The previous Section 100 statement that the current scheduled workflow can repeatedly execute with ephemeral SQLite is superseded by the actual current workflow guard. Commit `9426e689e19669740972ebabd6264cc16649f703` (26 Nov 2026) added a shell check before `python main.py`: non-PostgreSQL backend or empty/whitespace `POSTGRES_DSN` exits with an explicit error, refusing ephemeral SQLite.
+- Current effect: scheduled market collection does not start unless durable PostgreSQL is selected/configured. When configured, runtime routes Layer 1 persistence through `PostgresLayer1Store`. This preserves fail-closed behavior; the remaining blocker is owner-controlled DSN/backend provisioning and end-to-end multi-run acceptance, not a current SQLite history-loss loop.
+- Workflow remains `DRY_RUN=1` and `PUBLISHER_ENABLED=0`. Repository variable/secret presence was not inspected; no secret values, workflow dispatch, DB connection or migration used.
+- Targeted tests for workflow guard, live GitHub Actions PostgreSQL requirement and explicit PostgreSQL env wiring: **3 PASS**.
+- Disposition: AUD-MARKET-001 DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / RUNTIME ACCEPTANCE OPEN. Do not remove or bypass the guard.
+
+---
+
 ## 2026-12-01 — AUD-MARKET-005 freshness enforcement for every reported field (FIXED IN CODE; HOSTED CI PENDING)
 
 - Root cause: the market analysis engine required explicit `FRESH` for price, but it still emitted provider-reported `change_24h` whenever a numeric value existed and calculated volume-to-market-cap turnover whenever volume/cap numbers existed. Stale/UNKNOWN non-price fields could therefore be represented as current facts despite fresh price.
