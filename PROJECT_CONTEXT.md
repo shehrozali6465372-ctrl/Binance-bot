@@ -1,3 +1,11 @@
+# 2026-12-01 continuation — GitHub workflow branch and publisher-default guards hosted verified
+
+- Exact PR-head Phase 1 run `46700794473` passed Git safety tests for exact checked-out ref matching, explicit non-main history-writer allowlisting, fail-closed missing/mismatched refs and never committing/pushing `main` (`AUD-GIT-001`).
+- The same hosted suite passed scheduled workflow checks confirming explicit PostgreSQL backend readiness without live mode, `PUBLISHER_ENABLED=0`, no repository write credentials, and refusal of ephemeral SQLite without a history writer (`AUD-GIT-007`).
+- PR #14 worktree is hosted verified; default `main` remains unaligned/unprotected and its branch-protection/governance settings were not changed. No live GitHub push, production deployment or publication occurred.
+
+---
+
 # 2026-12-01 continuation — content allowlist and publisher attribution hosted acceptance
 
 - `AUD-CONTENT-001`: the exact PR-head PostgreSQL job `46700794473` passed the new negative integration case. A draft with a verifier-issued PASS but a claim outside its persisted READY editorial brief is rejected by `PostgresPublicationAuthorizationEngine.authorize()`.

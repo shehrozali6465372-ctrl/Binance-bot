@@ -959,11 +959,11 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-PUB-002 | HIGH | IMPLEMENTED — HOSTED CI VERIFIED (run `45041348631`); production multiprocess/SLO acceptance remains open |
 | AUD-VIS-001 | HIGH | FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — visual-quality-v3 verifies actual final-image glyph pixels; blank, shifted and solid-fill spoof regressions passed; generated-background OCR remains outside scope |
 | AUD-WF-002 | CRITICAL | FIXED — workflow cache restore/save actions removed in commit `5c0a320`; hosted CI verified (run `45039365667`) |
-| AUD-GIT-001 | CRITICAL (original) | FIXED LOCALLY / HOSTED CI PENDING — GitHub Actions requires exact GITHUB_REF == checked-out branch and explicit non-main GIT_HISTORY_ALLOWED_REFS; empty/mismatched refs fail closed |
+| AUD-GIT-001 | CRITICAL (original) | FIXED IN PR #14 / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46700794473`) — exact GITHUB_REF/checkout match and explicit non-main GIT_HISTORY_ALLOWED_REFS enforced; missing, mismatched and main-branch cases passed |
 | AUD-GIT-002 | HIGH (original) | CLOSED for active `_try_git_push()` path — explicit pathspec prevents unrelated staged files entering its commit; does not close legacy image uploader path |
 | AUD-GIT-003 | HIGH | FIXED IN PR #14 / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — clean-ahead recovery and unrelated-path refusal regressions passed; live authenticated GitHub push/branch-protection behavior remains unverified |
 | AUD-GIT-006 | MEDIUM | OPEN — scheduled-run delivery far below configured cadence; cause not isolated |
-| AUD-GIT-007 | HIGH | REMEDIATED IN PR #14 WORKTREE / HOSTED CI PENDING / DEFAULT MAIN NOT ALIGNED — PR code has independent default-off gate; scheduled workflow now explicitly sets PUBLISHER_ENABLED=0 locally |
+| AUD-GIT-007 | HIGH | REMEDIATED IN PR #14 / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46700794473`) / DEFAULT MAIN NOT ALIGNED — scheduled workflow explicitly remains live-publish disabled and has no repository write credentials; default-main governance remains open |
 | AUD-IMG-001 | HIGH | FIXED IN PR #14 / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — legacy GitHub repository upload paths reject without side effects; default `main`/release alignment remains open |
 | AUD-SCORE-001 | MEDIUM | REMEDIATED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46697659375`) — synthetic fallback score removed; MarketScanner candidates retain discovery order and route to review; separate Skills Hub path remains unverified |
 | AUD-CODE-001 | MEDIUM | REVIEW / CLEANUP — Skills Hub scoring/provider subsystem appears unreachable from current runtime; not independently established as a direct production exploit |
@@ -9397,3 +9397,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - **AUD-CONTENT-002:** the exact PR-head full mocked suite explicitly passed `test_source_assertion_without_named_publisher_attribution_is_rejected`, `test_source_assertion_with_wrong_publisher_attribution_is_rejected`, and `test_source_assertion_with_exact_supporting_publisher_attribution_passes`. It also passed `test_verified_claim_outside_editorial_allowlist_is_rejected` and the full suite ran **1,596 tests**.
 - **AUD-CONTENT-001: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. AUD-CONTENT-002: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS.** These close the editorial allowlist and final-text attribution defects only. They do not authenticate the upstream publisher/evidence source; `AUD-EVID-001` remains open. Module 18 remains PARTIAL for source authenticity and broader semantic/runtime acceptance.
 - No production database, live provider, publication, deployment or merge used.
+
+
+## Addendum — AUD-GIT-001 / AUD-GIT-007 exact PR-head workflow guard verification (1 December 2026)
+
+**Disposition: PR #14 WORKTREE CODE GUARDS FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46700794473`); DEFAULT `main` GOVERNANCE/RELEASE ALIGNMENT REMAINS OPEN.**
+
+- **AUD-GIT-001:** exact hosted suite passed `test_github_actions_push_fails_closed_without_allowlisted_ref`, `test_github_actions_push_rejects_checkout_ref_mismatch`, `test_github_actions_push_requires_explicit_exact_ref_allowlist`, and `test_main_branch_is_never_committed_or_pushed`. The active Git-history writer requires an exact checked-out branch match and explicit non-main ref allowlist.
+- **AUD-GIT-007:** exact hosted suite passed `test_dry_run_github_actions_can_remain_sqlite_without_live_publishing`, `test_scheduled_workflow_exposes_explicit_postgresql_backend_without_enabling_live_mode`, `test_scheduled_workflow_has_no_repository_write_credentials`, and `test_scheduled_workflow_refuses_ephemeral_sqlite_without_git_history_writer`.
+- The exact Phase 1 run `46700794473` full mocked-safety job passed (**1,596 tests**). The PR #14 workflow now verifies explicit PostgreSQL backend selection for live-run readiness while preserving `PUBLISHER_ENABLED=0` and removing repository write credentials.
+- This verifies the PR #14 branch only. Default `main` remains unaligned/unprotected as separately documented; no branch protection or default-branch settings were changed, and no live GitHub push was attempted. Do not treat PR verification as production/default-branch containment.
