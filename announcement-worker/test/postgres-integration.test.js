@@ -113,7 +113,7 @@ test("PostgreSQL roles enforce runtime least privilege over verified TLS", { ski
     assert.equal(legacyImported.rowCount, 1, "importer sees one receipt observation for the legacy event");
     assert.equal(legacyImported.rows[0].title, legacyEvent.title);
     assert.equal(legacyImported.rows[0].observation_id.trim(), legacyReceipt.signature);
-    assert.equal(legacyImported.rows[0].observation_count, 1);
+    assert.equal(Number(legacyImported.rows[0].observation_count), 1);
     assert.deepEqual(legacyImported.rows[0].receipt, legacyReceipt);
 
     // A distinct receipt for an existing event is appended, not used to
