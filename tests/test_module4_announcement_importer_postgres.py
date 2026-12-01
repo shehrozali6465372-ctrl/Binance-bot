@@ -61,6 +61,17 @@ class AnnouncementImporterPostgresReceiptTests(unittest.TestCase):
                 inserted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         ''')
+        self.admin.execute(f'''
+            CREATE TABLE "{self.schema}".binance_announcement_receipt_observations (
+                observation_id CHAR(64) NOT NULL,
+                event_id BIGINT NOT NULL REFERENCES "{self.schema}".binance_announcement_events(id) ON DELETE RESTRICT,
+                source_id CHAR(64) NOT NULL,
+                content_hash CHAR(64) NOT NULL,
+                receipt JSONB NOT NULL,
+                inserted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (content_hash, observation_id)
+            )
+        ''')
         self.admin.commit()
         self.now = datetime.now(timezone.utc).replace(microsecond=0)
         self.published = self.now - timedelta(minutes=30)
@@ -105,11 +116,12 @@ class AnnouncementImporterPostgresReceiptTests(unittest.TestCase):
         }
 
     def _insert_event(self, source_id, content_hash, receipt):
-        self.admin.execute(
+        inserted = self.admin.execute(
             f'''INSERT INTO "{self.schema}".binance_announcement_events
                (source_id, content_hash, topic, event_type, title, body, publisher, source_url,
                 published_at, observed_at, catalog_id, catalog_name, disclaimer, raw_payload, ingestion_receipt)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)''',
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)
+               RETURNING id''',
             (
                 source_id, content_hash, "com_announcement_en", "listing",
                 self.payload["title"], self.payload["body"], "Binance", self.payload["source_url"],
@@ -117,7 +129,14 @@ class AnnouncementImporterPostgresReceiptTests(unittest.TestCase):
                 self.payload["disclaimer"], json.dumps(self.payload),
                 json.dumps(receipt) if receipt is not None else None,
             ),
-        )
+        ).fetchone()
+        if receipt is not None:
+            self.admin.execute(
+                f'''INSERT INTO "{self.schema}".binance_announcement_receipt_observations
+                   (observation_id, event_id, source_id, content_hash, receipt)
+                   VALUES (%s,%s,%s,%s,%s::jsonb)''',
+                (receipt["signature"], inserted[0], source_id, content_hash, json.dumps(receipt)),
+            )
         self.admin.commit()
 
     def _connect_read_only(self, url, **kwargs):
@@ -146,9 +165,9 @@ class AnnouncementImporterPostgresReceiptTests(unittest.TestCase):
     def test_postgres_jsonb_round_trip_verifies_receipt_and_rejects_legacy_null(self):
         self._insert_event("c" * 64, "d" * 64, None)
         result = self._import()
-        self.assertEqual(result["rows_read"], 2)
+        self.assertEqual(result["rows_read"], 1, "legacy NULL-receipt events are excluded by the observation-ledger join")
         self.assertEqual(result["evidence_saved"], 1)
-        self.assertEqual(result["untrusted_rows"], 1)
+        self.assertEqual(result["untrusted_rows"], 0)
         self.assertEqual(len(self.store.saved), 1)
         self.assertEqual(self.store.saved[0].source_id, self.source_id)
 
@@ -162,6 +181,43 @@ class AnnouncementImporterPostgresReceiptTests(unittest.TestCase):
         result = self._import()
         self.assertEqual(result["evidence_saved"], 0)
         self.assertEqual(result["untrusted_rows"], 1)
+        self.assertEqual(self.store.saved, [])
+
+
+
+    def test_postgres_conflicting_receipt_observations_fail_closed(self):
+        second_key = b"cms-postgres-second-key-material-32-bytes"
+        conflicting_receipt = create_source_ingestion_receipt(
+            self.payload, authority_id="binance_announcement_cms",
+            key_id="cms-postgres-test-v2", signing_key=second_key,
+        ).to_dict()
+        self.admin.execute(
+            f'''INSERT INTO "{self.schema}".binance_announcement_receipt_observations
+               (observation_id, event_id, source_id, content_hash, receipt)
+               SELECT %s, id, source_id, content_hash, %s::jsonb
+               FROM "{self.schema}".binance_announcement_events
+               WHERE content_hash = %s''',
+            (conflicting_receipt["signature"], json.dumps(conflicting_receipt), self.content_hash),
+        )
+        self.admin.commit()
+
+        result = self._import()
+        self.assertEqual(result["rows_read"], 2)
+        self.assertEqual(result["untrusted_rows"], 1)
+        self.assertEqual(result["evidence_saved"], 0)
+        self.assertEqual(self.store.saved, [])
+
+    def test_postgres_event_receipt_column_alone_is_not_importable(self):
+        self.admin.execute(
+            f'''DELETE FROM "{self.schema}".binance_announcement_receipt_observations
+                WHERE content_hash = %s''',
+            (self.content_hash,),
+        )
+        self.admin.commit()
+
+        result = self._import()
+        self.assertEqual(result["rows_read"], 0)
+        self.assertEqual(result["evidence_saved"], 0)
         self.assertEqual(self.store.saved, [])
 
 

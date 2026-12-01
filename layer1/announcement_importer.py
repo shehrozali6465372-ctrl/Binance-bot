@@ -19,22 +19,30 @@ _EXPLICIT_TICKER = re.compile(r"\(([A-Z0-9]{2,10})\)")
 _CANONICAL_ASSET_ID = re.compile(r"^coingecko:[a-z0-9-]+$")
 
 RECENT_ANNOUNCEMENTS_SQL = """
-SELECT source_id, content_hash, event_type, title, body, publisher,
-       source_url, published_at, observed_at, catalog_id, catalog_name,
-       disclaimer, ingestion_receipt
-FROM (
+WITH latest AS (
     SELECT DISTINCT ON (source_id)
-           source_id, content_hash, event_type, title, body, publisher,
+           id, source_id, content_hash, event_type, title, body, publisher,
            source_url, published_at, observed_at, catalog_id, catalog_name,
-           disclaimer, ingestion_receipt, inserted_at
+           disclaimer
     FROM binance_announcement_events
     WHERE published_at >= %s
       AND published_at <= %s
       AND topic = 'com_announcement_en'
       AND publisher = 'Binance'
     ORDER BY source_id, published_at DESC, observed_at DESC, inserted_at DESC
-) AS latest
-ORDER BY published_at DESC, source_id
+)
+SELECT latest.source_id, latest.content_hash, latest.event_type, latest.title,
+       latest.body, latest.publisher, latest.source_url, latest.published_at,
+       latest.observed_at, latest.catalog_id, latest.catalog_name,
+       latest.disclaimer, observations.observation_id,
+       COUNT(*) OVER (PARTITION BY latest.id) AS receipt_observation_count,
+       observations.receipt
+FROM latest
+JOIN binance_announcement_receipt_observations AS observations
+  ON observations.event_id = latest.id
+ AND observations.source_id = latest.source_id
+ AND observations.content_hash = latest.content_hash
+ORDER BY latest.published_at DESC, latest.source_id, observations.observation_id
 LIMIT %s
 """
 
@@ -134,6 +142,7 @@ def import_recent_binance_announcements(
     }
     connection = None
     cursor = None
+    untrusted_observation_events: set[tuple[str, str]] = set()
     try:
         connection = connect_factory(
             database_url,
@@ -154,7 +163,7 @@ def import_recent_binance_announcements(
                 (
                     source_id, content_hash, event_type, title, body, publisher,
                     source_url, published_at, observed_at, catalog_id, catalog_name,
-                    disclaimer, ingestion_receipt,
+                    disclaimer, observation_id, observation_count, ingestion_receipt,
                 ) = row
                 if not all(isinstance(value, str) and value.strip() for value in (
                     source_id, content_hash, event_type, title, publisher, source_url
@@ -193,6 +202,22 @@ def import_recent_binance_announcements(
                     "published_at": published_at_utc,
                     "observed_at": observed_at_utc,
                 }
+                event_identity = (source_id, content_hash)
+                receipt_signature = (
+                    ingestion_receipt.get("signature")
+                    if isinstance(ingestion_receipt, Mapping) else None
+                )
+                if (
+                    type(observation_count) is not int
+                    or observation_count != 1
+                    or not isinstance(observation_id, str)
+                    or not isinstance(receipt_signature, str)
+                    or observation_id.strip() != receipt_signature
+                ):
+                    if event_identity not in untrusted_observation_events:
+                        result["untrusted_rows"] += 1
+                        untrusted_observation_events.add(event_identity)
+                    continue
                 if not verify_source_ingestion_receipt(
                     ingestion_receipt, receipt_payload,
                     verification_keys=receipt_verification_keys,

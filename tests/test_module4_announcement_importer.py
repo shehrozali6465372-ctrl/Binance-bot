@@ -55,7 +55,8 @@ class FakeStore:
 
 def row(source_id="a" * 64, content_hash="b" * 64, event_type="listing",
         title="Binance will list Example (BTC)", body="Support for BTC and ETH (ETH).",
-        receipt=True, receipt_content_hash=None, receipt_title=None):
+        receipt=True, receipt_content_hash=None, receipt_title=None,
+        receipt_observation_count=1, receipt_observation_id=None):
     published = PUBLISHED.isoformat(timespec="microseconds")
     observed = PUBLISHED.isoformat(timespec="microseconds")
     receipt_value = None
@@ -81,10 +82,14 @@ def row(source_id="a" * 64, content_hash="b" * 64, event_type="listing",
             payload, authority_id="binance_announcement_cms",
             key_id=CMS_TEST_KEY_ID, signing_key=CMS_TEST_KEY,
         ).to_dict()
+    observation_id = receipt_observation_id
+    if observation_id is None and receipt_value is not None:
+        observation_id = receipt_value["signature"]
     return (
         source_id, content_hash, event_type, title, body, "Binance",
         "https://www.binance.com/en/support/announcement",
-        PUBLISHED, PUBLISHED, "48", "New Cryptocurrency Listing", "Risk notice", receipt_value,
+        PUBLISHED, PUBLISHED, "48", "New Cryptocurrency Listing", "Risk notice",
+        observation_id, receipt_observation_count, receipt_value,
     )
 
 
@@ -174,7 +179,9 @@ class AnnouncementImporterTests(unittest.TestCase):
             "-c default_transaction_read_only=on",
         )
         self.assertIn("SELECT", connection.fake_cursor.query.upper())
-        self.assertIn("ingestion_receipt", connection.fake_cursor.query)
+        self.assertIn("binance_announcement_receipt_observations", connection.fake_cursor.query)
+        self.assertNotIn("ingestion_receipt", connection.fake_cursor.query)
+        self.assertIn("receipt_observation_count", connection.fake_cursor.query)
         self.assertIn("catalog_id", connection.fake_cursor.query)
         self.assertNotRegex(
             connection.fake_cursor.query,
@@ -297,3 +304,24 @@ class AnnouncementImporterTests(unittest.TestCase):
             )
         self.assertEqual(result["untrusted_rows"], 1)
         self.assertEqual(result["evidence_saved"], 0)
+
+
+    def test_multiple_receipt_observations_for_one_event_fail_closed(self):
+        connect, _ = self.connector([row(receipt_observation_count=2)])
+        result = import_recent_binance_announcements(
+            "postgresql://example.invalid/db", self.candidates, self.store,
+            connect_factory=connect, now=NOW,
+        )
+        self.assertEqual(result["untrusted_rows"], 1)
+        self.assertEqual(result["evidence_saved"], 0)
+        self.assertEqual(self.store.saved, [])
+
+    def test_observation_identity_must_match_the_signed_receipt(self):
+        connect, _ = self.connector([row(receipt_observation_id="f" * 64)])
+        result = import_recent_binance_announcements(
+            "postgresql://example.invalid/db", self.candidates, self.store,
+            connect_factory=connect, now=NOW,
+        )
+        self.assertEqual(result["untrusted_rows"], 1)
+        self.assertEqual(result["evidence_saved"], 0)
+        self.assertEqual(self.store.saved, [])
