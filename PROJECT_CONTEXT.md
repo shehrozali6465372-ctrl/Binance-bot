@@ -8958,3 +8958,15 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - After accepted-event disk index: focused on-chain **552 tests / 30 skipped / 0 failures**; full repository **1,631 tests / 90 skipped / 0 failures**; temporary SQLite index cleanup test passes.
 - Follow-up full repository suite after disk-backed aggregation spool: **1,631 tests, 0 failures/errors, 90 skipped**; focused on-chain rerun in progress.
 - Final verification after disk-backed aggregation spool: focused on-chain **552 tests / 30 skipped / 0 failures**; full repository **1,631 tests / 90 skipped / 0 failures**; compileall, diff-check, exact summary-hash and scratch-cleanup tests PASS. No new persistent DB migration; PostgreSQL runtime tests remain hosted-CI-gated.
+
+
+# LATEST CONTINUATION CHECKPOINT — 2026-12-02 (disk-backed aggregation)
+
+- Latest code commit: `638688031e8e73a85c1b16c16793cbe3f7a98dcc` (`perf(onchain): spool aggregation state to disk`) pushed to `layer-1/module9-onchain-continuation`; working tree clean. Existing PR #14 remains OPEN / DRAFT / UNMERGED, base `layer-1/module9-onchain-intelligence`.
+- Latest hosted CI on this exact HEAD:
+  - Module 9 Safe Validation run `46746742358` SUCCESS: **449 tests**, no live providers; compile, fail-closed preflight and runtime-setting audit passed.
+  - Phase 1 Safety Tests run `46746742230` SUCCESS: **1,631 tests / 90 skipped**; isolated PostgreSQL integration **205 tests** passed. Existing migration chain through `0011` and 237-page reorg integration previously passed on parent code; this latest run also passes current integration suite.
+- Latest local verification: focused on-chain **552 tests / 30 skipped / 0 failures**; full repo **1,631 tests / 90 skipped / 0 failures**; `compileall`, `git diff --check`, summary hash exact compatibility and temporary spool cleanup tests PASS.
+- Aggregation now uses temporary disk-backed SQLite indexes for signed acceptance membership and event dedup/group rollups. It streams per-group event fingerprint JSON to a temp file for SHA-256; previous deterministic summary IDs preserved. No persistent schema migration or DB writes were added by this change.
+- Runtime remains BLOCKED / NO-GO. GitHub Actions safe validation uses mocked providers; no live Alchemy/Chainstack requests, no production/persistent DB, no Render change, no Binance publication. Existing GitHub secrets/variables do not include exact Module 9 provider/signer configuration; no secret values read or printed.
+- AUD-ONCHAIN-107 implementation-side unbounded Python event-history collections are remediated in current path, but operational backlog/recovery/alert/retention/compaction budgets, scratch-disk capacity/cleanup monitoring, and worker snapshot/lifecycle guarantees remain open. Do not mark the full audit closed.
