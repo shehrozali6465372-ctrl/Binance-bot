@@ -248,6 +248,40 @@ class PostgresEventLifecycleIntegrationTests(unittest.TestCase):
         self.assertEqual(stale_record.state, "STALE")
         self.assertEqual(self.store.history(stale_record.event_id)[-1]["reason_code"], "SOURCE_EVIDENCE_STALE")
 
+    def test_postgres_direct_api_derives_materiality_from_persisted_revision(self):
+        from dataclasses import replace
+        from tests.event_lifecycle_fixtures import test_receipted_announcement_registry
+
+        first = self._evidence("a")
+        first_registry = test_receipted_announcement_registry(first)
+        confirmed = self.store.observe(
+            first, verification_state="VERIFIED", claim_registry=first_registry,
+        )
+        self.event_ids.append(confirmed.event_id)
+        self.assertEqual(confirmed.state, "CONFIRMED")
+
+        cosmetic = replace(
+            self._evidence("b", title=first.title.upper()),
+        )
+        cosmetic_registry = test_receipted_announcement_registry(cosmetic)
+        still_confirmed = self.store.observe(
+            cosmetic, verification_state="VERIFIED", claim_registry=cosmetic_registry,
+            materially_new=True,
+        )
+        self.assertEqual(still_confirmed.state, "CONFIRMED")
+
+        material = self._evidence(
+            "c", title="Binance changes ABC listing schedule",
+            body="Trading starts at 10:00 UTC.",
+        )
+        material_registry = test_receipted_announcement_registry(material)
+        developing = self.store.observe(
+            material, verification_state="VERIFIED", claim_registry=material_registry,
+            materially_new=False,
+        )
+        self.assertEqual(developing.state, "DEVELOPING")
+        self.assertEqual(self.store.history(developing.event_id)[-1]["reason_code"], "MATERIAL_NEW_EVIDENCE")
+
     def test_postgres_event_lifecycle_persists_verified_transitions_and_material_revision(self):
         first = self._evidence("a")
         record = self.store.observe(first, verification_state="UNVERIFIED")

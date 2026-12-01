@@ -301,6 +301,19 @@ class EventLifecycleStore:
                 "SELECT 1 FROM layer1_event_revisions WHERE event_id=? AND revision_hash=?",
                 (event_id, revision_hash),
             ).fetchone() is None
+            # Materiality is derived from the persisted prior revision, never
+            # from the caller-controlled boolean parameter.
+            materially_new = False
+            if row is not None:
+                latest_hash = row["latest_revision_hash"] if isinstance(row, sqlite3.Row) else row[9]
+                previous = self.conn.execute(
+                    "SELECT payload_json FROM layer1_event_revisions WHERE event_id=? AND revision_hash=?",
+                    (event_id, latest_hash),
+                ).fetchone()
+                previous_payload = (
+                    previous["payload_json"] if isinstance(previous, sqlite3.Row) else previous[0]
+                ) if previous is not None else None
+                materially_new = self._has_material_event_change(previous_payload, evidence)
             if row is None:
                 self.conn.execute(
                     "INSERT INTO layer1_event_lifecycle VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -465,20 +478,8 @@ class EventLifecycleStore:
                     verification_state = "STALE"
                 else:
                     verification_state = "UNVERIFIED"
-                event_id = self.event_identity(single_asset, asset_id)
-                previous_revision = self.conn.execute(
-                    "SELECT r.payload_json FROM layer1_event_lifecycle AS e "
-                    "JOIN layer1_event_revisions AS r "
-                    "ON r.event_id=e.event_id AND r.revision_hash=e.latest_revision_hash "
-                    "WHERE e.event_id=?", (event_id,),
-                ).fetchone()
-                previous_payload_json = previous_revision[0] if previous_revision else None
-                materially_new = self._has_material_event_change(
-                    previous_payload_json, single_asset,
-                )
                 output.append(self.observe(
                     single_asset, verification_state=verification_state,
-                    materially_new=materially_new,
                     claim_registry=claim_registry,
                 ))
         return output

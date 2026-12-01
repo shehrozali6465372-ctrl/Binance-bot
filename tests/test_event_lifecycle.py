@@ -157,6 +157,42 @@ class EventLifecycleStoreTests(unittest.TestCase):
              "UNDER_VERIFICATION", "CONFIRMED"],
         )
 
+    def test_direct_api_cannot_assert_material_new_for_cosmetic_revision(self):
+        from dataclasses import replace
+
+        first = evidence("a")
+        confirmed = self.observe_verified(first)
+        cosmetic = replace(
+            evidence("b", published=-120, updated=-30),
+            title=first.title.upper(),
+        )
+        registry = test_receipted_announcement_registry(cosmetic)
+        result = self.store.observe(
+            cosmetic, verification_state="VERIFIED", claim_registry=registry,
+            materially_new=True,
+        )
+        self.assertEqual(confirmed.state, "CONFIRMED")
+        self.assertEqual(result.state, "CONFIRMED")
+        self.assertEqual(self.store.history(result.event_id)[-1]["reason_code"], "EVIDENCE_VERIFIED")
+
+    def test_direct_api_cannot_suppress_material_revision_with_false_flag(self):
+        from dataclasses import replace
+
+        first = evidence("a")
+        self.observe_verified(first)
+        material = replace(
+            evidence("b", published=-120, updated=-30),
+            title="Binance changes ABC Spot listing schedule",
+            body="Trading begins at 10:00 UTC.",
+        )
+        registry = test_receipted_announcement_registry(material)
+        result = self.store.observe(
+            material, verification_state="VERIFIED", claim_registry=registry,
+            materially_new=False,
+        )
+        self.assertEqual(result.state, "DEVELOPING")
+        self.assertEqual(self.store.history(result.event_id)[-1]["reason_code"], "MATERIAL_NEW_EVIDENCE")
+
     def test_direct_api_rejects_caller_asserted_contradicted_or_stale_state(self):
         for state in ("CONTRADICTED", "STALE"):
             with self.subTest(state=state):

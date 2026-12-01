@@ -119,6 +119,20 @@ class PostgresEventLifecycleStore(EventLifecycleStore):
                 (event_id,revision_hash),
             ).fetchone()
             is_new_revision=revision is None
+            # Caller-supplied materially_new is advisory only. Recompute from
+            # the persisted latest revision under the same event lock.
+            materially_new = False
+            if row is not None:
+                previous = self.conn.execute(
+                    "SELECT payload_json FROM layer1_event_revisions WHERE event_id=%s AND revision_hash=%s",
+                    (event_id,row["latest_revision_hash"]),
+                ).fetchone()
+                previous_payload = previous["payload_json"] if previous else None
+                if isinstance(previous_payload,dict):
+                    previous_payload=_json(previous_payload)
+                elif previous_payload is not None and not isinstance(previous_payload,str):
+                    previous_payload=_json(previous_payload)
+                materially_new = self._has_material_event_change(previous_payload,evidence)
             skip_observation = False
             if row is None:
                 self.conn.execute(
@@ -214,21 +228,7 @@ class PostgresEventLifecycleStore(EventLifecycleStore):
                     verification_state="STALE"
                 else:
                     verification_state="UNVERIFIED"
-                event_id=self.event_identity(single_asset,asset_id)
-                previous=self.conn.execute(
-                    "SELECT r.payload_json FROM layer1_event_lifecycle e "
-                    "JOIN layer1_event_revisions r ON r.event_id=e.event_id "
-                    "AND r.revision_hash=e.latest_revision_hash WHERE e.event_id=%s",
-                    (event_id,),
-                ).fetchone()
-                previous_payload=previous["payload_json"] if previous else None
-                if isinstance(previous_payload,dict):
-                    previous_payload=_json(previous_payload)
-                elif previous_payload is not None and not isinstance(previous_payload,str):
-                    previous_payload=_json(previous_payload)
-                materially_new=self._has_material_event_change(previous_payload,single_asset)
                 output.append(self.observe(single_asset,verification_state=verification_state,
-                                           materially_new=materially_new,
                                            claim_registry=claim_registry))
         return output
 
