@@ -1343,8 +1343,8 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 mapping_store, minimum_amount_by_mapping={fixture.mapping.mapping_id: "0.0001"},
             )
             aggregator.bind_ingestion_store(self.store)
-            aggregate = aggregator.aggregate(
-                [event], {fixture.mapping.asset_id: fixture.eligibility},
+            aggregate = aggregator.aggregate_store(
+                self.store, {fixture.mapping.asset_id: fixture.eligibility},
                 now=datetime.now(timezone.utc),
             )
             self.assertEqual(aggregate.deduplicated_events, 0)
@@ -1352,6 +1352,29 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             self.assertEqual(len(aggregate.network_summaries), 1)
             self.assertEqual(len(aggregate.qualifying_network_summaries), 1)
             self.assertTrue(aggregate.qualifying_network_summaries[0].threshold_met)
+
+            transfer_page = None
+            for cursor_key, page_id in self.store.list_ingestion_pages():
+                material = self.store.get_page_acceptance_material(cursor_key, page_id)
+                page_material = material.get("page_material") if material else None
+                page_events = page_material.get("events") if isinstance(page_material, dict) else None
+                if isinstance(page_events, list) and any(
+                    item.get("event_id") == event.event_id for item in page_events
+                    if isinstance(item, dict)
+                ):
+                    transfer_page = page_id
+                    break
+            self.assertIsNotNone(transfer_page)
+            self.store.conn.execute(
+                "UPDATE layer1_onchain_ingestion_page_acceptances SET signature=%s WHERE page_id=%s",
+                ("0" * 64, transfer_page),
+            )
+            self.store.conn.commit()
+            with self.assertRaisesRegex(ValueError, "page acceptance"):
+                aggregator.aggregate_store(
+                    self.store, {fixture.mapping.asset_id: fixture.eligibility},
+                    now=datetime.now(timezone.utc),
+                )
         finally:
             mapping_store.close()
             self.store.conn.execute("""
@@ -1436,7 +1459,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 mapping_store, minimum_amount_by_mapping={verified_mapping.mapping_id: "0.1"},
             )
             aggregator.bind_ingestion_store(self.store)
-            aggregate = aggregator.aggregate([event], {verified_mapping.asset_id: eligibility}, now=now)
+            aggregate = aggregator.aggregate_store(self.store, {verified_mapping.asset_id: eligibility}, now=now)
             self.assertEqual(aggregate.rejected_events, 0)
             self.assertEqual(len(aggregate.qualifying_network_summaries), 1)
             self.assertTrue(aggregate.qualifying_network_summaries[0].threshold_met)
@@ -1521,7 +1544,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 mapping_store, minimum_amount_by_mapping={mapping.mapping_id: "1"},
             )
             aggregator.bind_ingestion_store(self.store)
-            aggregate = aggregator.aggregate([event], {mapping.asset_id: eligibility}, now=now)
+            aggregate = aggregator.aggregate_store(self.store, {mapping.asset_id: eligibility}, now=now)
             self.assertEqual(aggregate.rejected_events, 0)
             self.assertEqual(len(aggregate.qualifying_network_summaries), 1)
             self.assertTrue(aggregate.qualifying_network_summaries[0].threshold_met)
@@ -1600,7 +1623,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 mapping_store, minimum_amount_by_mapping={mapping.mapping_id: "1"},
             )
             aggregator.bind_ingestion_store(self.store)
-            aggregate = aggregator.aggregate([event], {mapping.asset_id: eligibility}, now=now)
+            aggregate = aggregator.aggregate_store(self.store, {mapping.asset_id: eligibility}, now=now)
             self.assertEqual(aggregate.rejected_events, 0)
             self.assertEqual(len(aggregate.qualifying_network_summaries), 1)
             self.assertTrue(aggregate.qualifying_network_summaries[0].threshold_met)
