@@ -9582,3 +9582,10 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - No production/persistent DB migration; `0012` runs only in disposable CI. Remaining compatibility materializers are not used by production Module 9 aggregation; project-domain lifecycle history is inactive (`is_project_domain_association_active` remains fail-closed), and Solana slot journal reads are limited by worker's explicit 1,000-slot run range.
 - `get_event()` ambiguity detection now fetches at most two matching rows (`LIMIT 2`) in both adapters; a SQLite cross-scope collision regression confirms fail-closed behavior and bounded probe.
 - Final AUD-ONCHAIN-107 follow-up local regression: focused on-chain **556 tests / 31 skipped / 0 failures**; full repository **1,635 tests / 91 skipped / 0 failures**; compileall and diff-check PASS. PostgreSQL-specific runtime tests are skipped locally and must pass in hosted isolated CI.
+
+## Section 436 — PR head 24a0b4f hosted acceptance (2 December 2026)
+
+- PR #14 remains OPEN / DRAFT / UNMERGED. Head `24a0b4f8de034dcc784b70d79810b97af4f93074`.
+- Module 9 Safe Validation `46748898126` PASS (**451 mocked tests**). Phase 1 Safety Tests `46748897932` PASS (**1,635 tests / 91 skipped**, plus **206 isolated PostgreSQL tests**). The PG run includes migration-chain acceptance, latest-observation ordering, 237-event set-based reorg tombstone and 237-page bounded invalidation.
+- Local focused on-chain: **556 / 31 skipped / 0 failures**; full repository: **1,635 / 91 skipped / 0 failures**. Compileall/diff-check PASS.
+- No live provider calls, production/persistent DB, Render deployment, Binance publication or PR merge. Module 9 runtime remains NO-GO pending provider/source and signer policy acceptance, durable runtime scheduling, and owner-approved operational limits.

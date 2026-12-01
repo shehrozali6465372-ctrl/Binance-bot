@@ -8980,3 +8980,15 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Event lookup ambiguity detection is also bounded to two matching rows (`LIMIT 2`), preserving the ambiguous-identity fail-closed result without materializing all collisions; SQLite regression added.
 
 - Final local regression after the latest AUD-ONCHAIN-107 read-path changes: focused on-chain **556 tests / 31 skipped / 0 failures**; full repo **1,635 tests / 91 skipped / 0 failures**; compileall/diff-check PASS. Hosted isolated PostgreSQL acceptance pending for migration `0012`, set-based 237-event tombstone and 237-observation query contract.
+
+
+# LATEST VERIFIED CHECKPOINT — 2026-12-02 (PR head 24a0b4f)
+
+- Current code head: `24a0b4f8de034dcc784b70d79810b97af4f93074` (`perf(onchain): bound observation and reorg reads`) pushed to `layer-1/module9-onchain-continuation`. Local working branch `work/module9-remote-current-2026-12-01`; worktree clean after commit. PR #14 remains OPEN / DRAFT / UNMERGED, base `layer-1/module9-onchain-intelligence`.
+- Latest hosted CI on this exact head:
+  - Module 9 Safe Validation run `46748898126` SUCCESS — **451 mocked Module 9 tests**, compile, fail-closed preflight and secret-safe config audit pass.
+  - Phase 1 Safety Tests run `46748897932` SUCCESS — **1,635 mocked tests / 91 skipped**, plus **206 isolated PostgreSQL integration tests**. PostgreSQL integration includes migration-chain acceptance, latest-observation ordering contract, 237-event set-based reorg tombstone test and 237-page bounded reorg invalidation test. No production database used.
+- Latest local verification: focused on-chain **556 tests / 31 skipped / 0 failures**; full repository **1,635 tests / 91 skipped / 0 failures**; `compileall` and `git diff --check` PASS.
+- Latest implementation: disk-backed event/receipt aggregation; bounded page/event/receipt keysets; 100-row reorg page invalidation; set-based event tombstoning; 100-row latest accepted observation lookup; two-row ambiguity probe for event ID lookups. PostgreSQL migration `0012_onchain_mapping_observation_keyset_index.sql` is included and covered by the passing migration-chain integration test.
+- Runtime remains BLOCKED / NO-GO. GitHub Actions uses mocked provider execution and disposable PostgreSQL only. No live Alchemy/Chainstack calls, no persistent/production DB, no Render deployment/service changes, no Binance publication, no PR merge or main branch change. Secret values were never read or printed.
+- AUD-ONCHAIN-107 remains open for operator-approved backlog/recovery/alert/retention/compaction budgets, scratch-disk capacity/cleanup monitoring, and worker snapshot/lifecycle guarantees. Do not mark the full audit closed.
