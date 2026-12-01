@@ -1623,3 +1623,12 @@ The command checks the current process environment for the six required Module 9
 - It cannot verify Render/GitHub secret-store state, production runtime composition, egress restrictions, signer isolation/key custody, source-policy approval, freshness/finality policy, or operational budgets.
 
 Current inspected Remote Desktop process result (1 December 2026): **BLOCKED**; all six settings are `NOT_CONFIGURED`. No secret values were read, and the preflight made zero provider calls, database connections, or writes. This is process-environment evidence only, not a claim about Render or GitHub deployment secrets. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+
+### Section 306 addendum — Render 3500 deployment inventory (1 December 2026)
+
+A read-only inspection of the confirmed `3rd render 3500` account / `My Workspace` found no dedicated Module 9 worker, web service, or Cron. The Binance-bot resources visible in that workspace are:
+
+- `binance-media-upload-recovery` Cron (`crn-dc67756c6qcc73bao9gg`): branch `work/module9-continuation-local`, auto-deploy OFF, every 15 minutes, command `python scripts/recover_media_upload_tickets.py --limit 5`. Its latest observed run ended successfully at `2026-12-01T18:30:32Z`, but the matching application log says `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`; this is a successful disabled-path no-op, not Module 9 activation.
+- `binance-cms-announcement-worker` web service: separate Node worker on `feature/binance-cms-announcement-worker`; not a Module 9 runtime.
+
+Render service metadata did not expose environment-variable names or values, so this inventory does not prove whether the six Module 9 settings exist in Render's secret store. No environment update, deployment, manual Cron run, or service creation was performed. A separate, explicitly approved Module 9 runtime service/composition and secret provisioning decision remains required.
