@@ -825,16 +825,14 @@ class MarketAnalysisResult:
 
 class MarketAnalysisEngine:
     """Derive bounded market facts only from comparable, timestamped observations."""
-    ANALYSIS_VERSION = "market-analysis-v3"
+    ANALYSIS_VERSION = "market-analysis-v4"
     WINDOW_TOLERANCE_SECONDS = {"1h": 15 * 60, "24h": 60 * 60}
     MAX_COMPARISON_SKEW_SECONDS = 5 * 60
 
     @staticmethod
     def _fresh_price(item: "MarketObservation") -> bool:
         freshness = item.freshness_by_field.get("price")
-        if freshness in {"STALE", "UNKNOWN", "UNAVAILABLE"}:
-            return False
-        return item.price is not None
+        return freshness == "FRESH" and item.price is not None
 
     @staticmethod
     def _return(current: "MarketObservation", history: Sequence["MarketObservation"],
@@ -845,8 +843,7 @@ class MarketAnalysisEngine:
         comparable = []
         for item in history:
             if (item.asset_id != current.asset_id or item.provider != current.provider
-                    or item.currency != current.currency or item.price is None
-                    or item.freshness_by_field.get("price") in {"STALE", "UNKNOWN", "UNAVAILABLE"}):
+                    or item.currency != current.currency or not MarketAnalysisEngine._fresh_price(item)):
                 continue
             item_time = _parse_time(item.source_timestamp or item.published_at or item.observed_at)
             distance = abs((item_time - target).total_seconds())

@@ -63,6 +63,24 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertTrue(any("provider-reported" in fact for fact in result.facts))
         self.assertEqual(result.hypotheses, ())
 
+    def test_current_price_requires_explicit_freshness_attestation(self):
+        current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 110)
+        unclassified = MarketObservation(**{**current.__dict__, "freshness_by_field": {}})
+        with self.assertRaisesRegex(ValueError, "not fresh"):
+            self.engine.analyze(unclassified, [])
+
+    def test_missing_freshness_history_is_not_used_as_a_return_baseline(self):
+        current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 110)
+        baseline = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", self.now - timedelta(hours=24), 100,
+        )
+        unknown_baseline = MarketObservation(**{
+            **baseline.__dict__, "freshness_by_field": {},
+        })
+        result = self.engine.analyze(current, [unknown_baseline])
+        self.assertIsNone(result.return_24h_pct)
+        self.assertIn("HISTORY_BASELINE_24H_UNAVAILABLE", result.quality_flags)
+
     def test_untimestamped_sparkline_is_not_used_as_historical_price_series(self):
         current = market_observation(
             "coingecko:bitcoin", "coingecko_markets", self.now, 110,
