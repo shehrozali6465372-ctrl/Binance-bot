@@ -1,3 +1,14 @@
+# 2026-12-01 continuation — Module 2 market freshness hardening
+
+- Latest code commit `2ad53bf` (`fix(market): require explicit fresh price evidence`) pushed to PR #14 branch `layer-1/module9-onchain-continuation`; preceding Module 2 commits `4a831fc` (analysis-input fingerprint) and `1584049` (benchmark timestamp alignment) remain in the same PR.
+- AUD-MARKET-004: `MarketAnalysisEngine._fresh_price()` previously treated missing `freshness_by_field["price"]` as fresh if a numeric price existed. A caller-built or incompletely restored observation with no freshness attestation could therefore become current market evidence. Historical baseline selection had the same gap for missing freshness metadata.
+- Fix: a price is usable only when its explicit field freshness is exactly `FRESH`; current UNKNOWN/STALE/UNAVAILABLE/missing freshness is rejected, and historical baseline rows with missing freshness are excluded. Analysis version is now `market-analysis-v4`.
+- TDD: missing-current-freshness and missing-baseline-freshness regressions both reproduced the fail-open behavior before the fix and pass afterward. Focused market/foundation/PostgreSQL batch: **124 tests, 121 passed, 3 skipped**. Full suite: **1,580 tests, 0 failures/errors, 82 skipped** (113.196 seconds). Compileall and diff-check PASS.
+- Hosted exact-head CI for previous benchmark-alignment commit `1584049` passed run `46680363599`; latest commit `2ad53bf` CI pending. PR #14 remains OPEN / DRAFT / UNMERGED.
+- AUD-MARKET-001 remains MEDIUM / OPEN for durable cross-run history. AUD-EVID-003 remains PARTIALLY REMEDIATED / OPEN for owner-controlled production signer-key provisioning. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secret, live provider request, deployment or publication used.
+
+---
+
 # 2026-12-01 continuation — Module 2 market-analysis integrity follow-up
 
 - Code commits pushed to PR #14: `4a831fc830d8323fd3b4566665b654eb73404caf` (complete analysis-input fingerprint; `market-analysis-v2`) and `1584049` (benchmark quote timestamp alignment; `market-analysis-v3`).

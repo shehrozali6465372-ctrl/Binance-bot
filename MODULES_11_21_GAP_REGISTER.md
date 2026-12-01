@@ -1,3 +1,13 @@
+## 2026-12-01 — AUD-MARKET-004 explicit freshness attestation (FIXED IN CODE; HOSTED CI PENDING)
+
+- Root cause: `MarketAnalysisEngine._fresh_price()` rejected explicit STALE/UNKNOWN/UNAVAILABLE states but accepted missing `freshness_by_field["price"]` when a numeric price existed. The same missing-metadata baseline could be selected by `_return()`. A caller-built/incompletely restored record could therefore be treated as fresh without a freshness attestation.
+- Fix in `layer1/foundation.py`: only `freshness_by_field["price"] == "FRESH"` is usable. Current prices with missing/UNKNOWN/STALE/UNAVAILABLE freshness are rejected; history baselines without explicit FRESH are excluded. Bumped `ANALYSIS_VERSION` to `market-analysis-v4`.
+- Regressions `test_current_price_requires_explicit_freshness_attestation` and `test_missing_freshness_history_is_not_used_as_a_return_baseline` both reproduced fail-open behavior before the fix and pass afterward.
+- Verification combined with AUD-MARKET-002/003: focused market/foundation/PostgreSQL batch **124 tests, 121 passed, 3 skipped**; full suite **1,580 tests, 0 failures/errors, 82 skipped** (113.196s); compileall and diff-check PASS. Local PostgreSQL skips because `TEST_POSTGRES_DSN` is absent. Exact-head CI for prior commit `1584049` passed run `46680363599`; latest code `2ad53bf` hosted CI pending.
+- Disposition: AUD-MARKET-004 FIXED IN CODE / HOSTED CI PENDING. AUD-MARKET-001 remains MEDIUM / OPEN for durable cross-run history. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 ## 2026-12-01 — AUD-MARKET-003 benchmark timestamp alignment (FIXED IN CODE; HOSTED CI PENDING)
 
 - Root cause: `MarketAnalysisEngine` validated benchmark identity/provider/currency/freshness but did not require the benchmark current quote and asset current quote to be temporally aligned. A benchmark quote one hour older could still have its own valid 24h baseline, and the engine subtracted returns whose ending times differed materially.

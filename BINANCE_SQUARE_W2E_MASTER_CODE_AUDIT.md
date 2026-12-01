@@ -9078,3 +9078,30 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - AUD-MARKET-001: MEDIUM / OPEN; scheduled GitHub Actions still needs an approved durable cross-run history backend and multi-run acceptance.
 - AUD-EVID-003: PARTIALLY REMEDIATED / OPEN pending owner-controlled production CoinGecko signer-key/allowlist provisioning.
 - Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secret, live provider request, deployment, merge or publication used.
+
+
+## Section 406 — AUD-MARKET-004 explicit price freshness attestation (1 December 2026)
+
+**Disposition: FIXED IN CODE COMMIT `2ad53bf`; FULL LOCAL SUITE PASS; EXACT-HEAD HOSTED CI PENDING.**
+
+### Root cause
+- `MarketAnalysisEngine._fresh_price()` previously rejected explicit `STALE`, `UNKNOWN` and `UNAVAILABLE` but accepted a missing freshness state if the price was numeric. `_return()` used the same permissive rule for historical baselines. A manually constructed, partially restored or otherwise unclassified observation could therefore be consumed as fresh evidence without an explicit field-level freshness attestation.
+
+### TDD fix
+- Added `test_current_price_requires_explicit_freshness_attestation` and `test_missing_freshness_history_is_not_used_as_a_return_baseline`. Both failed before the fix: the current price was accepted and a baseline with absent freshness metadata produced a 10% return.
+- `_fresh_price()` now returns true only when the price exists and `freshness_by_field["price"]` is exactly `FRESH`. `_return()` reuses this predicate for every baseline, so missing/UNKNOWN/STALE/UNAVAILABLE records cannot enter a return calculation.
+- Bumped `MarketAnalysisEngine.ANALYSIS_VERSION` to `market-analysis-v4` so the changed freshness semantics have a distinct analysis identity. The AUD-MARKET-002 full-input fingerprint and AUD-MARKET-003 benchmark alignment checks remain intact.
+
+### Verification
+- Both regressions RED before fix, GREEN after; market-analysis module **12 PASS**.
+- Combined market/foundation/PostgreSQL batch: **124 tests, 121 passed, 3 skipped** (local PostgreSQL DSN absent).
+- Full repository suite: **1,580 tests, 0 failures/errors, 82 skipped** (113.196 seconds). Compileall and `git diff --check` PASS.
+- Code commit `2ad53bf` pushed to PR #14. Prior benchmark alignment commit `1584049` passed exact-head Phase 1 run `46680363599` (mocked-safety and isolated PostgreSQL integration both PASS). Exact-head CI for `2ad53bf` pending.
+
+### Remaining status
+- AUD-MARKET-004: FIXED IN CODE / HOSTED CI PENDING.
+- AUD-MARKET-003: FIXED IN CODE / exact-head hosted CI PASS (`46680363599`).
+- AUD-MARKET-002: FIXED IN CODE / exact-head hosted CI PASS (`46679521156`).
+- AUD-MARKET-001: MEDIUM / OPEN; durable cross-run market history and multi-run acceptance still require an approved persistence backend/configuration.
+- AUD-EVID-003: PARTIALLY REMEDIATED / OPEN pending owner-controlled production CoinGecko signer-key/allowlist provisioning.
+- Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secrets, live provider request, deployment, merge or publication used.
