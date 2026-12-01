@@ -1044,6 +1044,55 @@ class OnChainIngestionStoreTests(unittest.TestCase):
             self.store.get_block_hash(*identity, event.block_number), event.block_hash,
         )
 
+    def test_reorg_bulk_update_handles_237_events_without_materializing_event_rows(self):
+        from dataclasses import replace
+        events = []
+        for index in range(237):
+            tx_hash = "0x" + f"{index + 1:064x}"
+            events.append(replace(
+                self.event(), event_id=f"{tx_hash}:2", transaction_hash=tx_hash,
+            ))
+        first = events[0]
+        block = {"network_id": first.network_id, "provider": first.provider,
+                 "scope": first.scope, "block_number": first.block_number,
+                 "block_hash": first.block_hash, "block_time": first.block_time}
+        self.store.commit_page(
+            "bulk-reorg-237", {"next_block": 101}, events, expected_cursor=None,
+            scope_identity=(first.network_id, first.provider, first.scope),
+            canonical_blocks=(block,),
+        )
+        changed = self.store.reconcile_block(
+            first.network_id, first.block_number, "0x" + "c" * 64,
+            provider=first.provider, scope=first.scope, expected_stored_hash=first.block_hash,
+        )
+        self.assertEqual(changed, 237)
+        recovered = self.store.list_all_events_page(limit=300)
+        self.assertEqual(len(recovered), 237)
+        self.assertTrue(all(row.canonical_status == "REORGED" for row in recovered))
+        payload = self.store.conn.execute(
+            "SELECT payload_json FROM layer1_onchain_transfer_events WHERE event_id=?",
+            (events[-1].event_id,),
+        ).fetchone()[0]
+        self.assertEqual(json.loads(payload)["canonical_status"], "REORGED")
+
+    def test_get_event_ambiguity_probe_is_bounded_to_two_rows(self):
+        from dataclasses import replace
+        first = self.event()
+        second = replace(first, scope="contract:0x" + "4" * 40)
+        self.store.commit_page(
+            "ambiguous-event-one", {"next": 1}, [first], expected_cursor=None,
+            scope_identity=(first.network_id, first.provider, first.scope),
+        )
+        self.store.commit_page(
+            "ambiguous-event-two", {"next": 1}, [second], expected_cursor=None,
+            scope_identity=(second.network_id, second.provider, second.scope),
+        )
+        statements = []
+        self.store.conn.set_trace_callback(statements.append)
+        with self.assertRaisesRegex(ValueError, "event identity is ambiguous"):
+            self.store.get_event(first.event_id, first.network_id)
+        self.assertTrue(any("LIMIT 2" in sql for sql in statements))
+
     def test_canonical_block_reconciliation_marks_orphaned_events_reorged(self):
         event = self.event()
         block = {"network_id": event.network_id, "provider": event.provider,

@@ -1280,6 +1280,7 @@ class OnChainIngestionStore:
         if scope is not None:
             query += " AND scope=?"
             params.append(scope)
+        query += " LIMIT 2"
         rows = self.conn.execute(query, params).fetchall()
         if len(rows) > 1:
             raise ValueError("event identity is ambiguous; provider and scope are required")
@@ -1458,24 +1459,17 @@ class OnChainIngestionStore:
                 raise RuntimeError("canonical block changed before reorg reconciliation")
             clauses = ["network_id=?", "block_number=?", "block_hash<>?", "canonical_status='CANONICAL'"]
             params = [network_id, block_number, canonical_block_hash]
-            clauses.append("provider=?")
-            params.append(provider)
-            clauses.append("scope=?")
-            params.append(scope)
-            rows = self.conn.execute(
-                """SELECT network_id, provider, scope, event_id, payload_json
-                   FROM layer1_onchain_transfer_events WHERE """ + " AND ".join(clauses),
-                params,
-            ).fetchall()
-            for row in rows:
-                payload = json.loads(row[4])
-                payload["canonical_status"] = "REORGED"
-                self.conn.execute(
-                    """UPDATE layer1_onchain_transfer_events
-                       SET canonical_status='REORGED', payload_json=?, updated_at=?
-                       WHERE network_id=? AND provider=? AND scope=? AND event_id=?""",
-                    (self._canonical(payload), now, row[0], row[1], row[2], row[3]),
-                )
+            clauses.extend(("provider=?", "scope=?"))
+            params.extend((provider, scope))
+            updated = self.conn.execute(
+                """UPDATE layer1_onchain_transfer_events
+                   SET canonical_status='REORGED',
+                       payload_json=json_set(payload_json, '$.canonical_status', 'REORGED'),
+                       updated_at=?
+                   WHERE """ + " AND ".join(clauses),
+                (now, *params),
+            )
+            changed = updated.rowcount
             self._invalidate_page_acceptances_for_reorg(
                 network_id, provider, scope, block_number,
                 canonical_block_hash, now,
@@ -1484,7 +1478,7 @@ class OnChainIngestionStore:
         except Exception:
             self.conn.rollback()
             raise
-        return len(rows)
+        return changed
 
     def close(self) -> None:
         self.conn.close()

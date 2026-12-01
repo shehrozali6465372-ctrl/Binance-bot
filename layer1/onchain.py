@@ -866,6 +866,8 @@ class OnChainStore:
         );
         CREATE INDEX IF NOT EXISTS idx_layer1_onchain_asset_time
             ON layer1_onchain_observations(asset_id, observed_at);
+        CREATE INDEX IF NOT EXISTS idx_layer1_onchain_mapping_observation_id
+            ON layer1_onchain_observations(mapping_id, observation_id);
         CREATE TABLE IF NOT EXISTS layer1_onchain_project_domain_associations (
             association_id TEXT PRIMARY KEY,
             project_id TEXT NOT NULL,
@@ -1031,44 +1033,64 @@ class OnChainStore:
             raise
 
     def get_latest_accepted_observation(self, mapping_id: str) -> Optional[OnChainObservation]:
-        """Return the newest persisted observation accepted with full Spot proof."""
+        """Return the newest persisted observation accepted with full Spot proof.
+
+        Observation history is paged by the indexed immutable observation ID;
+        only one bounded batch and the current best candidate remain in memory.
+        """
         if not isinstance(mapping_id, str) or not mapping_id.strip():
             raise ValueError("mapping_id must be a non-empty string")
-        rows = self.conn.execute(
-            """SELECT payload_json, validation_json FROM layer1_onchain_observations
-               WHERE mapping_id=?""",
+        from .onchain_ingestion import DEFAULT_ONCHAIN_READ_PAGE_SIZE
+        mapping_row = self.conn.execute(
+            "SELECT payload_json FROM layer1_onchain_asset_mappings WHERE mapping_id=?",
             (mapping_id,),
-        ).fetchall()
-        accepted = []
-        for payload_json, validation_json in rows:
-            validation = json.loads(validation_json)
-            if validation.get("status") != "ACCEPTED":
-                continue
-            observation = OnChainObservation(**json.loads(payload_json))
-            validation_record = OnChainValidationResult(**validation)
-            mapping_row = self.conn.execute(
-                "SELECT payload_json FROM layer1_onchain_asset_mappings WHERE mapping_id=?",
-                (mapping_id,),
-            ).fetchone()
-            if mapping_row is None:
-                continue
-            mapping = OnChainAssetMapping(**json.loads(mapping_row[0]))
-            provenance = OnChainObservationProvenance(
-                validation_record.provenance_cursor_key,
-                validation_record.provenance_page_id,
-                validation_record.provenance_observation_id,
-            )
-            if (not self.engine.verify_persisted_acceptance_receipt(observation, validation_record)
-                    or not self.engine.verify_observation_provenance(
-                        self.ingestion_store, provenance, mapping, observation,
-                    )):
-                continue
-            try:
-                observed_at = _parse_timestamp(observation.observed_at)
-            except ValueError:
-                continue
-            accepted.append((observed_at, observation))
-        return max(accepted, key=lambda item: item[0])[1] if accepted else None
+        ).fetchone()
+        if mapping_row is None:
+            return None
+        mapping = OnChainAssetMapping(**json.loads(mapping_row[0]))
+        after_observation_id = None
+        best = None
+        while True:
+            query = """SELECT observation_id, payload_json, validation_json
+                       FROM layer1_onchain_observations WHERE mapping_id=?"""
+            params: list[Any] = [mapping_id]
+            if after_observation_id is not None:
+                query += " AND observation_id > ?"
+                params.append(after_observation_id)
+            query += " ORDER BY observation_id LIMIT ?"
+            params.append(DEFAULT_ONCHAIN_READ_PAGE_SIZE)
+            rows = self.conn.execute(query, params).fetchall()
+            if not rows:
+                break
+            for observation_id, payload_json, validation_json in rows:
+                try:
+                    validation = json.loads(validation_json)
+                    if validation.get("status") != "ACCEPTED":
+                        continue
+                    observation = OnChainObservation(**json.loads(payload_json))
+                    validation_record = OnChainValidationResult(**validation)
+                    provenance = OnChainObservationProvenance(
+                        validation_record.provenance_cursor_key,
+                        validation_record.provenance_page_id,
+                        validation_record.provenance_observation_id,
+                    )
+                    if (not self.engine.verify_persisted_acceptance_receipt(observation, validation_record)
+                            or not self.engine.verify_observation_provenance(
+                                self.ingestion_store, provenance, mapping, observation,
+                            )):
+                        continue
+                    observed_at = _parse_timestamp(observation.observed_at)
+                except (TypeError, ValueError, KeyError, json.JSONDecodeError):
+                    continue
+                if best is None or (observed_at, observation_id) > (best[0], best[1]):
+                    best = (observed_at, observation_id, observation)
+            next_after = rows[-1][0]
+            if next_after == after_observation_id:
+                raise RuntimeError("accepted observation keyset did not advance")
+            after_observation_id = next_after
+            if len(rows) < DEFAULT_ONCHAIN_READ_PAGE_SIZE:
+                break
+        return best[2] if best is not None else None
 
     def get_observation(self, observation_id: str) -> Optional[tuple[OnChainObservation, OnChainValidationResult]]:
         row = self.conn.execute(

@@ -1207,6 +1207,7 @@ class PostgresOnChainIngestionStore:
         if scope is not None:
             query += " AND scope=%s"
             params.append(scope)
+        query += " LIMIT 2"
         rows = self.conn.execute(query, params).fetchall()
         if len(rows) > 1:
             raise ValueError("event identity is ambiguous; provider and scope are required")
@@ -1330,8 +1331,6 @@ class PostgresOnChainIngestionStore:
                 or not expected_stored_hash.strip()):
             raise ValueError("PostgreSQL reorg reconciliation requires provider, scope and expected_stored_hash")
         network_id, provider, scope = self._identity((network_id, provider, scope))
-        clauses = ["network_id=%s", "block_number=%s", "block_hash<>%s", "canonical_status='CANONICAL'", "provider=%s", "scope=%s"]
-        params: list[Any] = [network_id, block_number, canonical_block_hash, provider, scope]
         with self.conn.transaction():
             self.conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
@@ -1358,23 +1357,20 @@ class PostgresOnChainIngestionStore:
             ))
             if not same_hash:
                 raise StaleCheckpointError("canonical block changed before reorg reconciliation")
-            rows = self.conn.execute(
-                "SELECT provider, scope, event_id, payload_json FROM layer1_onchain_transfer_events WHERE "
-                + " AND ".join(clauses) + " FOR UPDATE", params
-            ).fetchall()
-            for row in rows:
-                payload = dict(row[3])
-                payload["canonical_status"] = "REORGED"
-                self.conn.execute(
-                    """UPDATE layer1_onchain_transfer_events
-                       SET canonical_status='REORGED', payload_json=%s, updated_at=now()
-                       WHERE network_id=%s AND provider=%s AND scope=%s AND event_id=%s""",
-                    (self._jsonb(payload), network_id, row[0], row[1], row[2]),
-                )
+            updated = self.conn.execute(
+                """UPDATE layer1_onchain_transfer_events
+                   SET canonical_status='REORGED',
+                       payload_json=jsonb_set(payload_json, '{canonical_status}', to_jsonb('REORGED'::text), true),
+                       updated_at=now()
+                   WHERE network_id=%s AND block_number=%s AND block_hash<>%s
+                     AND canonical_status='CANONICAL' AND provider=%s AND scope=%s""",
+                (network_id, block_number, canonical_block_hash, provider, scope),
+            )
+            changed = updated.rowcount
             self._invalidate_page_acceptances_for_reorg(
                 network_id, provider, scope, block_number, canonical_block_hash,
             )
-        return len(rows)
+        return changed
 
     @staticmethod
     def _jsonb(value):
@@ -1529,11 +1525,7 @@ class PostgresOnChainStore:
             OnChainAssetMapping, OnChainObservation, OnChainObservationProvenance,
             OnChainValidationResult, _parse_timestamp,
         )
-        rows = self.conn.execute(
-            """SELECT payload_json, validation_json FROM layer1_onchain_observations
-               WHERE mapping_id=%s AND validation_json->>'status'='ACCEPTED'""",
-            (mapping_id,),
-        ).fetchall()
+        from .onchain_ingestion import DEFAULT_ONCHAIN_READ_PAGE_SIZE
         mapping_row = self.conn.execute(
             "SELECT payload_json FROM layer1_onchain_asset_mappings WHERE mapping_id=%s",
             (mapping_id,),
@@ -1541,25 +1533,46 @@ class PostgresOnChainStore:
         if mapping_row is None:
             return None
         mapping = OnChainAssetMapping(**mapping_row[0])
-        accepted = []
-        for payload, validation_payload in rows:
-            try:
-                observation = OnChainObservation(**payload)
-                validation = OnChainValidationResult(**validation_payload)
-                observed_at = _parse_timestamp(observation.observed_at)
-                provenance = OnChainObservationProvenance(
-                    validation.provenance_cursor_key,
-                    validation.provenance_page_id,
-                    validation.provenance_observation_id,
-                )
-            except (TypeError, ValueError, KeyError):
-                continue
-            if (self.engine.verify_persisted_acceptance_receipt(observation, validation)
-                    and self.engine.verify_observation_provenance(
-                        self.ingestion_store, provenance, mapping, observation,
-                    )):
-                accepted.append((observed_at, observation.observation_id, observation))
-        return max(accepted, key=lambda item: (item[0], item[1]))[2] if accepted else None
+        after_observation_id = None
+        best = None
+        while True:
+            query = """SELECT observation_id, payload_json, validation_json
+                       FROM layer1_onchain_observations
+                       WHERE mapping_id=%s AND validation_json->>'status'='ACCEPTED'"""
+            params: list[Any] = [mapping_id]
+            if after_observation_id is not None:
+                query += " AND observation_id > %s"
+                params.append(after_observation_id)
+            query += " ORDER BY observation_id LIMIT %s"
+            params.append(DEFAULT_ONCHAIN_READ_PAGE_SIZE)
+            rows = self.conn.execute(query, params).fetchall()
+            if not rows:
+                break
+            for observation_id, payload, validation_payload in rows:
+                try:
+                    observation = OnChainObservation(**payload)
+                    validation = OnChainValidationResult(**validation_payload)
+                    observed_at = _parse_timestamp(observation.observed_at)
+                    provenance = OnChainObservationProvenance(
+                        validation.provenance_cursor_key,
+                        validation.provenance_page_id,
+                        validation.provenance_observation_id,
+                    )
+                except (TypeError, ValueError, KeyError):
+                    continue
+                if (self.engine.verify_persisted_acceptance_receipt(observation, validation)
+                        and self.engine.verify_observation_provenance(
+                            self.ingestion_store, provenance, mapping, observation,
+                        )
+                        and (best is None or (observed_at, observation_id) > (best[0], best[1]))):
+                    best = (observed_at, observation_id, observation)
+            next_after = rows[-1][0]
+            if next_after == after_observation_id:
+                raise RuntimeError("accepted observation keyset did not advance")
+            after_observation_id = next_after
+            if len(rows) < DEFAULT_ONCHAIN_READ_PAGE_SIZE:
+                break
+        return best[2] if best is not None else None
 
     def get_observation(self, observation_id: str):
         from dataclasses import replace

@@ -927,6 +927,12 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                  AND indexname='idx_onchain_ingestion_pages_scope_page_id'"""
         ).fetchone()
         self.assertEqual(reorg_keyset_index[0], "idx_onchain_ingestion_pages_scope_page_id")
+        mapping_observation_index = self.store.conn.execute(
+            """SELECT indexname FROM pg_indexes
+               WHERE schemaname=current_schema()
+                 AND indexname='idx_layer1_onchain_mapping_observation_id'"""
+        ).fetchone()
+        self.assertEqual(mapping_observation_index[0], "idx_layer1_onchain_mapping_observation_id")
         lifecycle_fk = self.store.conn.execute(
             """SELECT confrelid::regclass::text FROM pg_constraint
                WHERE conrelid='layer1_onchain_ingestion_page_acceptance_lifecycle'::regclass
@@ -1620,6 +1626,33 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         self.assertEqual(saved.canonical_status, "CANONICAL")
         self.assertEqual(self.store.get_block_hash(*self.identity, 100), "b" * 64)
 
+    def test_reorg_bulk_update_handles_237_events_without_fetching_event_payloads(self):
+        from uuid import uuid4
+        cursor_key = "bulk-reorg-237-" + uuid4().hex
+        events = [self.event(event_id=f"bulk-event-{index:04d}") for index in range(237)]
+        first = events[0]
+        block = {"network_id": first.network_id, "provider": first.provider,
+                 "scope": first.scope, "block_number": first.block_number,
+                 "block_hash": first.block_hash, "block_time": first.block_time}
+        self.store.commit_page(
+            cursor_key, {"next_block": 101}, events, expected_cursor=None,
+            scope_identity=self.identity, canonical_blocks=(block,),
+        )
+        changed = self.store.reconcile_block(
+            first.network_id, first.block_number, "c" * 64,
+            provider=first.provider, scope=first.scope, expected_stored_hash=first.block_hash,
+        )
+        self.assertEqual(changed, 237)
+        rows = self.store.conn.execute(
+            """SELECT count(*) FROM layer1_onchain_transfer_events
+               WHERE network_id=%s AND provider=%s AND scope=%s AND block_number=%s
+                 AND canonical_status='REORGED'""",
+            self.identity + (first.block_number,),
+        ).fetchone()[0]
+        self.assertEqual(rows, 237)
+        saved = self.store.get_event(events[-1].event_id, first.network_id, first.provider, first.scope)
+        self.assertEqual(saved.canonical_status, "REORGED")
+
     def test_reorg_tombstone_and_recanonicalized_replay_are_atomic(self):
         first_block = {
             "network_id": self.identity[0], "provider": self.identity[1],
@@ -2197,9 +2230,11 @@ class PostgresLatestObservationOrderingIntegrityTests(unittest.TestCase):
             provenance_observation_id=malformed.observation_id,
         )
         observation_rows = [
-            (asdict(older), asdict(validation)),
-            (asdict(newer), asdict(newer_validation)),
-            (asdict(malformed), asdict(malformed_validation)),
+            (row[0]["observation_id"], row[0], row[1]) for row in (
+                (asdict(older), asdict(validation)),
+                (asdict(newer), asdict(newer_validation)),
+                (asdict(malformed), asdict(malformed_validation)),
+            )
         ]
         denormalized_sort_keys[malformed.observation_id] = "2030-01-01T00:00:00+00:00"
 
@@ -2211,19 +2246,11 @@ class PostgresLatestObservationOrderingIntegrityTests(unittest.TestCase):
         class Connection:
             def execute(self, query, params=()):
                 if "FROM layer1_onchain_observations" in query:
-                    if "payload_json->>'observed_at'" in query:
-                        rows = sorted(
-                            observation_rows,
-                            key=lambda row: datetime.fromisoformat(row[0]["observed_at"].replace("Z", "+00:00")),
-                            reverse=True,
-                        )
-                    else:
-                        rows = sorted(
-                            observation_rows,
-                            key=lambda row: denormalized_sort_keys[row[0]["observation_id"]],
-                            reverse=True,
-                        )
-                    return Result(rows)
+                    self.asserted_query = query
+                    rows = sorted(observation_rows, key=lambda row: row[0])
+                    if "observation_id > %s" in query:
+                        rows = [row for row in rows if row[0] > params[1]]
+                    return Result(rows[:100])
                 if "FROM layer1_onchain_asset_mappings" in query:
                     return Result([(asdict(mapping),)])
                 raise AssertionError("unexpected SQL in latest-observation ordering test")
@@ -2239,6 +2266,7 @@ class PostgresLatestObservationOrderingIntegrityTests(unittest.TestCase):
 
         result = store.get_latest_accepted_observation(mapping.mapping_id)
         self.assertEqual(result.observation_id, newer.observation_id)
+        self.assertIn("ORDER BY observation_id LIMIT", store.conn.asserted_query)
 
 
 class PostgresMappingProjectionIntegrityTests(unittest.TestCase):

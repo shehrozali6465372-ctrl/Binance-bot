@@ -208,6 +208,54 @@ class OnChainIntelligenceTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_latest_accepted_observation_scans_history_in_bounded_keyset_batches(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from layer1.onchain import OnChainObservationProvenance
+        store = OnChainStore(":memory:", engine=self.engine)
+        try:
+            store.conn.execute(
+                "INSERT INTO layer1_onchain_asset_mappings VALUES (?, ?, ?, ?)",
+                (self.mapping.mapping_id, self.mapping.asset_id, self.mapping.network_id,
+                 store._canonical(self.mapping.__dict__)),
+            )
+            expected = None
+            for index in range(237):
+                observation = replace(
+                    self.observation,
+                    observation_id=f"observation-{index:04d}",
+                    observed_at=(NOW - timedelta(seconds=236 - index)).isoformat(),
+                )
+                provenance = OnChainObservationProvenance(
+                    cursor_key=f"cursor-{index:04d}", page_id=f"{index + 1:064x}",
+                    observation_id=observation.observation_id,
+                )
+                validation = self.engine._signed_acceptance_result(
+                    self.eligibility, self.mapping, observation, provenance,
+                )
+                store.conn.execute(
+                    "INSERT INTO layer1_onchain_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (observation.observation_id, observation.mapping_id, observation.asset_id,
+                     observation.network_id, observation.provider, observation.observed_at,
+                     store._canonical(observation.__dict__), store._canonical(validation.__dict__)),
+                )
+                expected = observation
+            store.conn.commit()
+            statements = []
+            store.conn.set_trace_callback(statements.append)
+            with patch.object(self.engine, "verify_persisted_acceptance_receipt", return_value=True), \
+                 patch.object(self.engine, "verify_observation_provenance", return_value=True):
+                result = store.get_latest_accepted_observation(self.mapping.mapping_id)
+            self.assertEqual(result, expected)
+            page_queries = [sql for sql in statements if "ORDER BY observation_id LIMIT 100" in sql]
+            self.assertEqual(len(page_queries), 3)
+            indexes = {row[1] for row in store.conn.execute(
+                "PRAGMA index_list(layer1_onchain_observations)"
+            ).fetchall()}
+            self.assertIn("idx_layer1_onchain_mapping_observation_id", indexes)
+        finally:
+            store.close()
+
     def test_distinct_signed_observation_page_survives_reopen_and_fails_after_reorg(self):
         import os
         import tempfile

@@ -3258,3 +3258,12 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Verification after accepted-event disk index: focused on-chain 552 tests / 30 skipped / 0 failures; full suite 1,631 tests / 90 skipped / 0 failures.
 - Follow-up full suite after disk-backed aggregation spool: **1,631 tests, 0 failures/errors, 90 skipped**; focused on-chain rerun in progress.
 - Final regression after disk-backed aggregation spool: focused on-chain **552 tests / 30 skipped / 0 failures**; full repository **1,631 tests / 90 skipped / 0 failures**; summary fingerprint compatibility and scratch cleanup PASS. No persistent schema migration added.
+
+
+## 2026-12-02 — AUD-ONCHAIN-107 reorg/observation read paths (PARTIAL / OPEN)
+
+- Reorg tombstoning is now set-based in SQLite/PostgreSQL, removing the history-sized Python fetch/update loop. Added 237-event regression/integration coverage.
+- Latest accepted observation selection now uses 100-row keyset batches and only retains the best verified row; SQLite index and PostgreSQL migration `0012_onchain_mapping_observation_keyset_index.sql` added. Added 237-observation test verifying 3 bounded batches and signed timestamp ordering.
+- No production migration. Operational budgets, scratch capacity/cleanup, and full runtime lifecycle policy remain open.
+- `get_event()` ambiguous-identity probe is capped at two rows in both adapters; SQLite cross-scope regression passes.
+- Latest local regression after bounded observation/reorg/event lookup work: focused on-chain **556 tests / 31 skipped / 0 failures**; full repo **1,635 tests / 91 skipped / 0 failures**. PostgreSQL-specific tests remain hosted CI-gated.

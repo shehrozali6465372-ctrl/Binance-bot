@@ -8970,3 +8970,13 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Aggregation now uses temporary disk-backed SQLite indexes for signed acceptance membership and event dedup/group rollups. It streams per-group event fingerprint JSON to a temp file for SHA-256; previous deterministic summary IDs preserved. No persistent schema migration or DB writes were added by this change.
 - Runtime remains BLOCKED / NO-GO. GitHub Actions safe validation uses mocked providers; no live Alchemy/Chainstack requests, no production/persistent DB, no Render change, no Binance publication. Existing GitHub secrets/variables do not include exact Module 9 provider/signer configuration; no secret values read or printed.
 - AUD-ONCHAIN-107 implementation-side unbounded Python event-history collections are remediated in current path, but operational backlog/recovery/alert/retention/compaction budgets, scratch-disk capacity/cleanup monitoring, and worker snapshot/lifecycle guarantees remain open. Do not mark the full audit closed.
+
+
+# CONTINUATION OVERRIDE — 2026-12-02 (reorg and observation-history read paths)
+
+- SQLite/PostgreSQL `reconcile_block()` now set-based updates orphaned event rows using JSON mutation and database row count; no full event payload fetch/list. Added 237-event tests for SQLite and hosted PostgreSQL.
+- SQLite/PostgreSQL `get_latest_accepted_observation()` now pages by `(mapping_id, observation_id)` in 100-row batches and retains only the newest verified signed-payload observation. Added SQLite index and PG migration `0012_onchain_mapping_observation_keyset_index.sql`; 237-observation/3-page test and PG timestamp-integrity adapter contract.
+- Migration 0012 disposable CI only; no persistent/production DB migration. Continue AUD-ONCHAIN-107 review for policy, scratch capacity, and remaining inactive/compatibility APIs.
+- Event lookup ambiguity detection is also bounded to two matching rows (`LIMIT 2`), preserving the ambiguous-identity fail-closed result without materializing all collisions; SQLite regression added.
+
+- Final local regression after the latest AUD-ONCHAIN-107 read-path changes: focused on-chain **556 tests / 31 skipped / 0 failures**; full repo **1,635 tests / 91 skipped / 0 failures**; compileall/diff-check PASS. Hosted isolated PostgreSQL acceptance pending for migration `0012`, set-based 237-event tombstone and 237-observation query contract.
