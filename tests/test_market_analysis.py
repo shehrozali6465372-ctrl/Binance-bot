@@ -91,6 +91,27 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertAlmostEqual(result.benchmark_relative_24h_pct, 5.0)
         self.assertEqual(result.benchmark_asset_id, "coingecko:bitcoin")
 
+    def test_benchmark_relative_return_rejects_misaligned_quote_timestamps(self):
+        current = market_observation("coingecko:ethereum", "coingecko_markets", self.now, 110)
+        asset_baseline = market_observation(
+            "coingecko:ethereum", "coingecko_markets", self.now - timedelta(hours=24), 100,
+        )
+        benchmark_time = self.now - timedelta(hours=1)
+        benchmark_current = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", benchmark_time, 105,
+        )
+        benchmark_baseline = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", benchmark_time - timedelta(hours=24), 100,
+        )
+        result = self.engine.analyze(
+            current, [asset_baseline, current], benchmark_current=benchmark_current,
+            benchmark_history=[benchmark_baseline, benchmark_current],
+        )
+        self.assertIsNone(result.benchmark_return_24h_pct)
+        self.assertIsNone(result.benchmark_relative_24h_pct)
+        self.assertIsNone(result.benchmark_asset_id)
+        self.assertTrue(any("timestamp" in item.lower() for item in result.unknowns))
+
     def test_provider_conflict_is_detected_only_for_same_asset_and_currency(self):
         current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 100)
         peer = market_observation("coingecko:bitcoin", "binance_spot", self.now, 110)

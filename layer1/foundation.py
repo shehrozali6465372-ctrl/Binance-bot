@@ -825,8 +825,9 @@ class MarketAnalysisResult:
 
 class MarketAnalysisEngine:
     """Derive bounded market facts only from comparable, timestamped observations."""
-    ANALYSIS_VERSION = "market-analysis-v2"
+    ANALYSIS_VERSION = "market-analysis-v3"
     WINDOW_TOLERANCE_SECONDS = {"1h": 15 * 60, "24h": 60 * 60}
+    MAX_COMPARISON_SKEW_SECONDS = 5 * 60
 
     @staticmethod
     def _fresh_price(item: "MarketObservation") -> bool:
@@ -904,28 +905,39 @@ class MarketAnalysisEngine:
         benchmark_return = None
         relative_return = None
         benchmark_asset_id = None
+        current_quote_time = _parse_time(current.source_timestamp or current.published_at or current.observed_at)
         if benchmark_current is not None:
             if (benchmark_current.asset_id == current.asset_id or benchmark_current.provider != current.provider
                     or benchmark_current.currency != current.currency or not self._fresh_price(benchmark_current)):
                 unknowns.append("Benchmark is not a fresh, distinct asset from the same provider and currency")
             else:
-                benchmark_asset_id = benchmark_current.asset_id
-                benchmark_return = self._return(benchmark_current, benchmark_history, 24)
-                if return_24h is not None and benchmark_return is not None:
-                    relative_return = return_24h - benchmark_return
-                    facts.append(f"24h return relative to {benchmark_asset_id}: {relative_return:.6f} percentage points")
+                benchmark_quote_time = _parse_time(
+                    benchmark_current.source_timestamp or benchmark_current.published_at
+                    or benchmark_current.observed_at
+                )
+                quote_skew = abs((benchmark_quote_time - current_quote_time).total_seconds())
+                if quote_skew > self.MAX_COMPARISON_SKEW_SECONDS:
+                    unknowns.append(
+                        "Benchmark quote timestamp is not aligned with the current asset quote "
+                        f"(maximum skew {self.MAX_COMPARISON_SKEW_SECONDS} seconds)"
+                    )
                 else:
-                    unknowns.append("Comparable 24h asset or benchmark baseline unavailable for relative return")
+                    benchmark_asset_id = benchmark_current.asset_id
+                    benchmark_return = self._return(benchmark_current, benchmark_history, 24)
+                    if return_24h is not None and benchmark_return is not None:
+                        relative_return = return_24h - benchmark_return
+                        facts.append(f"24h return relative to {benchmark_asset_id}: {relative_return:.6f} percentage points")
+                    else:
+                        unknowns.append("Comparable 24h asset or benchmark baseline unavailable for relative return")
         else:
             unknowns.append("No comparable broad-market benchmark observation supplied")
 
-        current_quote_time = _parse_time(current.source_timestamp or current.published_at or current.observed_at)
         comparable_peers = []
         for item in peer_observations:
             peer_time = _parse_time(item.source_timestamp or item.published_at or item.observed_at)
             if (item.asset_id == current.asset_id and item.provider != current.provider
                     and item.currency == current.currency and self._fresh_price(item)
-                    and abs((peer_time - current_quote_time).total_seconds()) <= 300):
+                    and abs((peer_time - current_quote_time).total_seconds()) <= self.MAX_COMPARISON_SKEW_SECONDS):
                 comparable_peers.append(item)
         conflict_inputs = [current, *comparable_peers]
         conflicts = MarketDataIntelligenceEngine.compare_observations(conflict_inputs)
