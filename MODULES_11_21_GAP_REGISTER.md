@@ -3174,3 +3174,12 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - TDD regressions: fake PostgreSQL apply/idempotency, active-transaction refusal, CLI apply target guard and no generic DSN fallback. Projection recovery suite: 22 passed.
 - Real disposable PostgreSQL acceptance: combined publication PostgreSQL + projection recovery suites **90 passed, 0 failures/errors, 0 skipped**. The new guarded test inserted a uniquely identified canonical post, rebuilt one analytics row and one JSONL row, reran idempotently, and cleaned up. Read-only post-test count verified 0 matching canonical rows and 0 matching analytics rows. No migration DDL was run.
 - This supersedes the earlier Section 335 statement that PostgreSQL apply was intentionally disabled. It does not enable production apply. Legacy JSONL records without remote IDs remain unresolved; network filesystem/Windows lock behavior, backup/restore, actual power-loss/fsync failure, scheduled recovery, alert destination and accountable operator remain open. AUD-PUB-005/M21 remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## 2026-12-01 — AUD-ONCHAIN-005 downstream page-HMAC PostgreSQL acceptance
+
+- Distinct from the previously fixed structural PostgreSQL worker/store compatibility finding that historically shares the same identifier.
+- The PostgreSQL worker integration fixtures now emit test-only provider receipts using the approved endpoint-profile fingerprints, and all four network worker tests invoke `aggregate_store()` rather than bypassing the page-HMAC authorization gate with `aggregate()`.
+- Tests assert signed/pending/rejected counts; Bitcoin additionally verifies valid signed acceptance, tampered signature rejection and missing/unsigned acceptance rejection.
+- Exact PR-head CI `46714870349`: mocked-safety 1,596 tests PASS; isolated PostgreSQL 195 tests PASS, including Bitcoin/EVM/Solana/XRPL worker + aggregator. Same-SHA push run `46714853966` PASS.
+- Status: **PARTIALLY REMEDIATED / PostgreSQL consumer acceptance verified**. Production runtime wiring, HMAC key custody/rotation, provider authenticity, mapping authority and bounded aggregation/performance acceptance remain open. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
