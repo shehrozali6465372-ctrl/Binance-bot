@@ -371,8 +371,8 @@ def _verify_coingecko_evidence_receipt(record: EvidenceRecord, authority_id: str
     if not record.source_receipt or not record.source_receipt_payload:
         return False
     try:
-        keyring, trusted_ids, market_key_id, trend_key_id = load_coingecko_source_receipt_config_from_env()
-        expected_key_id = market_key_id if authority_id == "coingecko_market" else trend_key_id
+        keyring, market_trusted_ids, trend_trusted_ids, _market_key_id, _trend_key_id = load_coingecko_source_receipt_config_from_env()
+        authority_trusted_ids = market_trusted_ids if authority_id == "coingecko_market" else trend_trusted_ids
         expected_endpoint = (
             "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h"
             if authority_id == "coingecko_market"
@@ -381,6 +381,7 @@ def _verify_coingecko_evidence_receipt(record: EvidenceRecord, authority_id: str
         payload = json.loads(record.source_receipt_payload)
         receipt = json.loads(record.source_receipt)
         projection = payload.get("item_projection") if isinstance(payload, dict) else None
+        expected_key_id = receipt.get("key_id") if isinstance(receipt, dict) else None
         expected_item_id = (
             record.asset_id.split(":", 1)[1]
             if authority_id == "coingecko_market" and isinstance(record.asset_id, str)
@@ -416,13 +417,15 @@ def _verify_coingecko_evidence_receipt(record: EvidenceRecord, authority_id: str
                     or record.claim_key != "trend.topic:" + _digest(symbol.strip().casefold())[:16]):
                 return False
         return bool(
-            record.source_receipt_key_id == expected_key_id
+            isinstance(expected_key_id, str)
+            and expected_key_id in authority_trusted_ids
+            and record.source_receipt_key_id == expected_key_id
             and record.source_url == expected_endpoint
             and record.source_status in {"ACCEPTED", "STALE"}
             and record.content_hash
             and verify_coingecko_item_receipt(
                 receipt, payload, verification_keys=keyring,
-                trusted_key_ids=trusted_ids, expected_authority_id=authority_id,
+                trusted_key_ids=authority_trusted_ids, expected_authority_id=authority_id,
                 expected_key_id=expected_key_id, expected_endpoint=expected_endpoint,
                 expected_retrieved_at=record.observed_at,
                 expected_item_id=expected_item_id,

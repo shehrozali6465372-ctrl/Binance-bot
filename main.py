@@ -276,9 +276,13 @@ def market_data_http_get(url: str, timeout: int):
             raw_body = response.read(MAX_COINGECKO_RESPONSE_BYTES + 1)
             if len(raw_body) > MAX_COINGECKO_RESPONSE_BYTES:
                 raise _ProviderResponseTooLarge("CoinGecko provider response exceeds the configured byte bound")
+            retrieved_at = utc_now()
+            final_endpoint = response.geturl()
+            status_code = response.status
+            parsed_payload = json.loads(raw_body.decode("utf-8"))
             return ProviderResponse(
-                json.loads(raw_body.decode("utf-8")), response.status, headers,
-                hashlib.sha256(raw_body).hexdigest(), utc_now(), response.geturl(),
+                parsed_payload, status_code, headers,
+                hashlib.sha256(raw_body).hexdigest(), retrieved_at, final_endpoint,
             )
     except urllib.error.HTTPError as exc:
         if exc.code in {418, 429} or 500 <= exc.code <= 599:
@@ -330,14 +334,17 @@ def _http_json_with_retry(
                 )
                 if capture_provider_response and len(raw_body) > MAX_COINGECKO_RESPONSE_BYTES:
                     raise _ProviderResponseTooLarge("CoinGecko provider response exceeds the configured byte bound")
-                parsed = json.loads(raw_body.decode("utf-8"))
                 if capture_provider_response:
+                    retrieved_at = utc_now()
+                    final_endpoint = response.geturl()
+                    status_code = response.status
+                    parsed = json.loads(raw_body.decode("utf-8"))
                     from layer1.foundation import ProviderResponse
                     return ProviderResponse(
-                        parsed, response.status, {}, hashlib.sha256(raw_body).hexdigest(),
-                        utc_now(), response.geturl(),
+                        parsed, status_code, {}, hashlib.sha256(raw_body).hexdigest(),
+                        retrieved_at, final_endpoint,
                     )
-                return parsed
+                return json.loads(raw_body.decode("utf-8"))
         except urllib.error.HTTPError as exc:
             if exc.code == 451:
                 LOGGER.warning("HTTP 451 %s %s blocked by geo-restriction, skipping retries", method, url)
@@ -2622,14 +2629,15 @@ def _coingecko_item_receipt_bundle(authority_id: str, response, item: Mapping[st
         create_coingecko_item_receipt, load_coingecko_source_receipt_config_from_env,
     )
     try:
-        keyring, trusted_ids, market_key_id, trend_key_id = load_coingecko_source_receipt_config_from_env()
+        keyring, market_trusted_ids, trend_trusted_ids, market_key_id, trend_key_id = load_coingecko_source_receipt_config_from_env()
         key_id = market_key_id if authority_id == "coingecko_market" else trend_key_id
+        authority_trusted_ids = market_trusted_ids if authority_id == "coingecko_market" else trend_trusted_ids
         endpoint = (
             "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h"
             if authority_id == "coingecko_market"
             else "https://api.coingecko.com/api/v3/search/trending"
         )
-        if (not key_id or key_id not in trusted_ids or response.status_code != 200
+        if (not key_id or key_id not in authority_trusted_ids or response.status_code != 200
                 or response.endpoint != endpoint or not response.retrieved_at
                 or not response.response_sha256):
             return None, None

@@ -169,6 +169,21 @@ class SourceIngestionReceiptTests(unittest.TestCase):
             expected_authority_id="binance_announcement_cms", trusted_key_ids=trusted,
         ))
 
+    def test_source_receipt_keyring_rejects_duplicate_json_object_keys(self):
+        import json
+        import os
+        from unittest.mock import patch
+        key = b"source-receipt-duplicate-json-key-test-material"
+        encoded = json.dumps(key.hex())
+        duplicate_json = '{"cg-market-v1":' + encoded + ',"cg-market-v1":' + encoded + '}'
+        env = {
+            "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": duplicate_json,
+            "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "cg-market-v1",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(ValueError, "keyring configuration is invalid"):
+                load_source_receipt_config_from_env()
+
     def test_keyring_rejects_duplicate_trusted_key_ids(self):
         import json
         from unittest.mock import patch
@@ -275,10 +290,11 @@ class SourceIngestionReceiptTests(unittest.TestCase):
             "COINGECKO_TREND_INGESTION_KEY_ID": "cg-trending-v1",
         }
         with patch.dict(os.environ, env, clear=True):
-            keyring, trusted, market_id, trend_id = load_coingecko_source_receipt_config_from_env()
+            keyring, market_trusted, trend_trusted, market_id, trend_id = load_coingecko_source_receipt_config_from_env()
         self.assertEqual(market_id, "cg-market-v1")
         self.assertEqual(trend_id, "cg-trending-v1")
-        self.assertEqual(trusted, {"cg-market-v1", "cg-trending-v1"})
+        self.assertEqual(market_trusted, {"cg-market-v1"})
+        self.assertEqual(trend_trusted, {"cg-trending-v1"})
         self.assertNotEqual(keyring[market_id], keyring[trend_id])
 
     def test_coingecko_receipt_config_fails_closed_for_shared_or_untrusted_key(self):
@@ -306,7 +322,7 @@ class SourceIngestionReceiptTests(unittest.TestCase):
         import os
         from unittest.mock import patch
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(load_coingecko_source_receipt_config_from_env(), ({}, frozenset(), "", ""))
+            self.assertEqual(load_coingecko_source_receipt_config_from_env(), ({}, frozenset(), frozenset(), "", ""))
 
 
     def test_coingecko_item_receipt_binds_endpoint_response_and_exact_item(self):
@@ -351,6 +367,114 @@ class SourceIngestionReceiptTests(unittest.TestCase):
                 item_index=1000, item_id="bitcoin", item_sha256="b" * 64,
                 item_projection={"id": "bitcoin", "symbol": "btc"},
             )
+
+
+    def test_coingecko_authority_allowlists_support_rotation_without_cross_authority_reuse(self):
+        import json
+        import os
+        from unittest.mock import patch
+        from layer1.source_receipts import create_coingecko_item_receipt, verify_coingecko_item_receipt
+
+        keys = {
+            "cg-market-v1": b"old-coingecko-market-key-material-32bytes",
+            "cg-market-v2": b"new-coingecko-market-key-material-32bytes",
+            "cg-trend-v1": b"old-coingecko-trending-key-32bytes-material",
+            "cg-trend-v2": b"new-coingecko-trending-key-32bytes-material",
+            "spot-v1": b"separate-binance-spot-key-material-32bytes!",
+        }
+        env = {
+            "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": json.dumps({k: v.hex() for k, v in keys.items()}),
+            "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": ",".join(keys),
+            "BINANCE_SPOT_INGESTION_KEY_ID": "spot-v1",
+            "COINGECKO_MARKET_INGESTION_KEY_ID": "cg-market-v2",
+            "COINGECKO_TREND_INGESTION_KEY_ID": "cg-trend-v2",
+            "COINGECKO_MARKET_INGESTION_TRUSTED_KEY_IDS": "cg-market-v1,cg-market-v2",
+            "COINGECKO_TREND_INGESTION_TRUSTED_KEY_IDS": "cg-trend-v1,cg-trend-v2",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            keyring, market_trusted, trend_trusted, market_active, trend_active = load_coingecko_source_receipt_config_from_env()
+        self.assertEqual(market_active, "cg-market-v2")
+        self.assertEqual(trend_active, "cg-trend-v2")
+        self.assertEqual(market_trusted, {"cg-market-v1", "cg-market-v2"})
+        self.assertEqual(trend_trusted, {"cg-trend-v1", "cg-trend-v2"})
+        endpoint = "https://api.coingecko.com/api/v3/search/trending"
+        projection = {"id": "bitcoin", "symbol": "btc"}
+        payload, old_receipt = create_coingecko_item_receipt(
+            authority_id="coingecko_trending", key_id="cg-trend-v1", signing_key=keys["cg-trend-v1"],
+            endpoint=endpoint, retrieved_at="2026-12-01T10:00:00+00:00",
+            response_sha256="a" * 64, item_index=0, item_id="bitcoin",
+            item_sha256="b" * 64, item_projection=projection,
+        )
+        self.assertTrue(verify_coingecko_item_receipt(
+            old_receipt, payload, verification_keys=keyring, trusted_key_ids=trend_trusted,
+            expected_authority_id="coingecko_trending", expected_key_id="cg-trend-v1",
+            expected_endpoint=endpoint, expected_retrieved_at="2026-12-01T10:00:00+00:00",
+            expected_item_id="bitcoin", expected_item_sha256="b" * 64,
+        ))
+        self.assertFalse(verify_coingecko_item_receipt(
+            old_receipt, payload, verification_keys=keyring, trusted_key_ids=market_trusted,
+            expected_authority_id="coingecko_trending", expected_key_id="cg-trend-v1",
+            expected_endpoint=endpoint, expected_retrieved_at="2026-12-01T10:00:00+00:00",
+            expected_item_id="bitcoin", expected_item_sha256="b" * 64,
+        ))
+
+    def test_coingecko_authority_allowlists_reject_partial_or_overlapping_rotation_sets(self):
+        import json
+        import os
+        from unittest.mock import patch
+        market = b"market-authority-key-for-allowlist-tests-32"
+        trend = b"trend-authority-key-for-allowlist-tests-32!"
+        base = {
+            "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": json.dumps({"market-v1": market.hex(), "trend-v1": trend.hex()}),
+            "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "market-v1,trend-v1",
+            "COINGECKO_MARKET_INGESTION_KEY_ID": "market-v1",
+            "COINGECKO_TREND_INGESTION_KEY_ID": "trend-v1",
+        }
+        cases = (
+            {"COINGECKO_MARKET_INGESTION_TRUSTED_KEY_IDS": "market-v1"},
+            {"COINGECKO_MARKET_INGESTION_TRUSTED_KEY_IDS": "market-v1,trend-v1",
+             "COINGECKO_TREND_INGESTION_TRUSTED_KEY_IDS": "trend-v1"},
+        )
+        for extra in cases:
+            with self.subTest(extra=extra), patch.dict(os.environ, {**base, **extra}, clear=True):
+                with self.assertRaises(ValueError):
+                    load_coingecko_source_receipt_config_from_env()
+
+    def test_coingecko_active_signer_cannot_reuse_binance_spot_key_id(self):
+        import json
+        import os
+        from unittest.mock import patch
+        spot = b"unique-spot-signing-key-material-at-least-32bytes"
+        trend = b"unique-trend-signing-key-material-at-least-32bytes"
+        env = {
+            "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": json.dumps({"spot-v1": spot.hex(), "trend-v1": trend.hex()}),
+            "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "spot-v1,trend-v1",
+            "BINANCE_SPOT_INGESTION_KEY_ID": "spot-v1",
+            "COINGECKO_MARKET_INGESTION_KEY_ID": "spot-v1",
+            "COINGECKO_TREND_INGESTION_KEY_ID": "trend-v1",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(ValueError, "Binance Spot"):
+                load_coingecko_source_receipt_config_from_env()
+
+    def test_coingecko_signers_cannot_reuse_binance_spot_key_id_or_material(self):
+        import json
+        import os
+        from unittest.mock import patch
+        spot_key = b"same-key-as-binance-spot-should-not-be-used"
+        env = {
+            "BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON": json.dumps({
+                "spot-v1": spot_key.hex(), "cg-market-v1": spot_key.hex(),
+                "cg-trend-v1": b"different-coingecko-trend-key-material-32bytes".hex(),
+            }),
+            "BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS": "spot-v1,cg-market-v1,cg-trend-v1",
+            "BINANCE_SPOT_INGESTION_KEY_ID": "spot-v1",
+            "COINGECKO_MARKET_INGESTION_KEY_ID": "cg-market-v1",
+            "COINGECKO_TREND_INGESTION_KEY_ID": "cg-trend-v1",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaisesRegex(ValueError, "Binance Spot"):
+                load_coingecko_source_receipt_config_from_env()
 
 
 if __name__ == "__main__":

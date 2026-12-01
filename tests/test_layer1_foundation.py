@@ -428,6 +428,11 @@ class Layer1FoundationTests(unittest.TestCase):
 
     def test_coingecko_http_transports_hash_exact_raw_body_and_capture_final_endpoint(self):
         import hashlib
+        original_loads = json.loads
+        events = []
+        def tracked_loads(raw_body):
+            events.append("parse")
+            return original_loads(raw_body)
         endpoint = "https://api.coingecko.com/api/v3/search/trending"
         payload = {"coins": [{"item": {"id": "bitcoin"}}]}
         raw = json.dumps(payload).encode("utf-8")
@@ -438,8 +443,12 @@ class Layer1FoundationTests(unittest.TestCase):
             def geturl(self):
                 return endpoint
 
-        with patch("main.urllib.request.urlopen", return_value=Response(payload)):
+        with patch("main.urllib.request.urlopen", return_value=Response(payload)), \
+             patch("main.utc_now", side_effect=lambda: events.append("timestamp") or "2026-12-01T10:00:00+00:00"), \
+             patch("main.json.loads", side_effect=tracked_loads):
             response = main.http_get_json_with_response(endpoint, 5)
+        self.assertEqual(events, ["timestamp", "parse"])
+        self.assertEqual(response.retrieved_at, "2026-12-01T10:00:00+00:00")
         self.assertEqual(response.payload, payload)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.response_sha256, hashlib.sha256(raw).hexdigest())
@@ -450,8 +459,13 @@ class Layer1FoundationTests(unittest.TestCase):
         class MarketResponse(Response):
             def geturl(self):
                 return market_endpoint
-        with patch("main.urllib.request.urlopen", return_value=MarketResponse(payload)):
+        events.clear()
+        with patch("main.urllib.request.urlopen", return_value=MarketResponse(payload)), \
+             patch("main.utc_now", side_effect=lambda: events.append("timestamp") or "2026-12-01T10:00:00+00:00"), \
+             patch("main.json.loads", side_effect=tracked_loads):
             market_response = main.market_data_http_get(market_endpoint, 5)
+        self.assertEqual(events, ["timestamp", "parse"])
+        self.assertEqual(market_response.retrieved_at, "2026-12-01T10:00:00+00:00")
         self.assertEqual(market_response.response_sha256, hashlib.sha256(raw).hexdigest())
         self.assertEqual(market_response.endpoint, market_endpoint)
 

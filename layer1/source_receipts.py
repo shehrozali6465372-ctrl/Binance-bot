@@ -117,8 +117,15 @@ def load_source_receipt_config_from_env(*, require_active_key: bool = True) -> t
     keyring_text = os.getenv("BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON", "").strip()
     keyring: dict[str, bytes] = {}
     if keyring_text:
+        def reject_duplicate_key_ids(pairs):
+            result = {}
+            for key_id, key_hex in pairs:
+                if key_id in result:
+                    raise ValueError("duplicate source receipt key ID")
+                result[key_id] = key_hex
+            return result
         try:
-            raw = json.loads(keyring_text)
+            raw = json.loads(keyring_text, object_pairs_hook=reject_duplicate_key_ids)
         except (TypeError, ValueError):
             raise ValueError("source receipt keyring configuration is invalid") from None
         if not isinstance(raw, dict):
@@ -166,31 +173,68 @@ def load_source_receipt_config_from_env(*, require_active_key: bool = True) -> t
 
 
 
-def load_coingecko_source_receipt_config_from_env() -> tuple[dict[str, bytes], frozenset[str], str, str]:
-    """Load separate, explicitly trusted CoinGecko market and trending signers.
+def load_coingecko_source_receipt_config_from_env() -> tuple[
+    dict[str, bytes], frozenset[str], frozenset[str], str, str,
+]:
+    """Load separate CoinGecko signer IDs and per-authority verification allowlists.
 
-    Both authorities use the shared source-receipt verification keyring, but
-    must have distinct key IDs and distinct key material. Missing configuration
-    disables CoinGecko receipt issuance; partial or unsafe configuration fails
-    closed. This does not provision or infer any authority/key.
+    The active signer IDs are distinct from Binance Spot and from each other.
+    Optional per-authority trusted-ID lists support rotation; if omitted, each
+    authority trusts only its active signer. All configured keys must also be
+    in the shared source-receipt allowlist and have distinct key material.
     """
     market_key_id = os.getenv("COINGECKO_MARKET_INGESTION_KEY_ID", "").strip()
     trend_key_id = os.getenv("COINGECKO_TREND_INGESTION_KEY_ID", "").strip()
+    market_trusted_raw = os.getenv("COINGECKO_MARKET_INGESTION_TRUSTED_KEY_IDS", "").strip()
+    trend_trusted_raw = os.getenv("COINGECKO_TREND_INGESTION_TRUSTED_KEY_IDS", "").strip()
     if not market_key_id and not trend_key_id:
-        return {}, frozenset(), "", ""
+        if market_trusted_raw or trend_trusted_raw:
+            raise ValueError("CoinGecko trusted key lists require active signer IDs")
+        return {}, frozenset(), frozenset(), "", ""
     if not market_key_id or not trend_key_id:
         raise ValueError("CoinGecko market and trending signer IDs must be configured together")
     if not _KEY_ID.fullmatch(market_key_id) or not _KEY_ID.fullmatch(trend_key_id):
         raise ValueError("CoinGecko signer key ID is invalid")
     if market_key_id == trend_key_id:
         raise ValueError("CoinGecko market and trending must use separate signer key IDs")
-    keyring, trusted_ids, _active_key_id = load_source_receipt_config_from_env(require_active_key=False)
+
+    keyring, globally_trusted_ids, spot_active_key_id = load_source_receipt_config_from_env(
+        require_active_key=False,
+    )
     if (market_key_id not in keyring or trend_key_id not in keyring
-            or market_key_id not in trusted_ids or trend_key_id not in trusted_ids):
+            or market_key_id not in globally_trusted_ids or trend_key_id not in globally_trusted_ids):
         raise ValueError("CoinGecko signer IDs must be provisioned and explicitly trusted")
-    if hmac.compare_digest(keyring[market_key_id], keyring[trend_key_id]):
-        raise ValueError("CoinGecko market and trending must use separate signing keys")
-    return keyring, trusted_ids, market_key_id, trend_key_id
+
+    if bool(market_trusted_raw) != bool(trend_trusted_raw):
+        raise ValueError("CoinGecko market and trending trusted key lists must be configured together")
+
+    def parse_authority_ids(raw: str, active_id: str) -> frozenset[str]:
+        values = [item.strip() for item in raw.split(",") if item.strip()] if raw else [active_id]
+        if (not values or any(not _KEY_ID.fullmatch(item) for item in values)
+                or len(set(values)) != len(values)):
+            raise ValueError("CoinGecko authority trusted key IDs are invalid or duplicated")
+        trusted = frozenset(values)
+        if active_id not in trusted:
+            raise ValueError("CoinGecko active signer must be in its authority trusted key list")
+        if not trusted.issubset(globally_trusted_ids) or not trusted.issubset(keyring):
+            raise ValueError("CoinGecko authority trusted key IDs must be provisioned and globally trusted")
+        return trusted
+
+    market_trusted_ids = parse_authority_ids(market_trusted_raw, market_key_id)
+    trend_trusted_ids = parse_authority_ids(trend_trusted_raw, trend_key_id)
+    if market_trusted_ids.intersection(trend_trusted_ids):
+        raise ValueError("CoinGecko market and trending trusted key ID sets must be disjoint")
+
+    all_coingecko_ids = market_trusted_ids | trend_trusted_ids
+    key_materials = [keyring[key_id] for key_id in sorted(all_coingecko_ids)]
+    if len({hashlib.sha256(key).digest() for key in key_materials}) != len(key_materials):
+        raise ValueError("CoinGecko authorities must use distinct signing keys")
+    if spot_active_key_id:
+        spot_key = keyring.get(spot_active_key_id)
+        if (spot_active_key_id in all_coingecko_ids
+                or (spot_key is not None and any(hmac.compare_digest(spot_key, key) for key in key_materials))):
+            raise ValueError("CoinGecko signers must not reuse the Binance Spot active key")
+    return keyring, market_trusted_ids, trend_trusted_ids, market_key_id, trend_key_id
 
 
 
