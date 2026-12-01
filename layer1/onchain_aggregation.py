@@ -93,6 +93,189 @@ class AcceptedEventKeyIndex:
         return False
 
 
+class AggregationEventSpool:
+    """Temporary SQLite spool for deduplicated aggregation input and rollups."""
+
+    def __init__(self):
+        self._temporary_directory = tempfile.TemporaryDirectory(prefix="onchain-aggregation-spool-")
+        self.database_path = os.path.join(self._temporary_directory.name, "aggregation.sqlite3")
+        self.connection = sqlite3.connect(self.database_path)
+        self.connection.execute("PRAGMA journal_mode=OFF")
+        self.connection.execute("PRAGMA synchronous=OFF")
+        self.connection.executescript("""
+            CREATE TABLE events (
+                network_id TEXT NOT NULL, mapping_id TEXT NOT NULL, event_id TEXT NOT NULL,
+                asset_id TEXT NOT NULL, fingerprint TEXT NOT NULL, event_json TEXT NOT NULL,
+                amount_raw TEXT NOT NULL, block_time_epoch REAL NOT NULL, block_time_iso TEXT NOT NULL,
+                block_hash TEXT NOT NULL, from_address TEXT, from_addresses_json TEXT NOT NULL,
+                from_addresses_complete INTEGER NOT NULL, to_address TEXT NOT NULL,
+                PRIMARY KEY(network_id, mapping_id, event_id)
+            );
+            CREATE INDEX events_group_order ON events(asset_id, network_id, mapping_id, event_id);
+            CREATE TABLE group_addresses (
+                asset_id TEXT NOT NULL, network_id TEXT NOT NULL, mapping_id TEXT NOT NULL,
+                kind TEXT NOT NULL, address TEXT NOT NULL,
+                PRIMARY KEY(asset_id, network_id, mapping_id, kind, address)
+            );
+            CREATE TABLE group_block_hashes (
+                asset_id TEXT NOT NULL, network_id TEXT NOT NULL, mapping_id TEXT NOT NULL,
+                block_hash TEXT NOT NULL,
+                PRIMARY KEY(asset_id, network_id, mapping_id, block_hash)
+            );
+        """)
+
+    def add(self, event: NormalizedTransferEvent) -> bool:
+        identity = (event.network_id, event.mapping_id, event.event_id)
+        fingerprint = json.dumps(OnChainTransferAggregator._event_fingerprint(event), separators=(",", ":"))
+        existing = self.connection.execute(
+            "SELECT fingerprint FROM events WHERE network_id=? AND mapping_id=? AND event_id=?", identity,
+        ).fetchone()
+        if existing is not None:
+            if existing[0] != fingerprint:
+                raise ValueError("conflicting duplicate transfer event across monitored account scopes")
+            return False
+        event_data = {
+            "event_id": event.event_id, "transaction_hash": event.transaction_hash,
+            "block_number": event.block_number, "block_hash": event.block_hash,
+            "event_index": event.event_index, "from_address": event.from_address,
+            "from_addresses": list(event.from_addresses),
+            "from_addresses_complete": event.from_addresses_complete,
+            "to_address": event.to_address, "amount_raw": event.amount_raw,
+            "decimals": event.decimals, "block_time": event.block_time,
+        }
+        block_time = _parse_timestamp(event.block_time)
+        group = (event.asset_id, event.network_id, event.mapping_id)
+        self.connection.execute(
+            """INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (*identity, event.asset_id, fingerprint,
+             json.dumps(event_data, sort_keys=True, separators=(",", ":")),
+             event.amount_raw, block_time.timestamp(), block_time.isoformat(), event.block_hash,
+             event.from_address, json.dumps(list(event.from_addresses), separators=(",", ":")),
+             int(event.from_addresses_complete), event.to_address),
+        )
+        if event.from_addresses_complete:
+            senders = event.from_addresses or ((event.from_address,) if event.from_address else ())
+            self.connection.executemany(
+                "INSERT OR IGNORE INTO group_addresses VALUES (?, ?, ?, 'sender', ?)",
+                ((*group, address) for address in senders if address.strip()),
+            )
+        self.connection.execute(
+            "INSERT OR IGNORE INTO group_addresses VALUES (?, ?, ?, 'receiver', ?)",
+            (*group, event.to_address),
+        )
+        self.connection.execute(
+            "INSERT OR IGNORE INTO group_block_hashes VALUES (?, ?, ?, ?)",
+            (*group, event.block_hash),
+        )
+        return True
+
+    def groups(self):
+        return self.connection.execute(
+            "SELECT DISTINCT asset_id, network_id, mapping_id FROM events ORDER BY asset_id, network_id, mapping_id"
+        )
+
+    def group_summary(self, group, mapping: OnChainAssetMapping, threshold: Decimal):
+        asset_id, network_id, mapping_id = group
+        rows = self.connection.execute(
+            """SELECT event_json, amount_raw, block_time_epoch, block_time_iso
+               FROM events WHERE asset_id=? AND network_id=? AND mapping_id=? ORDER BY event_id""",
+            group,
+        )
+        transfer_count = 0
+        total_raw = 0
+        first_epoch = None
+        last_epoch = None
+        first_iso = last_iso = None
+        with tempfile.TemporaryFile(mode="w+b") as fingerprint_file:
+            def write_value(value):
+                fingerprint_file.write(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+            fingerprint_file.write(b'{"asset_id":')
+            write_value(asset_id)
+            fingerprint_file.write(b',"block_hashes":[')
+            first = True
+            for (block_hash,) in self.connection.execute(
+                """SELECT block_hash FROM group_block_hashes
+                   WHERE asset_id=? AND network_id=? AND mapping_id=? ORDER BY block_hash""", group,
+            ):
+                if not first:
+                    fingerprint_file.write(b",")
+                write_value(block_hash)
+                first = False
+            fingerprint_file.write(b'],"decimals":')
+            write_value(mapping.decimals)
+            fingerprint_file.write(b',"events":[')
+            first = True
+            for event_json, amount_raw, epoch, stamp in rows:
+                if not first:
+                    fingerprint_file.write(b",")
+                fingerprint_file.write(event_json.encode("utf-8"))
+                first = False
+                transfer_count += 1
+                total_raw += int(amount_raw)
+                if first_epoch is None or epoch < first_epoch:
+                    first_epoch, first_iso = epoch, stamp
+                if last_epoch is None or epoch > last_epoch:
+                    last_epoch, last_iso = epoch, stamp
+            fingerprint_file.write(b'],"first_block_time":')
+            write_value(first_iso)
+            fingerprint_file.write(b',"last_block_time":')
+            write_value(last_iso)
+            fingerprint_file.write(b',"mapping_id":')
+            write_value(mapping_id)
+            fingerprint_file.write(b',"minimum_amount":')
+            write_value(format(threshold.normalize(), "f"))
+            fingerprint_file.write(b',"network_id":')
+            write_value(network_id)
+            with localcontext() as context:
+                context.prec = max(80, len(str(total_raw)) + mapping.decimals + 8)
+                total = Decimal(total_raw).scaleb(-mapping.decimals)
+            total_text = format(total.normalize(), "f")
+            fingerprint_file.write(b',"total_amount":')
+            write_value(total_text)
+            fingerprint_file.write(b',"transfer_count":')
+            write_value(transfer_count)
+            fingerprint_file.write(b"}")
+            fingerprint_file.seek(0)
+            digest = hashlib.sha256()
+            while chunk := fingerprint_file.read(1024 * 1024):
+                digest.update(chunk)
+            summary_id = digest.hexdigest()
+        sender_count = self.connection.execute(
+            """SELECT count(*) FROM group_addresses
+               WHERE asset_id=? AND network_id=? AND mapping_id=? AND kind='sender'""", group,
+        ).fetchone()[0]
+        receiver_count = self.connection.execute(
+            """SELECT count(*) FROM group_addresses
+               WHERE asset_id=? AND network_id=? AND mapping_id=? AND kind='receiver'""", group,
+        ).fetchone()[0]
+        return NetworkTransferSummary(
+            summary_id=summary_id, asset_id=asset_id, binance_symbol=mapping.binance_symbol,
+            network_id=network_id, mapping_id=mapping_id,
+            representation=mapping.representation, decimals=mapping.decimals,
+            transfer_count=transfer_count, total_amount=total_text,
+            minimum_amount=format(threshold.normalize(), "f"), threshold_met=total >= threshold,
+            unique_source_address_count=sender_count, unique_destination_address_count=receiver_count,
+            first_block_time=first_iso, last_block_time=last_iso,
+        )
+
+    def close(self):
+        connection = getattr(self, "connection", None)
+        if connection is not None:
+            connection.close()
+            self.connection = None
+        directory = getattr(self, "_temporary_directory", None)
+        if directory is not None:
+            directory.cleanup()
+            self._temporary_directory = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()
+        return False
+
+
 def iter_ingestion_pages(ingestion_store, *, page_size: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE):
     """Yield durable page identities through bounded keyset reads."""
     if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
@@ -356,169 +539,129 @@ class OnChainTransferAggregator:
             raise ValueError("current Binance eligibility decisions must be supplied by canonical asset ID")
         mappings = self._mappings()
         eligibility_cache: dict[str, Optional[str]] = {}
-        unique: dict[tuple[str, str, str], NormalizedTransferEvent] = {}
+        spool = AggregationEventSpool()
         deduplicated = 0
         rejected: dict[str, int] = {}
 
         def reject(reason: str):
             rejected[reason] = rejected.get(reason, 0) + 1
 
-        for event in events:
-            if not isinstance(event, NormalizedTransferEvent):
-                raise ValueError("aggregation input contains a non-normalized event")
-            if event.canonical_status != "CANONICAL":
-                reject("NON_CANONICAL_EVENT")
-                continue
-            mapping = mappings.get(event.mapping_id)
-            if mapping is None:
-                raise ValueError(f"event references an unknown or unverified mapping: {event.mapping_id}")
-            if (event.asset_id != mapping.asset_id or event.network_id != mapping.network_id
-                    or event.decimals != mapping.decimals):
-                raise ValueError("event asset/network/decimal metadata conflicts with its verified mapping")
-            if (event.provider not in NETWORK_PROVIDERS.get(event.network_id, frozenset())
-                    or not isinstance(event.scope, str) or not event.scope.strip()
-                    or not isinstance(event.event_id, str) or not event.event_id.strip()
-                    or not isinstance(event.transaction_hash, str)
-                    or not isinstance(event.to_address, str) or not event.to_address.strip()
-                    or (event.from_address is not None and (not isinstance(event.from_address, str)
-                        or not event.from_address.strip()))
-                    or not isinstance(event.from_addresses_complete, bool)
-                    or not isinstance(event.from_addresses, (tuple, list))
-                    or any(not isinstance(address, str) or not address.strip()
-                           for address in event.from_addresses)):
-                raise ValueError("event provider, stable identity or transfer account evidence is invalid")
-            identity_patterns = {
-                "bitcoin-mainnet": (r"[0-9a-fA-F]{64}", r"[0-9a-fA-F]{64}", r"[0-9a-fA-F]{64}:\d+"),
-                "ethereum-mainnet": (r"0x[0-9a-fA-F]{64}", r"0x[0-9a-fA-F]{64}", r"0x[0-9a-fA-F]{64}:\d+"),
-                "bnb-smart-chain-mainnet": (r"0x[0-9a-fA-F]{64}", r"0x[0-9a-fA-F]{64}", r"0x[0-9a-fA-F]{64}:\d+"),
-                "solana-mainnet": (r"[1-9A-HJ-NP-Za-km-z]{64,90}", r"[1-9A-HJ-NP-Za-km-z]{32,44}", r"[1-9A-HJ-NP-Za-km-z]{64,90}:(?:outer:\d+|inner:\d+:\d+)"),
-                "xrpl-mainnet": (r"[0-9a-fA-F]{64}", r"[0-9a-fA-F]{64}", r"[0-9a-fA-F]{64}"),
-            }
-            tx_pattern, block_pattern, event_pattern = identity_patterns[event.network_id]
-            if (re.fullmatch(tx_pattern, event.transaction_hash) is None
-                    or re.fullmatch(block_pattern, event.block_hash) is None
-                    or re.fullmatch(event_pattern, event.event_id) is None):
-                raise ValueError("event transaction, block or event identity does not match its network format")
-            if event.network_id == "xrpl-mainnet" and event.event_id.lower() != event.transaction_hash.lower():
-                raise ValueError("XRPL Payment event identity must equal its transaction hash")
-            if event.network_id in {"bitcoin-mainnet", "ethereum-mainnet", "bnb-smart-chain-mainnet"}:
-                if event.event_id.rsplit(":", 1)[0].lower() != event.transaction_hash.lower():
-                    raise ValueError("transaction-scoped event identity does not match transaction hash")
-                if event.event_index != int(event.event_id.rsplit(":", 1)[1]):
-                    raise ValueError("event index does not match the stable transaction event identity")
-            if event.network_id == "solana-mainnet":
-                if event.event_id.split(":", 1)[0] != event.transaction_hash:
-                    raise ValueError("Solana instruction event identity does not match transaction signature")
-                if event.event_index is not None:
-                    raise ValueError("Solana instruction event index must remain null; trace coordinates are encoded in event_id")
-            if (not isinstance(event.amount_raw, str) or len(event.amount_raw) > 256
-                    or re.fullmatch(r"[0-9]+", event.amount_raw) is None
-                    or int(event.amount_raw) <= 0
-                    or isinstance(event.decimals, bool) or not isinstance(event.decimals, int)
-                    or not 0 <= event.decimals <= 36
-                    or isinstance(event.block_number, bool) or not isinstance(event.block_number, int)
-                    or event.block_number < 0
-                    or (event.event_index is not None and (isinstance(event.event_index, bool)
-                        or not isinstance(event.event_index, int) or event.event_index < 0))):
-                raise ValueError("event amount must be a positive integer base-unit string with valid decimals")
-            try:
-                block_time = _parse_timestamp(event.block_time)
-                observed_at = _parse_timestamp(event.observed_at)
-            except (TypeError, ValueError):
-                raise ValueError("event timestamps must be timezone-aware ISO-8601") from None
-            freshness = self.mapping_store.engine.freshness_limits_seconds.get(event.network_id)
-            if freshness is None:
-                reject("NETWORK_FRESHNESS_POLICY_MISSING")
-                continue
-            age = (current - block_time).total_seconds()
-            if age < -300:
-                reject("EVENT_FROM_FUTURE")
-                continue
-            if age > freshness:
-                reject("EVENT_STALE")
-                continue
-            if (observed_at - current).total_seconds() > 300:
-                reject("EVENT_OBSERVATION_FROM_FUTURE")
-                continue
-            persisted_event = self._ingestion_store.get_event(
-                event.event_id, event.network_id, event.provider, event.scope)
-            if persisted_event is None:
-                reject("EVENT_NOT_PERSISTED")
-                continue
-            if persisted_event != event:
-                raise ValueError("aggregation event payload differs from its persisted canonical record")
-            journaled_hash = self._ingestion_store.get_block_hash(
-                event.network_id, event.provider, event.scope, event.block_number)
-            if journaled_hash is None:
-                reject("CANONICAL_BLOCK_EVIDENCE_MISSING")
-                continue
-            if journaled_hash.lower() != event.block_hash.lower():
-                reject("CANONICAL_BLOCK_HASH_MISMATCH")
-                continue
-            if mapping.mapping_id not in eligibility_cache:
-                eligibility_cache[mapping.mapping_id] = self._eligibility_error(
-                    mapping, eligibility_by_asset, current)
-            eligibility_error = eligibility_cache[mapping.mapping_id]
-            if eligibility_error:
-                reject(eligibility_error)
-                continue
-            identity = (event.network_id, event.mapping_id, event.event_id)
-            existing = unique.get(identity)
-            if existing is not None:
-                if self._event_fingerprint(existing) != self._event_fingerprint(event):
-                    raise ValueError("conflicting duplicate transfer event across monitored account scopes")
-                deduplicated += 1
-                continue
-            unique[identity] = event
+        try:
+            for event in events:
+                if not isinstance(event, NormalizedTransferEvent):
+                    raise ValueError("aggregation input contains a non-normalized event")
+                if event.canonical_status != "CANONICAL":
+                    reject("NON_CANONICAL_EVENT")
+                    continue
+                mapping = mappings.get(event.mapping_id)
+                if mapping is None:
+                    raise ValueError(f"event references an unknown or unverified mapping: {event.mapping_id}")
+                if (event.asset_id != mapping.asset_id or event.network_id != mapping.network_id
+                        or event.decimals != mapping.decimals):
+                    raise ValueError("event asset/network/decimal metadata conflicts with its verified mapping")
+                if (event.provider not in NETWORK_PROVIDERS.get(event.network_id, frozenset())
+                        or not isinstance(event.scope, str) or not event.scope.strip()
+                        or not isinstance(event.event_id, str) or not event.event_id.strip()
+                        or not isinstance(event.transaction_hash, str)
+                        or not isinstance(event.to_address, str) or not event.to_address.strip()
+                        or (event.from_address is not None and (not isinstance(event.from_address, str)
+                            or not event.from_address.strip()))
+                        or not isinstance(event.from_addresses_complete, bool)
+                        or not isinstance(event.from_addresses, (tuple, list))
+                        or any(not isinstance(address, str) or not address.strip()
+                               for address in event.from_addresses)):
+                    raise ValueError("event provider, stable identity or transfer account evidence is invalid")
+                identity_patterns = {
+                    "bitcoin-mainnet": (r"[0-9a-fA-F]{64}", r"[0-9a-fA-F]{64}", r"[0-9a-fA-F]{64}:\d+"),
+                    "ethereum-mainnet": (r"0x[0-9a-fA-F]{64}", r"0x[0-9a-fA-F]{64}", r"0x[0-9a-fA-F]{64}:\d+"),
+                    "bnb-smart-chain-mainnet": (r"0x[0-9a-fA-F]{64}", r"0x[0-9a-fA-F]{64}", r"0x[0-9a-fA-F]{64}:\d+"),
+                    "solana-mainnet": (r"[1-9A-HJ-NP-Za-km-z]{64,90}", r"[1-9A-HJ-NP-Za-km-z]{32,44}", r"[1-9A-HJ-NP-Za-km-z]{64,90}:(?:outer:\d+|inner:\d+:\d+)"),
+                    "xrpl-mainnet": (r"[0-9a-fA-F]{64}", r"[0-9a-fA-F]{64}", r"[0-9a-fA-F]{64}"),
+                }
+                tx_pattern, block_pattern, event_pattern = identity_patterns[event.network_id]
+                if (re.fullmatch(tx_pattern, event.transaction_hash) is None
+                        or re.fullmatch(block_pattern, event.block_hash) is None
+                        or re.fullmatch(event_pattern, event.event_id) is None):
+                    raise ValueError("event transaction, block or event identity does not match its network format")
+                if event.network_id == "xrpl-mainnet" and event.event_id.lower() != event.transaction_hash.lower():
+                    raise ValueError("XRPL Payment event identity must equal its transaction hash")
+                if event.network_id in {"bitcoin-mainnet", "ethereum-mainnet", "bnb-smart-chain-mainnet"}:
+                    if event.event_id.rsplit(":", 1)[0].lower() != event.transaction_hash.lower():
+                        raise ValueError("transaction-scoped event identity does not match transaction hash")
+                    if event.event_index != int(event.event_id.rsplit(":", 1)[1]):
+                        raise ValueError("event index does not match the stable transaction event identity")
+                if event.network_id == "solana-mainnet":
+                    if event.event_id.split(":", 1)[0] != event.transaction_hash:
+                        raise ValueError("Solana instruction event identity does not match transaction signature")
+                    if event.event_index is not None:
+                        raise ValueError("Solana instruction event index must remain null; trace coordinates are encoded in event_id")
+                if (not isinstance(event.amount_raw, str) or len(event.amount_raw) > 256
+                        or re.fullmatch(r"[0-9]+", event.amount_raw) is None
+                        or int(event.amount_raw) <= 0
+                        or isinstance(event.decimals, bool) or not isinstance(event.decimals, int)
+                        or not 0 <= event.decimals <= 36
+                        or isinstance(event.block_number, bool) or not isinstance(event.block_number, int)
+                        or event.block_number < 0
+                        or (event.event_index is not None and (isinstance(event.event_index, bool)
+                            or not isinstance(event.event_index, int) or event.event_index < 0))):
+                    raise ValueError("event amount must be a positive integer base-unit string with valid decimals")
+                try:
+                    block_time = _parse_timestamp(event.block_time)
+                    observed_at = _parse_timestamp(event.observed_at)
+                except (TypeError, ValueError):
+                    raise ValueError("event timestamps must be timezone-aware ISO-8601") from None
+                freshness = self.mapping_store.engine.freshness_limits_seconds.get(event.network_id)
+                if freshness is None:
+                    reject("NETWORK_FRESHNESS_POLICY_MISSING")
+                    continue
+                age = (current - block_time).total_seconds()
+                if age < -300:
+                    reject("EVENT_FROM_FUTURE")
+                    continue
+                if age > freshness:
+                    reject("EVENT_STALE")
+                    continue
+                if (observed_at - current).total_seconds() > 300:
+                    reject("EVENT_OBSERVATION_FROM_FUTURE")
+                    continue
+                persisted_event = self._ingestion_store.get_event(
+                    event.event_id, event.network_id, event.provider, event.scope)
+                if persisted_event is None:
+                    reject("EVENT_NOT_PERSISTED")
+                    continue
+                if persisted_event != event:
+                    raise ValueError("aggregation event payload differs from its persisted canonical record")
+                journaled_hash = self._ingestion_store.get_block_hash(
+                    event.network_id, event.provider, event.scope, event.block_number)
+                if journaled_hash is None:
+                    reject("CANONICAL_BLOCK_EVIDENCE_MISSING")
+                    continue
+                if journaled_hash.lower() != event.block_hash.lower():
+                    reject("CANONICAL_BLOCK_HASH_MISMATCH")
+                    continue
+                if mapping.mapping_id not in eligibility_cache:
+                    eligibility_cache[mapping.mapping_id] = self._eligibility_error(
+                        mapping, eligibility_by_asset, current)
+                eligibility_error = eligibility_cache[mapping.mapping_id]
+                if eligibility_error:
+                    reject(eligibility_error)
+                    continue
+                if not spool.add(event):
+                    deduplicated += 1
 
-        grouped: dict[tuple[str, str, str], list[NormalizedTransferEvent]] = {}
-        for event in unique.values():
-            grouped.setdefault((event.asset_id, event.network_id, event.mapping_id), []).append(event)
-
+        except Exception:
+            spool.close()
+            raise
         summaries: list[NetworkTransferSummary] = []
-        for (asset_id, network_id, mapping_id), rows in sorted(grouped.items()):
-            mapping = mappings[mapping_id]
-            total_raw = sum(int(row.amount_raw) for row in rows)
-            with localcontext() as context:
-                context.prec = max(80, len(str(total_raw)) + mapping.decimals + 8)
-                total = Decimal(total_raw).scaleb(-mapping.decimals)
-            threshold = self.minimum_amount_by_mapping[mapping_id]
-            senders = set()
-            for row in rows:
-                if row.from_addresses_complete:
-                    if row.from_addresses:
-                        senders.update(address for address in row.from_addresses if address.strip())
-                    elif isinstance(row.from_address, str) and row.from_address.strip():
-                        senders.add(row.from_address)
-            receivers = {row.to_address for row in rows if row.to_address.strip()}
-            times = sorted(_parse_timestamp(row.block_time) for row in rows)
-            summary_fingerprint = json.dumps({
-                "asset_id": asset_id, "network_id": network_id, "mapping_id": mapping_id,
-                "decimals": mapping.decimals,
-                "events": sorted(({
-                    "event_id": row.event_id, "transaction_hash": row.transaction_hash,
-                    "block_number": row.block_number, "block_hash": row.block_hash,
-                    "event_index": row.event_index, "from_address": row.from_address,
-                    "from_addresses": list(row.from_addresses),
-                    "from_addresses_complete": row.from_addresses_complete,
-                    "to_address": row.to_address, "amount_raw": row.amount_raw,
-                    "decimals": row.decimals, "block_time": row.block_time,
-                } for row in rows), key=lambda item: item["event_id"]),
-                "block_hashes": sorted({row.block_hash for row in rows}),
-                "transfer_count": len(rows), "total_amount": format(total.normalize(), "f"),
-                "minimum_amount": format(threshold.normalize(), "f"),
-                "first_block_time": times[0].isoformat(), "last_block_time": times[-1].isoformat(),
-            }, sort_keys=True, separators=(",", ":"))
-            summary_id = hashlib.sha256(summary_fingerprint.encode("utf-8")).hexdigest()
-            summaries.append(NetworkTransferSummary(
-                summary_id=summary_id, asset_id=asset_id, binance_symbol=mapping.binance_symbol,
-                network_id=network_id, mapping_id=mapping_id,
-                representation=mapping.representation, decimals=mapping.decimals,
-                transfer_count=len(rows), total_amount=format(total.normalize(), "f"),
-                minimum_amount=format(threshold.normalize(), "f"), threshold_met=total >= threshold,
-                unique_source_address_count=len(senders), unique_destination_address_count=len(receivers),
-                first_block_time=times[0].isoformat(), last_block_time=times[-1].isoformat(),
-            ))
+        try:
+            for group in spool.groups():
+                group = tuple(group)
+                mapping = mappings[group[2]]
+                summaries.append(spool.group_summary(
+                    group, mapping, self.minimum_amount_by_mapping[group[2]],
+                ))
+        finally:
+            spool.close()
 
         by_asset: dict[str, list[NetworkTransferSummary]] = {}
         for summary in summaries:

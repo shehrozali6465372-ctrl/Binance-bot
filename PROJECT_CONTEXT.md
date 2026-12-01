@@ -8953,6 +8953,8 @@ This entry supersedes earlier statements that the new keyset migration had not y
 
 # CONTINUATION OVERRIDE — 2026-12-02 (AUD-ONCHAIN-107 disk-backed acceptance index)
 
-- `aggregate_store()` no longer keeps every signed accepted event key in a Python set. It now inserts accepted page event keys into a temporary disk-backed SQLite primary-key index and checks canonical event lineage with indexed lookups. Scratch DB is deleted on success/error; no persistent schema change.
-- Remaining memory growth: `aggregate()` still holds a history-sized deduplication dictionary and group event/address structures. AUD-ONCHAIN-107 remains open; continue TDD for bounded dedup/summary aggregation.
-- After accepted-event disk index: focused on-chain **551 tests / 30 skipped / 0 failures**; full repository **1,630 tests / 90 skipped / 0 failures**; temporary SQLite index cleanup test passes.
+- `aggregate_store()` verifies signed accepted-event lineage with a temporary disk-backed SQLite index. `aggregate()` now uses a temporary SQLite event spool for deduplication, group events, sender/receiver distinctness and block hashes, and streams summary fingerprint JSON to disk. Python no longer retains history-sized event/dedup/address collections; exact summary ID compatibility is regression-tested. Scratch storage is removed on success/error; no persistent schema change.
+- AUD-ONCHAIN-107 remains open for owner-approved backlog/recovery/alert/retention/compaction budgets, scratch-disk capacity/cleanup monitoring, and worker snapshot/lifecycle guarantees.
+- After accepted-event disk index: focused on-chain **552 tests / 30 skipped / 0 failures**; full repository **1,631 tests / 90 skipped / 0 failures**; temporary SQLite index cleanup test passes.
+- Follow-up full repository suite after disk-backed aggregation spool: **1,631 tests, 0 failures/errors, 90 skipped**; focused on-chain rerun in progress.
+- Final verification after disk-backed aggregation spool: focused on-chain **552 tests / 30 skipped / 0 failures**; full repository **1,631 tests / 90 skipped / 0 failures**; compileall, diff-check, exact summary-hash and scratch-cleanup tests PASS. No new persistent DB migration; PostgreSQL runtime tests remain hosted-CI-gated.

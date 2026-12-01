@@ -537,3 +537,43 @@ class AcceptedEventKeyDiskIndexTests(unittest.TestCase):
             self.assertTrue(index.contains(("event-2", "network-1", "alchemy", "scope-2")))
             self.assertFalse(index.contains(("event-2", "network-1", "alchemy", "scope-1")))
         self.assertFalse(os.path.exists(database_path))
+    def test_aggregation_spool_is_disk_backed_deduplicates_and_preserves_summary_hash(self):
+        import json
+        from decimal import Decimal
+        from layer1.onchain_aggregation import AggregationEventSpool, OnChainTransferAggregator
+
+        asset_mapping = mapping("bitcoin-mainnet", "btc-native-v1", 8)
+        original = event(asset_mapping, event_id=TX1 + ":0", amount_raw="250000000")
+        duplicate = event(asset_mapping, event_id=TX1 + ":0", amount_raw="250000000", scope="account:two")
+        spool_path = None
+        with AggregationEventSpool() as spool:
+            spool_path = spool.database_path
+            self.assertNotEqual(spool.database_path, ":memory:")
+            self.assertTrue(spool.add(original))
+            self.assertFalse(spool.add(duplicate))
+            summary = spool.group_summary(
+                (ASSET, "bitcoin-mainnet", asset_mapping.mapping_id), asset_mapping, Decimal("1"),
+            )
+
+        block_time = __import__("layer1.onchain", fromlist=["_parse_timestamp"])._parse_timestamp(original.block_time).isoformat()
+        old_fingerprint = json.dumps({
+            "asset_id": ASSET, "network_id": "bitcoin-mainnet", "mapping_id": asset_mapping.mapping_id,
+            "decimals": 8,
+            "events": [{
+                "event_id": original.event_id, "transaction_hash": original.transaction_hash,
+                "block_number": original.block_number, "block_hash": original.block_hash,
+                "event_index": original.event_index, "from_address": original.from_address,
+                "from_addresses": list(original.from_addresses),
+                "from_addresses_complete": original.from_addresses_complete,
+                "to_address": original.to_address, "amount_raw": original.amount_raw,
+                "decimals": original.decimals, "block_time": original.block_time,
+            }],
+            "block_hashes": [original.block_hash], "transfer_count": 1,
+            "total_amount": "2.5", "minimum_amount": "1",
+            "first_block_time": block_time, "last_block_time": block_time,
+        }, sort_keys=True, separators=(",", ":"))
+        self.assertFalse(os.path.exists(spool_path))
+        self.assertEqual(summary.summary_id, hashlib.sha256(old_fingerprint.encode()).hexdigest())
+        self.assertEqual(summary.transfer_count, 1)
+        self.assertEqual(summary.unique_source_address_count, 1)
+        self.assertEqual(summary.unique_destination_address_count, 1)

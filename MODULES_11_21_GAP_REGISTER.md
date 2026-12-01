@@ -3253,6 +3253,8 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 
 ## 2026-12-02 — AUD-ONCHAIN-107 accepted event lineage disk index (PARTIAL / OPEN)
 
-- Replaced accepted event lineage Python set in `aggregate_store()` with a temporary disk-backed SQLite key index; per-page inserts and indexed membership lookups avoid history-sized Python key retention. Temporary DB is removed after aggregation.
-- Remaining: unique-event dedup dictionary and group event/address aggregation structures still grow with history. Full bounded-memory aggregation and owner operational policy remain open. See Master Audit Section 433.
-- Verification after accepted-event disk index: focused on-chain 551 tests / 30 skipped / 0 failures; full suite 1,630 tests / 90 skipped / 0 failures.
+- Replaced accepted-event lineage set, deduplication dictionary, group event lists, address sets and block-hash sets with temporary disk-backed SQLite indexes/spool; event groups and summary fingerprints are processed incrementally, preserving deterministic summary IDs. No persistent DB writes/schema changes.
+- Remaining: owner-approved backlog/recovery/alert/retention/compaction budgets, scratch-disk capacity/cleanup monitoring and worker snapshot/lifecycle guarantees. See Master Audit Section 433.
+- Verification after accepted-event disk index: focused on-chain 552 tests / 30 skipped / 0 failures; full suite 1,631 tests / 90 skipped / 0 failures.
+- Follow-up full suite after disk-backed aggregation spool: **1,631 tests, 0 failures/errors, 90 skipped**; focused on-chain rerun in progress.
+- Final regression after disk-backed aggregation spool: focused on-chain **552 tests / 30 skipped / 0 failures**; full repository **1,631 tests / 90 skipped / 0 failures**; summary fingerprint compatibility and scratch cleanup PASS. No persistent schema migration added.
