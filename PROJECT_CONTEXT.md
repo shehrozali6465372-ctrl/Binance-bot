@@ -1,3 +1,14 @@
+# 2026-12-01 continuation — AUD-LIFE-004 stale-transition TOCTOU race closed
+
+- Found a time-of-check/time-of-use race in both `EventLifecycleStore.mark_stale()` adapters: age was checked against a pre-lock record, then the event transitioned to STALE without rechecking the latest persisted timestamp under the SQLite write lock / PostgreSQL event lock. A concurrent fresh revision could therefore be marked stale.
+- TDD RED: the SQLite regression refreshed `last_updated_at` after the preliminary read but before the transition; the old code still marked the event STALE. The first hosted PostgreSQL run also exposed a TIMESTAMPTZ integration mismatch because psycopg returns an aware `datetime`, not a string.
+- GREEN: SQLite now acquires `BEGIN IMMEDIATE` before reading state/timestamp and checks freshness under the write lock. PostgreSQL checks state and `last_updated_at` with `SELECT ... FOR UPDATE` under the event advisory lock. `_time()` now accepts ISO strings or timezone-aware datetime objects and still rejects naive timestamps.
+- Final full local suite: **1,595 tests, 0 failures/errors, 86 skipped** (116.625s). Lifecycle modules: **48 tests, 0 failures/errors, 9 skipped**. `compileall` and `git diff --check` PASS.
+- Code commit `88d36d1` exact-head Phase 1 run `46694980480` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **194 tests, OK**, including `test_postgres_mark_stale_rechecks_latest_timestamp_under_event_lock` and existing stale-event lifecycle acceptance. CMS workflow `46694980449` success; CMS package install/tests skipped because package unchanged.
+- `AUD-LIFE-004` FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. `mark_stale()` has no production runtime callers at present; its `now` and `max_age_seconds` remain caller-provided and require owner-approved policy before production wiring. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 # 2026-12-01 continuation — AUD-LIFE-003 caller-asserted materiality removed
 
 - Found that `EventLifecycleStore.observe()` and `PostgresEventLifecycleStore.observe()` trusted caller-controlled `materially_new` booleans. With a valid ClaimRegistry but a cosmetic case-only title revision, a caller could force a false DEVELOPING transition by passing `materially_new=True`; conversely, a caller could suppress a genuinely material change by passing `False`.

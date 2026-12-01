@@ -938,6 +938,7 @@ This register contains **99 unique finding IDs** in its current table; repeated 
 | AUD-LIFE-001 | MEDIUM | PARTIALLY REMEDIATED / OPEN — caller-asserted confirmation and low-level PostgreSQL terminal-state bypass blocked; exact verifier-issued ClaimRegistry and asset/evidence linkage required; typed resolution/withdrawal proof remains open |
 | AUD-LIFE-002 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46690773153`) — caller-asserted CONTRADICTED/STALE rejected; exact unchanged ClaimRegistry must prove requested material state; SQLite and PostgreSQL positive/negative paths tested |
 | AUD-LIFE-003 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46692554123`) — caller `materially_new` flag no longer trusted; adapters derive materiality from persisted latest revision under event transaction/lock; false-positive and false-negative regressions passed |
+| AUD-LIFE-004 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46694980480`) — stale age rechecked under SQLite write lock / PostgreSQL event advisory lock + row lock; aware TIMESTAMPTZ normalization covered |
 | AUD-RESEARCH-001 | MEDIUM | FIXED / EXACT PR-HEAD POSTGRESQL CI PASS (`46684002742`) — typed and legacy generic payload hashes recomputed on save/read; tamper, append-only/idempotency and fresh-process linked-package tests passed |
 | AUD-RESEARCH-002 | MEDIUM | CLOSED — DeepResearchEngine and ContentVerificationEngine require verifier-issued in-process ClaimRegistry proof + content-digest mutation check; AUD-EVID-001 remains open for source provenance authenticity |
 | AUD-LLM-001 | MEDIUM | FIXED LOCALLY / HOSTED CI PENDING — mandatory operator byte cap, bounded incremental read, Content-Length precheck and chunked overflow guard; no live provider acceptance |
@@ -9277,3 +9278,31 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - **AUD-LIFE-003: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS.**
 - AUD-LIFE-001 remains MEDIUM / PARTIALLY REMEDIATED / OPEN pending typed verifier-issued resolution/withdrawal proof. AUD-LIFE-002 is FIXED / exact PR-head CI pass.
 - No production DB, secret, deployment, merge, migration or publication used. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 416 — AUD-LIFE-004 stale-transition time-of-check/time-of-use race (1 December 2026)
+
+**Disposition: FIXED / EXACT PR-HEAD MOCKED-SAFETY AND POSTGRESQL CI PASS (`46694980480`).**
+
+### Root cause
+- Both SQLite and PostgreSQL `mark_stale()` originally read an event and checked `(now - last_updated_at) >= max_age_seconds` before entering their write transaction/lock. SQLite then wrote the transition without re-reading. PostgreSQL acquired its event advisory lock and row lock but selected only `state`, not the latest timestamp.
+- A concurrent observation could refresh `last_updated_at` after the preliminary age check but before the stale transition. The stale worker would then mark a recently refreshed event STALE based on the old timestamp.
+
+### TDD remediation
+- Added `test_mark_stale_rechecks_latest_persisted_timestamp_inside_transaction`. RED: after the preliminary read, the fixture simulates a concurrent fresh timestamp update; the old implementation still marked the event stale.
+- SQLite now rejects execution inside an already active transaction, begins `BEGIN IMMEDIATE`, reads current state and `last_updated_at` under the write lock, and recalculates age before inserting the transition.
+- PostgreSQL now performs an existence read, then obtains the event advisory lock and executes `SELECT state,last_updated_at ... FOR UPDATE`; it recalculates age from the locked row before transitioning.
+- The first hosted run exposed a type mismatch: psycopg returns timezone-aware `datetime` values for `TIMESTAMPTZ`, while `_time()` accepted strings only. Added a RED unit test and extended `_time()` to accept timezone-aware datetime objects while still rejecting naive timestamps. This also fixes the existing PostgreSQL stale-event acceptance path.
+- Added `test_postgres_mark_stale_rechecks_latest_timestamp_under_event_lock` to the isolated PostgreSQL integration suite.
+
+### Verification
+- Full local repository suite: **1,595 tests, 0 failures/errors, 86 skipped** (116.625 seconds).
+- Lifecycle modules: **48 tests, 0 failures/errors, 9 skipped**.
+- `compileall` and `git diff --check`: PASS.
+- Exact PR-head Phase 1 run `46694980480` for code commit `88d36d1` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **194 tests, OK**. Both the new race regression and existing `test_postgres_non_material_revision_does_not_reopen_stale_event` passed.
+- CMS workflow `46694980449` completed success; dependency install and mocked tests skipped because the CMS worker package was unchanged.
+
+### Remaining policy boundary
+- **AUD-LIFE-004: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS.**
+- `rg` found no production runtime call sites for `mark_stale()`; current uses are tests only. The API still accepts caller-supplied `now` and `max_age_seconds`. Before production wiring, owner must define the authoritative clock source and approved per-event-type freshness windows. No threshold was invented here.
+- AUD-LIFE-001 remains PARTIALLY REMEDIATED / OPEN for typed resolution/withdrawal proof. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, deployment, migration, secret or publication used.

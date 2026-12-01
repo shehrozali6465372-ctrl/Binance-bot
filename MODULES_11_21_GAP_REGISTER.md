@@ -1,3 +1,14 @@
+## 2026-12-01 — AUD-LIFE-004 stale-transition TOCTOU race (FIXED; EXACT PR-HEAD POSTGRESQL CI PASS)
+
+- Root cause: SQLite and PostgreSQL `mark_stale()` checked age from a record read before acquiring the write/event lock, then transitioned based only on prior state. A concurrent fresh revision could update `last_updated_at` after the check but before the transition, resulting in a false STALE state.
+- RED: SQLite test refreshed the persisted timestamp after preliminary read; old implementation still marked stale. Hosted PostgreSQL also showed psycopg returns a timezone-aware `datetime` for `TIMESTAMPTZ`, while shared `_time()` accepted only strings.
+- GREEN: SQLite `BEGIN IMMEDIATE` now precedes the authoritative state/timestamp read; PostgreSQL reads `state,last_updated_at FOR UPDATE` after acquiring the event advisory lock. Age is recomputed under lock. `_time()` accepts ISO-8601 strings and timezone-aware datetime values; naive datetimes remain rejected.
+- Final full suite **1,595 tests, 0 failures/errors, 86 skipped**; lifecycle modules **48 tests, 0 failures/errors, 9 skipped**; compileall/diff-check PASS.
+- Exact PR-head Phase 1 run `46694980480` for code commit `88d36d1` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **194 tests, OK**, including the new stale race regression and existing PostgreSQL stale lifecycle acceptance. CMS workflow `46694980449` success; package install and tests skipped because the CMS package was unchanged.
+- Disposition: AUD-LIFE-004 FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. No production runtime caller of `mark_stale()` exists currently; caller-supplied `now` and `max_age_seconds` still need owner-approved policy before production wiring.
+
+---
+
 ## 2026-12-01 — AUD-LIFE-003 caller-asserted materiality flag (FIXED; EXACT PR-HEAD POSTGRESQL CI PASS)
 
 - Root cause: both SQLite and PostgreSQL lifecycle `observe()` trusted the caller's `materially_new` boolean after verifying the source ClaimRegistry. A caller could force a cosmetic/case-only revision into DEVELOPING with `True`, or suppress a genuinely material change with `False`.
