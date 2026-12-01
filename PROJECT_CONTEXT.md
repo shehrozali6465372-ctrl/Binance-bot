@@ -1,3 +1,13 @@
+# 2026-12-01 continuation — PostgreSQL market-history multi-process acceptance PASS
+
+- Cross-process acceptance test `tests.test_layer1_postgres.PostgresLayer1StoreIntegrationTests.test_market_history_from_prior_process_produces_return_in_next_process` passed in hosted Phase 1 run `46684002742` against the workflow's isolated PostgreSQL service.
+- Verified path: process A writes a timestamped FRESH 24h baseline at 100; process A exits; process B opens a fresh PostgreSQL connection/process, retrieves the baseline, calculates a 10% 24h return for price 110, and persists its observation and analysis. This closes the isolated multi-process storage/analysis acceptance gap for AUD-MARKET-001.
+- Phase 1 run `46684002742`: mocked publication-safety PASS; isolated PostgreSQL integration PASS. CMS workflow `46684002762` completed success but dependency install and mocked tests were skipped because CMS package was unchanged.
+- Production repository variable `PERSISTENCE_BACKEND` and secret `POSTGRES_DSN` were not inspected. Therefore production scheduled execution remains unverified; workflow correctly fails closed before `main.py` if PostgreSQL is not selected or DSN is blank. No production DSN, DB, secret or workflow dispatch used.
+- AUD-MARKET-001 is now **ISOLATED MULTI-PROCESS ACCEPTANCE PASS / PRODUCTION CONFIGURATION UNVERIFIED**. AUD-EVID-003 still awaits owner-controlled CoinGecko key provisioning. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 # 2026-12-01 continuation — cross-process market history acceptance test
 
 - Added `test_market_history_from_prior_process_produces_return_in_next_process` in `tests/test_layer1_postgres.py`, commit `9b7b8e0` on PR #14.

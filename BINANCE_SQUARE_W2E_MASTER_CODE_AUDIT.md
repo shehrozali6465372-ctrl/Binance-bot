@@ -9138,7 +9138,7 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 ## Section 408 — AUD-MARKET-001 scheduled persistence guard revalidation (1 December 2026)
 
-**Disposition: CURRENT WORKFLOW FAILS CLOSED WITHOUT POSTGRESQL; OWNER CONFIGURATION AND MULTI-RUN RUNTIME ACCEPTANCE OPEN.**
+**Disposition: CURRENT WORKFLOW FAILS CLOSED WITHOUT POSTGRESQL; ISOLATED MULTI-PROCESS ACCEPTANCE PASS; OWNER PRODUCTION CONFIGURATION UNVERIFIED.**
 
 ### Revalidation and correction
 - Inspected current `.github/workflows/run_bot.yml` and the commit that introduced its guard. Commit `9426e689e19669740972ebabd6264cc16649f703` dated 26 November 2026 (`Harden scheduled workflow and scoring fallback`) added a shell guard immediately before `python main.py`:
@@ -9152,13 +9152,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 ### Tests and operational boundary
 - Re-ran `test_scheduled_workflow_refuses_ephemeral_sqlite_without_git_history_writer`, `test_live_github_actions_run_requires_postgresql_persistence`, and `test_scheduled_workflow_exposes_explicit_postgresql_backend_without_enabling_live_mode`: **3 PASS**.
 - Repository variable `PERSISTENCE_BACKEND` and secret `POSTGRES_DSN` presence were not inspected. No secret values were read, no workflow dispatched, no DB connection opened and no migration run.
-- Therefore the exact current status is: scheduled execution is intentionally blocked unless durable PostgreSQL is configured; whether that owner configuration is present and whether two scheduled invocations actually round-trip market history remain unverified.
-- **AUD-MARKET-001: DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / MULTI-RUN RUNTIME ACCEPTANCE OPEN.** Do not weaken/remove the guard or switch to SQLite artifacts as a substitute. No production DB, deployment or publication action occurred.
+- At the time of this Section 408 revalidation, the exact current status was: scheduled execution is intentionally blocked unless durable PostgreSQL is configured; owner configuration presence and cross-run history round-trip were still unverified. Section 410 subsequently closes the isolated multi-process storage/analysis acceptance gap; owner production configuration presence remains unverified.
+- **AUD-MARKET-001 after Section 410: ISOLATED MULTI-PROCESS POSTGRESQL ACCEPTANCE PASS / PRODUCTION BACKEND CONFIGURATION UNVERIFIED.** Do not weaken/remove the guard or switch to SQLite artifacts as a substitute. No production DB, deployment or publication action occurred.
 
 
-## Section 409 — AUD-MARKET-001 cross-process market history return acceptance test (1 December 2026)
+## Section 410 — AUD-MARKET-001 cross-process market history return acceptance test (1 December 2026)
 
-**Disposition: TEST ADDED IN COMMIT `9b7b8e0`; HOSTED ISOLATED POSTGRESQL ACCEPTANCE PENDING.**
+**Disposition: TEST ADDED IN COMMIT `9b7b8e0`; HOSTED ISOLATED POSTGRESQL ACCEPTANCE PASS (run `46684002742`).**
 
 ### Acceptance test added
 - `tests/test_layer1_postgres.py::test_market_history_from_prior_process_produces_return_in_next_process` creates a unique canonical asset ID and persists a 24h baseline (price 100, explicit `price=FRESH`) through `PostgresLayer1Store` in the parent process, then closes the connection.
@@ -9167,6 +9167,6 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 ### Verification and limits
 - The new test is included in `tests.test_layer1_postgres`, which is explicitly run by `.github/workflows/phase1-safety-tests.yml` against the guarded ephemeral `binance_onchain_test` PostgreSQL service. It does not use production DSN or secrets.
-- Local `tests.test_layer1_postgres`: **4 skipped** because `TEST_POSTGRES_DSN` is not configured. `compileall` and `git diff --check` PASS. Commit `9b7b8e0` pushed to PR #14; exact-head hosted acceptance pending.
+- Local `tests.test_layer1_postgres`: **4 skipped** because `TEST_POSTGRES_DSN` is not configured. `compileall` and `git diff --check` PASS. Commit `9b7b8e0` pushed to PR #14. Exact-head Phase 1 run `46684002742` completed SUCCESS: mocked-safety and isolated PostgreSQL integration jobs PASS; the new cross-process market history/10% return test passed in the isolated DB.
 - This test proves the storage/analysis path when PostgreSQL is supplied; it does not prove that the repository's production `POSTGRES_DSN` secret or `PERSISTENCE_BACKEND` variable is configured. No production settings were read or modified.
-- **AUD-MARKET-001 remains DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / MULTI-RUN RUNTIME ACCEPTANCE OPEN until hosted test passes and owner-controlled PostgreSQL configuration is confirmed.** No production DB, workflow dispatch, deployment or publication used.
+- **AUD-MARKET-001: ISOLATED MULTI-PROCESS POSTGRESQL ACCEPTANCE PASS / PRODUCTION CONFIGURATION UNVERIFIED.** The hosted test proves the storage and analysis path, but does not prove that repository variable `PERSISTENCE_BACKEND` and secret `POSTGRES_DSN` are configured in production. The scheduled workflow still fails closed until they are. No production DB, workflow dispatch, deployment or publication used.

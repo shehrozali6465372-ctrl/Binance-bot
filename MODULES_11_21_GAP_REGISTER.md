@@ -1,9 +1,9 @@
-## 2026-12-01 — AUD-MARKET-001 cross-process market history acceptance (CODED; HOSTED CI PENDING)
+## 2026-12-01 — AUD-MARKET-001 cross-process market history acceptance (HOSTED ISOLATED POSTGRESQL PASS; PRODUCTION CONFIG UNVERIFIED)
 
 - Added `test_market_history_from_prior_process_produces_return_in_next_process` to `tests/test_layer1_postgres.py` (commit `9b7b8e0`). It simulates run A persisting an explicitly FRESH timestamped baseline to PostgreSQL, closes the connection/process, then simulates run B reopening the store, reading the prior observation, calculating a 10% 24h return from a 110/100 pair, and persisting the new observation/analysis.
 - This validates both durable cross-process read and the actual `MarketAnalysisEngine` timestamped baseline calculation in a fresh process. The test is included in the hosted Phase 1 workflow's `tests.test_layer1_postgres` module.
-- Local execution is skipped because `TEST_POSTGRES_DSN` is absent (4 tests skipped in that module). Compileall and diff-check PASS. Exact-head hosted PostgreSQL CI for `9b7b8e0` is pending.
-- Disposition: AUD-MARKET-001 DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / MULTI-RUN RUNTIME ACCEPTANCE OPEN until hosted acceptance passes. No production DB or secret accessed.
+- Local execution is skipped because `TEST_POSTGRES_DSN` is absent (4 tests skipped in that module). Compileall and diff-check PASS. Exact-head Phase 1 run `46684002742` completed SUCCESS; the cross-process market-history/10% return test passed against isolated PostgreSQL.
+- Disposition: AUD-MARKET-001 ISOLATED MULTI-PROCESS POSTGRESQL ACCEPTANCE PASS / PRODUCTION CONFIGURATION UNVERIFIED. The workflow remains fail-closed until the owner configures the PostgreSQL backend/DSN. No production DB or secret accessed.
 
 ---
 
@@ -13,7 +13,7 @@
 - Current effect: scheduled market collection does not start unless durable PostgreSQL is selected/configured. When configured, runtime routes Layer 1 persistence through `PostgresLayer1Store`. This preserves fail-closed behavior; the remaining blocker is owner-controlled DSN/backend provisioning and end-to-end multi-run acceptance, not a current SQLite history-loss loop.
 - Workflow remains `DRY_RUN=1` and `PUBLISHER_ENABLED=0`. Repository variable/secret presence was not inspected; no secret values, workflow dispatch, DB connection or migration used.
 - Targeted tests for workflow guard, live GitHub Actions PostgreSQL requirement and explicit PostgreSQL env wiring: **3 PASS**.
-- Disposition: AUD-MARKET-001 DURABLE BACKEND REQUIRED / SCHEDULE FAIL-CLOSED UNTIL CONFIGURED / RUNTIME ACCEPTANCE OPEN. Do not remove or bypass the guard.
+- Disposition after Section 410: isolated cross-process PostgreSQL history/analysis acceptance PASS. Production backend configuration remains UNVERIFIED; schedule continues to fail closed unless `PERSISTENCE_BACKEND=postgresql` and a non-empty `POSTGRES_DSN` are supplied. Do not remove or bypass the guard.
 
 ---
 
