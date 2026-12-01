@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only acceptance audit for Module 9 association-table PostgreSQL roles.
+"""Read-only acceptance audit for Layer 1 and publication PostgreSQL roles.
 
 Requires explicit migration-owner and application-role names. It never grants,
 revokes, alters ownership, applies migrations, or mutates database state.
@@ -14,9 +14,43 @@ ASSOCIATION_TABLES = (
     "layer1_onchain_project_domain_associations",
     "layer1_onchain_project_domain_association_events",
 )
+PUBLICATION_TABLES = (
+    "publication_attempts",
+    "publication_authorizations",
+    "publication_quota_reservations",
+    "publication_media_upload_intents",
+    "publication_media_upload_receipts",
+    "publication_acceptance_receipts",
+    "posts",
+    "post_analytics",
+)
+LEASE_TABLES = ("layer1_onchain_worker_leases", "layer1_run_lease")
+LEASE_DELETE_ALLOWED = set(LEASE_TABLES)
+AUDIT_TABLES = ASSOCIATION_TABLES + PUBLICATION_TABLES + LEASE_TABLES + ("layer1_runs", "layer1_schema_migrations")
+AUDIT_SEQUENCES = (
+    "content_draft_validation_sequence_seq", "layer1_event_transitions_transition_id_seq",
+    "metrics_id_seq", "post_analytics_id_seq", "posts_id_seq",
+    "publication_attempts_id_seq", "runs_id_seq", "visual_validation_sequence_seq",
+)
+REQUIRED_TABLE_PRIVILEGES = {
+    **{name: {"SELECT", "INSERT"} for name in ASSOCIATION_TABLES},
+    "publication_attempts": {"SELECT", "INSERT", "UPDATE"},
+    "publication_authorizations": {"SELECT", "INSERT"},
+    "publication_quota_reservations": {"SELECT", "INSERT", "UPDATE"},
+    "publication_media_upload_intents": {"SELECT", "INSERT", "UPDATE"},
+    "publication_media_upload_receipts": {"SELECT", "INSERT"},
+    "publication_acceptance_receipts": {"SELECT", "INSERT"},
+    "posts": {"SELECT", "INSERT"},
+    "post_analytics": {"SELECT", "INSERT"},
+    "layer1_onchain_worker_leases": {"SELECT", "INSERT", "UPDATE", "DELETE"},
+    "layer1_run_lease": {"SELECT", "INSERT", "DELETE"},
+    "layer1_runs": {"SELECT", "INSERT", "UPDATE"},
+    "layer1_schema_migrations": {"SELECT"},
+}
 
 
 def audit_association_role_boundary(connection, *, migration_role: str, application_role: str):
+    """Audit ownership and excessive privileges across publication + on-chain tables."""
     if not isinstance(migration_role, str) or not migration_role.strip():
         raise ValueError("an explicit migration-owner role is required")
     if not isinstance(application_role, str) or not application_role.strip():
@@ -39,24 +73,36 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         "SELECT pg_has_role(%s, %s, 'MEMBER') AS is_member",
         (application_role, migration_role),
     ).fetchone()["is_member"]
+    schema_privileges = connection.execute(
+        "SELECT has_schema_privilege(%s, current_schema(), 'USAGE') AS can_usage, "
+        "has_schema_privilege(%s, current_schema(), 'CREATE') AS can_create",
+        (application_role, application_role),
+    ).fetchone()
+    schema_usage = schema_privileges["can_usage"]
+    schema_create = schema_privileges["can_create"]
 
     rows = connection.execute(
         """SELECT c.relname AS table_name,
                   pg_get_userbyid(c.relowner) AS owner,
+                  has_table_privilege(%s, c.oid, 'SELECT') AS can_select,
+                  has_table_privilege(%s, c.oid, 'INSERT') AS can_insert,
                   has_table_privilege(%s, c.oid, 'UPDATE') AS can_update,
                   has_table_privilege(%s, c.oid, 'DELETE') AS can_delete,
-                  has_table_privilege(%s, c.oid, 'TRUNCATE') AS can_truncate
+                  has_table_privilege(%s, c.oid, 'TRUNCATE') AS can_truncate,
+                  has_table_privilege(%s, c.oid, 'REFERENCES') AS can_references,
+                  has_table_privilege(%s, c.oid, 'TRIGGER') AS can_trigger
            FROM pg_class c
            JOIN pg_namespace n ON n.oid = c.relnamespace
            WHERE n.nspname = current_schema()
              AND c.relkind IN ('r', 'p')
              AND c.relname = ANY(%s)
            ORDER BY c.relname""",
-        (application_role, application_role, application_role, list(ASSOCIATION_TABLES)),
+        (application_role, application_role, application_role, application_role,
+         application_role, application_role, application_role, list(AUDIT_TABLES)),
     ).fetchall()
     by_name = {row["table_name"]: dict(row) for row in rows}
     findings = []
-    for table in ASSOCIATION_TABLES:
+    for table in AUDIT_TABLES:
         row = by_name.get(table)
         if row is None:
             findings.append({"table": table, "status": "MISSING_TABLE"})
@@ -64,33 +110,95 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         violations = []
         if row["owner"] != migration_role:
             violations.append("OWNER_NOT_MIGRATION_ROLE")
-        if row["can_update"]:
-            violations.append("APPLICATION_ROLE_CAN_UPDATE")
-        if row["can_delete"]:
+        actual = {privilege for privilege, key in (
+            ("SELECT", "can_select"), ("INSERT", "can_insert"),
+            ("UPDATE", "can_update"), ("DELETE", "can_delete"),
+        ) if row[key]}
+        missing_privileges = sorted(REQUIRED_TABLE_PRIVILEGES[table] - actual)
+        if missing_privileges:
+            violations.append("MISSING_REQUIRED_PRIVILEGES:" + ",".join(missing_privileges))
+        if row["can_delete"] and table not in LEASE_DELETE_ALLOWED:
             violations.append("APPLICATION_ROLE_CAN_DELETE")
         if row["can_truncate"]:
             violations.append("APPLICATION_ROLE_CAN_TRUNCATE")
+        if row["can_references"]:
+            violations.append("APPLICATION_ROLE_CAN_REFERENCES")
+        if row["can_trigger"]:
+            violations.append("APPLICATION_ROLE_CAN_CREATE_TRIGGER")
+        if table in ASSOCIATION_TABLES and row["can_update"]:
+            violations.append("APPLICATION_ROLE_CAN_UPDATE_APPEND_ONLY_ASSOCIATION")
         findings.append({
             "table": table,
             "owner": row["owner"],
+            "required_privileges": sorted(REQUIRED_TABLE_PRIVILEGES[table]),
+            "application_privileges": sorted(actual),
+            "application_can_select": bool(row["can_select"]),
+            "application_can_insert": bool(row["can_insert"]),
             "application_can_update": bool(row["can_update"]),
             "application_can_delete": bool(row["can_delete"]),
             "application_can_truncate": bool(row["can_truncate"]),
+            "application_can_references": bool(row["can_references"]),
+            "application_can_trigger": bool(row["can_trigger"]),
             "violations": violations,
             "status": "PASS" if not violations else "FAIL",
         })
+
+    sequence_rows = connection.execute(
+        """SELECT c.relname AS sequence_name,
+                  pg_get_userbyid(c.relowner) AS owner,
+                  has_sequence_privilege(%s, c.oid, 'USAGE') AS can_usage,
+                  has_sequence_privilege(%s, c.oid, 'SELECT') AS can_select,
+                  has_sequence_privilege(%s, c.oid, 'UPDATE') AS can_update
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = current_schema() AND c.relkind = 'S'
+           ORDER BY c.relname""",
+        (application_role, application_role, application_role),
+    ).fetchall()
+    sequence_by_name = {row["sequence_name"]: dict(row) for row in sequence_rows}
+    sequences = []
+    for sequence_name in AUDIT_SEQUENCES:
+        row = sequence_by_name.get(sequence_name)
+        if row is None:
+            sequences.append({"sequence": sequence_name, "status": "MISSING_SEQUENCE"})
+            continue
+        violations = []
+        if row["owner"] != migration_role:
+            violations.append("OWNER_NOT_MIGRATION_ROLE")
+        if not row["can_usage"]:
+            violations.append("APPLICATION_ROLE_MISSING_SEQUENCE_USAGE")
+        if not row["can_select"]:
+            violations.append("APPLICATION_ROLE_MISSING_SEQUENCE_SELECT")
+        if row["can_update"]:
+            violations.append("APPLICATION_ROLE_CAN_SET_SEQUENCE_VALUE")
+        sequences.append({
+            "sequence": row["sequence_name"], "owner": row["owner"],
+            "application_can_usage": bool(row["can_usage"]),
+            "application_can_select": bool(row["can_select"]),
+            "application_can_update": bool(row["can_update"]),
+            "violations": violations, "status": "PASS" if not violations else "FAIL",
+        })
+
     if can_assume_owner:
         findings.append({"status": "FAIL", "violation": "APPLICATION_ROLE_IS_MEMBER_OF_MIGRATION_OWNER"})
-    passed = len(findings) == len(ASSOCIATION_TABLES) and all(
-        item.get("status") == "PASS" for item in findings
-    ) and not can_assume_owner
+    if schema_create:
+        findings.append({"status": "FAIL", "violation": "APPLICATION_ROLE_CAN_CREATE_IN_SCHEMA"})
+    passed = (
+        len([item for item in findings if "table" in item]) == len(AUDIT_TABLES)
+        and all(item.get("status") == "PASS" for item in findings)
+        and all(item["status"] == "PASS" for item in sequences)
+        and not can_assume_owner and schema_usage and not schema_create
+    )
     return {
         "mode": "READ_ONLY_ROLE_ACCEPTANCE_AUDIT",
         "migration_role": migration_role,
         "application_role": application_role,
         "application_is_member_of_migration_role": bool(can_assume_owner),
+        "application_can_use_schema": bool(schema_usage),
+        "application_can_create_in_schema": bool(schema_create),
         "status": "PASS" if passed else "FAIL",
         "tables": findings,
+        "sequences": sequences,
     }
 
 
