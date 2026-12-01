@@ -1,3 +1,13 @@
+## 2026-12-01 — AUD-MARKET-005 freshness enforcement for every reported field (FIXED IN CODE; HOSTED CI PENDING)
+
+- Root cause: the market analysis engine required explicit `FRESH` for price, but it still emitted provider-reported `change_24h` whenever a numeric value existed and calculated volume-to-market-cap turnover whenever volume/cap numbers existed. Stale/UNKNOWN non-price fields could therefore be represented as current facts despite fresh price.
+- Fix: added `_fresh_field()` requiring a non-null field value and `freshness_by_field[field] == "FRESH"`. `change_24h` is emitted only when fresh; turnover proxy is calculated only when both `volume_24h` and `market_cap` are fresh and cap is positive. Missing/stale/unknown fields remain explicit unknowns. Bumped `ANALYSIS_VERSION` to `market-analysis-v5`.
+- Regressions `test_stale_change_and_volume_fields_are_not_reported_as_current_facts` and `test_stale_market_cap_is_not_used_in_turnover_proxy` failed before the fix and pass after.
+- Verification combined with AUD-MARKET-002/003/004: focused market/foundation/PostgreSQL batch **126 tests, 123 passed, 3 skipped**; full suite **1,582 tests, 0 failures/errors, 82 skipped** (107.951s); compileall and diff-check PASS. Local PostgreSQL tests skip because `TEST_POSTGRES_DSN` is absent. Prior exact PR-head CI run `46681533050` passed mocked-safety and isolated PostgreSQL acceptance for preceding code; latest code `48852e0` hosted CI pending.
+- Disposition: AUD-MARKET-005 FIXED IN CODE / HOSTED CI PENDING. AUD-MARKET-001 remains MEDIUM / OPEN for durable cross-run history. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 ## 2026-12-01 — AUD-MARKET-004 explicit freshness attestation (FIXED IN CODE; HOSTED CI PENDING)
 
 - Root cause: `MarketAnalysisEngine._fresh_price()` rejected explicit STALE/UNKNOWN/UNAVAILABLE states but accepted missing `freshness_by_field["price"]` when a numeric price existed. The same missing-metadata baseline could be selected by `_return()`. A caller-built/incompletely restored record could therefore be treated as fresh without a freshness attestation.

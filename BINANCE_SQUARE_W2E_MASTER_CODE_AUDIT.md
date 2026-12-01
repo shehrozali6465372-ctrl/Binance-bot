@@ -9105,3 +9105,32 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - AUD-MARKET-001: MEDIUM / OPEN; durable cross-run market history and multi-run acceptance still require an approved persistence backend/configuration.
 - AUD-EVID-003: PARTIALLY REMEDIATED / OPEN pending owner-controlled production CoinGecko signer-key/allowlist provisioning.
 - Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secrets, live provider request, deployment, merge or publication used.
+
+
+## Section 407 — AUD-MARKET-005 freshness enforcement for all market facts (1 December 2026)
+
+**Disposition: FIXED IN CODE COMMIT `48852e0`; FULL LOCAL SUITE PASS; EXACT-HEAD HOSTED CI PENDING.**
+
+### Root cause
+- `MarketAnalysisEngine` required explicit `FRESH` for current price, but `provider_reported_change_24h_pct` was populated whenever `change_24h` was non-null, and `volume_to_market_cap_ratio_pct` was calculated whenever numeric volume and market cap were present. Field freshness for those independent values was not enforced.
+- Consequently, a fresh price could coexist with a stale/unknown 24h change, volume or market cap and the engine could still describe the stale value as a current fact or use it in the turnover proxy.
+
+### TDD fix
+- Added `test_stale_change_and_volume_fields_are_not_reported_as_current_facts` and `test_stale_market_cap_is_not_used_in_turnover_proxy`. Both failed before the fix: stale `change_24h` was emitted and stale volume/cap produced a 20% turnover ratio.
+- Added shared `_fresh_field()` predicate: a field is usable only when the value is non-null and `freshness_by_field[field_name] == "FRESH"`. `_fresh_price()` delegates to it. Provider-reported change requires fresh `change_24h`; turnover requires fresh volume and market cap and a positive cap. Otherwise outputs remain `None` and unknowns explicitly state freshness is missing/invalid.
+- Bumped `ANALYSIS_VERSION` to `market-analysis-v5`. Existing full-input analysis fingerprint, benchmark quote alignment and price-freshness rules remain in force.
+
+### Verification
+- Both regressions RED before fix, GREEN after; market-analysis module **14 PASS**.
+- Combined market/foundation/PostgreSQL batch: **126 tests, 123 passed, 3 skipped** (local PostgreSQL DSN absent).
+- Full repository suite: **1,582 tests, 0 failures/errors, 82 skipped** (107.951 seconds). Compileall and `git diff --check` PASS.
+- Code commit `48852e0` pushed to PR #14. Prior exact PR-head run `46681533050` passed mocked-safety and isolated PostgreSQL acceptance for preceding code including explicit price freshness; exact-head CI for `48852e0` pending.
+
+### Remaining status
+- AUD-MARKET-005: FIXED IN CODE / HOSTED CI PENDING.
+- AUD-MARKET-004: FIXED IN CODE / exact PR-head CI PASS (`46681533050`).
+- AUD-MARKET-003: FIXED IN CODE / exact-head hosted CI PASS (`46680363599`).
+- AUD-MARKET-002: FIXED IN CODE / exact-head hosted CI PASS (`46679521156`).
+- AUD-MARKET-001: MEDIUM / OPEN; durable cross-run history and multi-run acceptance still require an approved persistence backend/configuration.
+- AUD-EVID-003: PARTIALLY REMEDIATED / OPEN pending owner-controlled production CoinGecko signer-key/allowlist provisioning.
+- Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secret, live provider request, deployment, merge or publication used.

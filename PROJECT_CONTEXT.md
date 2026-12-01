@@ -1,3 +1,14 @@
+# 2026-12-01 continuation — Module 2 freshness coverage completion
+
+- Latest code commit `48852e0` (`fix(market): gate all reported fields on freshness`) pushed to PR #14 branch `layer-1/module9-onchain-continuation`; it follows `4a831fc` (full input analysis fingerprint), `1584049` (benchmark timestamp alignment) and `2ad53bf` (explicit price freshness).
+- AUD-MARKET-005: `MarketAnalysisEngine` previously consumed numeric `change_24h`, `volume_24h` and `market_cap` without requiring their own field-level freshness to be `FRESH`. A stale reported percentage could be described as current, and stale volume/cap could feed the turnover proxy, even when price freshness was valid.
+- Fix: shared `_fresh_field()` predicate requires a non-null value and exact `FRESH` metadata. Provider-reported change requires fresh `change_24h`; turnover ratio requires fresh `volume_24h` and `market_cap`. Missing/stale/unknown fields remain explicit unknowns. Analysis version is now `market-analysis-v5`.
+- TDD: stale change/volume and stale market-cap regressions both failed before the fix and pass after. Focused market/foundation/PostgreSQL batch: **126 tests, 123 passed, 3 skipped**. Full suite: **1,582 tests, 0 failures/errors, 82 skipped** (107.951 seconds). Compileall and diff-check PASS.
+- Prior exact PR-head CI run `46681533050` passed mocked-safety and isolated PostgreSQL acceptance for the preceding freshness-price code. Latest commit `48852e0` exact-head hosted CI is pending. PR #14 remains OPEN / DRAFT / UNMERGED.
+- AUD-MARKET-001 remains MEDIUM / OPEN for durable cross-run history. AUD-EVID-003 remains PARTIALLY REMEDIATED / OPEN pending owner-controlled production signer-key provisioning. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secrets, provider calls, deployment or publication used.
+
+---
+
 # 2026-12-01 continuation — Module 2 market freshness hardening
 
 - Latest code commit `2ad53bf` (`fix(market): require explicit fresh price evidence`) pushed to PR #14 branch `layer-1/module9-onchain-continuation`; preceding Module 2 commits `4a831fc` (analysis-input fingerprint) and `1584049` (benchmark timestamp alignment) remain in the same PR.
