@@ -8928,3 +8928,13 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Continue on existing PR #14 branch only. No live provider, production DB, migration, Render deployment, Binance publishing or merge.
 - Follow-up full local regression after event/receipt keyset work and SQLite index addition: **1,626 tests, 0 failures/errors, 89 skipped**; `git diff --check` PASS. Hosted isolated PostgreSQL migration/index acceptance is pending the next PR-head CI run.
 - Focused on-chain verification after final event/receipt changes: **548 tests, 0 failures/errors, 29 skipped**; full repository suite: **1,626 tests, 0 failures/errors, 89 skipped**. PostgreSQL runtime remains DSN-gated locally; hosted isolated PostgreSQL CI must verify migration 0010 and new JSONB/composite keyset queries.
+
+
+# CONTINUATION OVERRIDE — 2026-12-02 (AUD-ONCHAIN-107 reorg scan batching)
+
+- Reorg invalidation now reads the affected scope's pending page material through exclusive `page_id` batches of 100 in SQLite and PostgreSQL, inside the existing transaction and per-scope lock. It advances over all scanned pages and no longer `fetchall()`s the entire scope's page history.
+- Added SQLite scope/page expression index and additive PostgreSQL migration `0011_onchain_reorg_page_keyset_index.sql` (`scope_identity,page_id`). PostgreSQL row locks are retained; same-scope advisory lock prevents concurrent commits during scan. SQLite is called under existing immediate transaction.
+- Added a SQLite 237-page reorg regression and a real disposable PostgreSQL integration test for 237 pages and lifecycle inserts. Hosted CI must validate migration 0011 and real PG execution. No production or persistent DB migration.
+- AUD-ONCHAIN-107 remains open because accepted-event-key and deduplication structures remain history-sized, legacy list wrappers still materialize results, and operational backlog/retention/alert policy needs owner approval. Module 9 remains NO-GO.
+- Focused on-chain suite after reorg keyset batching: **550 tests, 0 failures/errors, 30 skipped**. Hosted isolated PostgreSQL CI must validate migration 0011 and the real 237-page reorg integration.
+- Final local regression after reorg batching: full repository suite **1,629 tests, 0 failures/errors, 90 skipped**; focused on-chain suite **550 tests, 0 failures/errors, 30 skipped**. PostgreSQL integration remains hosted disposable-CI-gated.

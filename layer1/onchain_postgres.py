@@ -1116,47 +1116,60 @@ class PostgresOnChainIngestionStore:
         self, network_id: str, provider: str, scope: str, block_number: int,
         canonical_block_hash: str,
     ) -> int:
-        rows = self.conn.execute(
-            """SELECT p.page_id, p.page_material_json
-               FROM layer1_onchain_ingestion_pages AS p
-               LEFT JOIN layer1_onchain_ingestion_page_acceptance_lifecycle AS l ON l.page_id=p.page_id
-               WHERE p.scope_identity=%s AND l.page_id IS NULL FOR UPDATE OF p""",
-            (self._jsonb([network_id, provider, scope]),),
-        ).fetchall()
         invalidated = 0
-        for page_id, material in rows:
-            affected = []
-            for field, height_field, kind in (
-                ("canonical_blocks", "block_number", "CANONICAL_BLOCK"),
-                ("canonical_slots", "slot", "CANONICAL_SLOT"),
-                ("events", "block_number", "TRANSFER_EVENT"),
-                ("provider_observations", "block_height", "PROVIDER_OBSERVATION"),
-            ):
-                for item in material.get(field, []) if isinstance(material, dict) else []:
-                    if (not isinstance(item, dict) or item.get("network_id") != network_id
-                            or item.get("provider") != provider or item.get("scope") != scope
-                            or item.get(height_field) != block_number):
-                        continue
-                    old_hash = item.get("block_hash")
-                    if old_hash is None and kind == "CANONICAL_SLOT":
-                        old_hash = "SKIPPED"
-                    if old_hash != canonical_block_hash:
-                        affected.append({
-                            "kind": kind, "network_id": network_id, "provider": provider,
-                            "scope": scope, "height": block_number,
-                            "canonical_block_hash": old_hash,
-                            "current_canonical_hash": canonical_block_hash,
-                        })
-            if affected:
-                self.conn.execute(
-                    """INSERT INTO layer1_onchain_ingestion_page_acceptance_lifecycle
-                       (page_id, status, reason_code, affected_evidence_json)
-                       VALUES (%s, 'INVALIDATED', 'CANONICAL_EVIDENCE_REORGED', %s)
-                       ON CONFLICT(page_id) DO NOTHING""",
-                    (page_id, self._jsonb(affected)),
-                )
-                invalidated += 1
-        return invalidated
+        after_page_id = None
+        while True:
+            query = """SELECT p.page_id, p.page_material_json
+                       FROM layer1_onchain_ingestion_pages AS p
+                       LEFT JOIN layer1_onchain_ingestion_page_acceptance_lifecycle AS l ON l.page_id=p.page_id
+                       WHERE p.scope_identity=%s AND l.page_id IS NULL"""
+            params: list[Any] = [self._jsonb([network_id, provider, scope])]
+            if after_page_id is not None:
+                query += " AND p.page_id > %s"
+                params.append(after_page_id)
+            query += " ORDER BY p.page_id LIMIT %s FOR UPDATE OF p"
+            params.append(DEFAULT_ONCHAIN_READ_PAGE_SIZE)
+            rows = self.conn.execute(query, params).fetchall()
+            if not rows:
+                return invalidated
+            for page_id, material in rows:
+                affected = []
+                for field, height_field, kind in (
+                    ("canonical_blocks", "block_number", "CANONICAL_BLOCK"),
+                    ("canonical_slots", "slot", "CANONICAL_SLOT"),
+                    ("events", "block_number", "TRANSFER_EVENT"),
+                    ("provider_observations", "block_height", "PROVIDER_OBSERVATION"),
+                ):
+                    for item in material.get(field, []) if isinstance(material, dict) else []:
+                        if (not isinstance(item, dict) or item.get("network_id") != network_id
+                                or item.get("provider") != provider or item.get("scope") != scope
+                                or item.get(height_field) != block_number):
+                            continue
+                        old_hash = item.get("block_hash")
+                        if old_hash is None and kind == "CANONICAL_SLOT":
+                            old_hash = "SKIPPED"
+                        if old_hash != canonical_block_hash:
+                            affected.append({
+                                "kind": kind, "network_id": network_id, "provider": provider,
+                                "scope": scope, "height": block_number,
+                                "canonical_block_hash": old_hash,
+                                "current_canonical_hash": canonical_block_hash,
+                            })
+                if affected:
+                    self.conn.execute(
+                        """INSERT INTO layer1_onchain_ingestion_page_acceptance_lifecycle
+                           (page_id, status, reason_code, affected_evidence_json)
+                           VALUES (%s, 'INVALIDATED', 'CANONICAL_EVIDENCE_REORGED', %s)
+                           ON CONFLICT(page_id) DO NOTHING""",
+                        (page_id, self._jsonb(affected)),
+                    )
+                    invalidated += 1
+            next_after = rows[-1][0]
+            if next_after == after_page_id:
+                raise RuntimeError("reorg page invalidation keyset did not advance")
+            after_page_id = next_after
+            if len(rows) < DEFAULT_ONCHAIN_READ_PAGE_SIZE:
+                return invalidated
 
     def get_page_acceptance(self, cursor_key: str, page_id: str) -> Optional[dict]:
         row = self.conn.execute(

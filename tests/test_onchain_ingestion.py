@@ -1824,3 +1824,54 @@ class OnChainReceiptPageIteratorTests(unittest.TestCase):
         key = "alchemy:bnb:receipt-list-compat"
         expected = tuple(self.add_receipt_page(key, index) for index in range(2))
         self.assertEqual(self.store.list_page_receipts(key), expected)
+
+
+class OnChainReorgPageKeysetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = OnChainIngestionStore(os.path.join(self.tmp.name, "reorg-pages.sqlite3"))
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_reorg_invalidation_scans_more_than_one_batch_without_skipping_pages(self):
+        import hashlib
+        network, provider, scope = "bnb-smart-chain-mainnet", "alchemy", "contract:scope"
+        for index in range(237):
+            page_id = f"reorg-page-{index:04d}"
+            material = {"canonical_blocks": [{
+                "network_id": network, "provider": provider, "scope": scope,
+                "block_number": 42, "block_hash": "a" * 64,
+            }]}
+            material_json = self.store._canonical(material)
+            self.store.conn.execute(
+                """INSERT INTO layer1_onchain_ingestion_pages
+                   (page_id, cursor_key, scope_identity_json, page_material_json,
+                    receipt_sha256, receipts_json, created_at)
+                   VALUES (?, ?, ?, ?, ?, '[]', ?)""",
+                (page_id, "reorg-cursor", json.dumps([network, provider, scope]),
+                 material_json, hashlib.sha256(b"[]").hexdigest(),
+                 f"2026-12-01T00:00:{index % 60:02d}+00:00"),
+            )
+        self.store.conn.commit()
+
+        self.store.conn.execute("BEGIN IMMEDIATE")
+        invalidated = self.store._invalidate_page_acceptances_for_reorg(
+            network, provider, scope, 42, "b" * 64, "2026-12-02T00:00:00+00:00",
+        )
+        self.store.conn.commit()
+
+        self.assertEqual(invalidated, 237)
+        first = self.store.list_invalidated_page_acceptances(limit=100)
+        second = self.store.list_invalidated_page_acceptances(
+            limit=100, after_page_id=first[-1]["page_id"],
+        )
+        third = self.store.list_invalidated_page_acceptances(
+            limit=100, after_page_id=second[-1]["page_id"],
+        )
+        self.assertEqual(len(first) + len(second) + len(third), 237)
+        indexes = {row[1] for row in self.store.conn.execute(
+            "PRAGMA index_list(layer1_onchain_ingestion_pages)"
+        ).fetchall()}
+        self.assertIn("idx_onchain_ingestion_pages_scope_page_id", indexes)

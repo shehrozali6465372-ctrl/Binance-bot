@@ -830,6 +830,50 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             allow_recanonicalized=allow_recanonicalized,
         )
 
+    def test_real_postgres_reorg_invalidation_scans_scope_in_bounded_keyset_batches(self):
+        import hashlib
+        from uuid import uuid4
+        from psycopg.types.json import Jsonb
+
+        network, provider, scope = self.identity
+        cursor_key = "reorg-keyset-" + uuid4().hex
+        receipt_sha = hashlib.sha256(b"[]").hexdigest()
+        with self.store.conn.transaction():
+            self.store.conn.execute(
+                """INSERT INTO layer1_onchain_ingestion_checkpoints
+                   (cursor_key, network_id, provider, scope, cursor_json, revision)
+                   VALUES (%s,%s,%s,%s,%s,0)""",
+                (cursor_key, network, provider, scope, Jsonb({"seed": True})),
+            )
+            for index in range(237):
+                material = {"canonical_blocks": [{
+                    "network_id": network, "provider": provider, "scope": scope,
+                    "block_number": 100, "block_hash": "a" * 64,
+                }]}
+                self.store.conn.execute(
+                    """INSERT INTO layer1_onchain_ingestion_pages
+                       (page_id, cursor_key, scope_identity, page_material_json,
+                        receipt_sha256, receipts_json)
+                       VALUES (%s,%s,%s,%s,%s,%s)""",
+                    (f"{cursor_key}-{index:04d}", cursor_key, Jsonb([network, provider, scope]),
+                     Jsonb(material), receipt_sha, Jsonb([])),
+                )
+            self.store.conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                ("\x1f".join((network, provider, scope)),),
+            )
+            invalidated = self.store._invalidate_page_acceptances_for_reorg(
+                network, provider, scope, 100, "b" * 64,
+            )
+        self.assertEqual(invalidated, 237)
+        count = self.store.conn.execute(
+            """SELECT count(*) FROM layer1_onchain_ingestion_page_acceptance_lifecycle l
+               JOIN layer1_onchain_ingestion_pages p ON p.page_id=l.page_id
+               WHERE p.cursor_key=%s""",
+            (cursor_key,),
+        ).fetchone()[0]
+        self.assertEqual(count, 237)
+
     def test_real_postgres_event_keyset_pages_are_exclusive_and_stable(self):
         from dataclasses import asdict, replace
         from layer1.onchain_ingestion import OnChainIngestionStore
@@ -877,6 +921,12 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                  AND indexname='idx_onchain_transfer_event_keyset'"""
         ).fetchone()
         self.assertEqual(event_keyset_index[0], "idx_onchain_transfer_event_keyset")
+        reorg_keyset_index = self.store.conn.execute(
+            """SELECT indexname FROM pg_indexes
+               WHERE schemaname=current_schema()
+                 AND indexname='idx_onchain_ingestion_pages_scope_page_id'"""
+        ).fetchone()
+        self.assertEqual(reorg_keyset_index[0], "idx_onchain_ingestion_pages_scope_page_id")
         lifecycle_fk = self.store.conn.execute(
             """SELECT confrelid::regclass::text FROM pg_constraint
                WHERE conrelid='layer1_onchain_ingestion_page_acceptance_lifecycle'::regclass

@@ -3234,3 +3234,12 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - See Master Audit Section 430. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
 - Follow-up full local regression after event/receipt keyset and SQLite index changes: **1,626 tests, 0 failures/errors, 89 skipped**; SQLite event keyset index test passes. Hosted isolated PostgreSQL migration/index and actual composite keyset test pending after push.
 - Final focused on-chain suite after event/receipt/index changes: **548 tests, 0 failures/errors, 29 skipped**; full repository suite **1,626 tests, 0 failures/errors, 89 skipped**. PostgreSQL runtime remains hosted-CI-gated.
+
+
+## 2026-12-02 — AUD-ONCHAIN-107 reorg page keyset batching (PARTIAL / OPEN)
+
+- Reorg invalidation now fetches affected scope pages in 100-row keyset batches under the existing per-scope transaction/lock, rather than materializing all scope page material in one query. Added SQLite expression index and PostgreSQL migration `0011_onchain_reorg_page_keyset_index.sql`.
+- Added SQLite 237-page reorg regression and hosted disposable PostgreSQL 237-page integration test verifying all lifecycle invalidations. PostgreSQL migration test verifies index 0011.
+- Remaining: accepted-event-key and deduplication memory remains history-sized; legacy list wrappers materialize full outputs; owner policy and snapshot semantics remain open. No production DB migration/live provider operation. See Master Audit Section 431.
+- Focused on-chain suite after reorg keyset changes: **550 tests, 0 failures/errors, 30 skipped**; hosted PostgreSQL migration 0011 and real reorg integration remain pending.
+- Final local regression after reorg keyset changes: full repository suite **1,629 tests, 0 failures/errors, 90 skipped**; focused on-chain suite **550 tests, 0 failures/errors, 30 skipped**; compileall/diff check PASS.
