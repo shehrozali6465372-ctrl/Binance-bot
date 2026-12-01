@@ -8512,7 +8512,8 @@ AUD-ONCHAIN-031 is **REMEDIATED LOCALLY / HOSTED ACCEPTANCE PENDING**. This cont
 - The EVM worker independently repeats the same supported-standard restriction at its mapping boundary before provider work.
 - Existing regressions `test_evm_token_mapping_rejects_unsupported_token_standard` and `test_worker_rejects_non_erc20_mapping_standard` cover shared validator and worker boundaries. The full `tests.test_onchain_intelligence` suite passed (**48 tests**); the EVM worker/provider suites passed (**165 tests**).
 - No code change was required in this reconciliation; no mapping data, database, provider, migration, secret or runtime activation was changed.
-- AUD-ONCHAIN-013 is **REMEDIATED IN CURRENT LOCAL BRANCH / HOSTED ACCEPTANCE PENDING**. This only closes decoder/token-standard semantic mismatch; it does not close source authority/freshness (AUD-ONCHAIN-002), provider authenticity or Module 9 production activation. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+- Exact PR-head Phase 1 run `46700794473` explicitly passed `test_worker_rejects_non_erc20_mapping_standard` and `test_evm_token_mapping_rejects_unsupported_token_standard` in the full mocked-safety suite.
+- AUD-ONCHAIN-013 is **FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS**. This only closes decoder/token-standard semantic mismatch; it does not close source authority/freshness (AUD-ONCHAIN-002), provider authenticity, page-to-record authenticity or Module 9 production activation. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
 
 ## Section 406 — AUD-M14-003 block caller-forged PROCEED at both persistence adapters (2026-11-30)
 
@@ -9416,3 +9417,12 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - The exact PR-head mocked suite explicitly passed `test_one_shot_main_passes_the_constructed_hot_search_engine_to_run_once`. The regression captures the object constructed by `main()` and asserts that the same instance is passed by identity as `hot_search_engine` to `run_once()`.
 - This closes the one-shot entrypoint omission only. It does not establish current CoinGecko Trending coverage/availability, provider freshness or source provenance quality, nor does it turn trend signals into event proof. M5 remains PARTIAL.
 - No live trend provider call or publication was made.
+
+
+## Addendum — AUD-ONCHAIN-013 exact PR-head EVM token-standard verification (1 December 2026)
+
+**Disposition: FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS (`46700794473`).**
+
+- Exact PR-head full mocked-safety suite passed `test_evm_token_mapping_rejects_unsupported_token_standard` and `test_worker_rejects_non_erc20_mapping_standard`.
+- Shared EVM mapping validation and the EVM ingestion worker both reject non-ERC-20 standards before the ERC-20 `Transfer` decoder/provider path. This closes the declared-standard/decoder semantic mismatch only.
+- AUD-ONCHAIN-002 source authority/freshness, AUD-ONCHAIN-001 provider authenticity, AUD-ONCHAIN-005 page-HMAC downstream acceptance, response-byte policy and Module 9 runtime activation remain separate blockers. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.

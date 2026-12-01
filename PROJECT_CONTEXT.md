@@ -1,3 +1,11 @@
+# 2026-12-01 continuation — AUD-ONCHAIN-013 hosted EVM token-standard verification
+
+- Exact PR-head Phase 1 run `46700794473` passed both `test_evm_token_mapping_rejects_unsupported_token_standard` and `test_worker_rejects_non_erc20_mapping_standard` in the full mocked suite.
+- `AUD-ONCHAIN-013` is now FIXED / EXACT PR-HEAD MOCKED-SAFETY CI PASS: EVM mappings and worker boundaries accept only ERC20/ERC-20 for the ERC-20 Transfer decoder.
+- This does not activate Module 9 or resolve provider authenticity, source authority/freshness, page-HMAC enforcement or operator policy. Module 9 remains NOT ACTIVATED / NO-GO.
+
+---
+
 # 2026-12-01 continuation — AUD-MAIN-002 exact hosted one-shot trend wiring
 
 - Exact PR-head Phase 1 run `46700794473` passed `test_one_shot_main_passes_the_constructed_hot_search_engine_to_run_once`; the test verifies the same constructed `HotSearchEngine` object reaches one-shot `run_once()` by identity.
