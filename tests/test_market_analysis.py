@@ -92,6 +92,32 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertIn("HISTORY_BASELINE_24H_UNAVAILABLE", result.quality_flags)
         self.assertTrue(any("timestamped" in item for item in result.unknowns))
 
+    def test_stale_change_and_volume_fields_are_not_reported_as_current_facts(self):
+        current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 110)
+        stale_fields = MarketObservation(**{
+            **current.__dict__,
+            "freshness_by_field": {
+                **current.freshness_by_field,
+                "change_24h": "STALE",
+                "volume_24h": "UNKNOWN",
+            },
+        })
+        result = self.engine.analyze(stale_fields, [])
+        self.assertIsNone(result.provider_reported_change_24h_pct)
+        self.assertIsNone(result.volume_to_market_cap_ratio_pct)
+        self.assertTrue(any("change" in item.lower() and "fresh" in item.lower() for item in result.unknowns))
+        self.assertTrue(any("volume" in item.lower() and "fresh" in item.lower() for item in result.unknowns))
+
+    def test_stale_market_cap_is_not_used_in_turnover_proxy(self):
+        current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 110)
+        stale_cap = MarketObservation(**{
+            **current.__dict__,
+            "freshness_by_field": {**current.freshness_by_field, "market_cap": "STALE"},
+        })
+        result = self.engine.analyze(stale_cap, [])
+        self.assertIsNone(result.volume_to_market_cap_ratio_pct)
+        self.assertTrue(any("market cap" in item.lower() and "fresh" in item.lower() for item in result.unknowns))
+
     def test_benchmark_relative_change_uses_same_provider_currency_and_window(self):
         current = market_observation("coingecko:ethereum", "coingecko_markets", self.now, 110)
         asset_baseline = market_observation(
