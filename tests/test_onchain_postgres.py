@@ -931,14 +931,14 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             "block_hash": malformed_event.block_hash,
             "block_time": malformed_event.block_time,
         }
-        malformed_cursor = "alchemy:bnb:malformed-receipt-page"
+        cursor_key = "alchemy:bnb:pending-page-recovery"
         self.store.commit_page(
-            malformed_cursor, {"next_block": 101}, [malformed_event],
+            cursor_key, {"next_block": 101}, [malformed_event],
             expected_cursor=None, scope_identity=self.identity, canonical_blocks=(block,),
         )
         malformed_page_id = self.store.conn.execute(
             "SELECT page_id FROM layer1_onchain_ingestion_pages WHERE cursor_key=%s",
-            (malformed_cursor,),
+            (cursor_key,),
         ).fetchone()[0]
         malformed_receipts = [{"sequence": 1, "provider": "alchemy"}]
         receipt_digest = hashlib.sha256(
@@ -950,8 +950,13 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         )
         self.store.conn.commit()
 
-        valid_event = self.event("valid-page-after-malformed-receipt")
-        valid_block = {**block, "block_hash": valid_event.block_hash}
+        from dataclasses import replace
+        valid_event = replace(
+            self.event("valid-page-after-malformed-receipt"),
+            block_number=101, block_hash="d" * 64,
+            transaction_hash="e" * 64, event_index=3,
+        )
+        valid_block = {**block, "block_number": 101, "block_hash": valid_event.block_hash}
         receipt = ProviderResponseReceipt(
             sequence=1, provider="alchemy", network_id="bnb-smart-chain-mainnet",
             method="eth_getLogs", request_sha256="a" * 64,
@@ -968,15 +973,16 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             _ACTIVE_PAGE_RECEIPTS.get().append(receipt)
             return drain_provider_run_receipts()
 
-        valid_cursor = "alchemy:bnb:valid-page-after-malformed-receipt"
         self.store.commit_page(
-            valid_cursor, {"next_block": 101}, [valid_event],
-            expected_cursor=None, scope_identity=self.identity,
-            canonical_blocks=(valid_block,), provider_receipts=captured_receipts(),
+            cursor_key, {"next_block": 102}, [valid_event],
+            expected_cursor=self.store.get_checkpoint(cursor_key),
+            scope_identity=self.identity, canonical_blocks=(valid_block,),
+            provider_receipts=captured_receipts(),
         )
         valid_page_id = self.store.conn.execute(
-            "SELECT page_id FROM layer1_onchain_ingestion_pages WHERE cursor_key=%s",
-            (valid_cursor,),
+            """SELECT page_id FROM layer1_onchain_ingestion_pages
+               WHERE cursor_key=%s AND page_id<>%s ORDER BY created_at DESC LIMIT 1""",
+            (cursor_key, malformed_page_id),
         ).fetchone()[0]
 
         engine = OnChainIntelligenceEngine(
@@ -985,14 +991,14 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         )
         result = engine.sign_pending_ingestion_pages(self.store)
         self.assertEqual(result, {"signed": 1, "pending": 1, "rejected": 1})
-        self.assertIsNone(self.store.get_page_acceptance(malformed_cursor, malformed_page_id))
-        self.assertIsNotNone(self.store.get_page_acceptance(valid_cursor, valid_page_id))
+        self.assertIsNone(self.store.get_page_acceptance(cursor_key, malformed_page_id))
+        self.assertIsNotNone(self.store.get_page_acceptance(cursor_key, valid_page_id))
         self.assertTrue(engine.verify_ingestion_page_acceptance(
-            self.store, valid_cursor, valid_page_id,
+            self.store, cursor_key, valid_page_id,
         ))
         self.assertEqual(
             self.store.list_pending_page_acceptances(),
-            ((malformed_cursor, malformed_page_id),),
+            ((cursor_key, malformed_page_id),),
         )
 
     def test_page_signing_rechecks_canonical_evidence_before_persisting_acceptance(self):
