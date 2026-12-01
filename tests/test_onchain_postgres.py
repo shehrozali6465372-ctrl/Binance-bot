@@ -1420,6 +1420,17 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                     self.store, {fixture.mapping.asset_id: fixture.eligibility},
                     now=datetime.now(timezone.utc),
                 )
+
+            self.store.conn.execute(
+                "DELETE FROM layer1_onchain_ingestion_page_acceptances WHERE page_id=%s",
+                (transfer_page,),
+            )
+            self.store.conn.commit()
+            with self.assertRaisesRegex(ValueError, "page acceptance"):
+                aggregator.aggregate_store(
+                    self.store, {fixture.mapping.asset_id: fixture.eligibility},
+                    now=datetime.now(timezone.utc),
+                )
         finally:
             mapping_store.close()
             self.store.conn.execute("""
