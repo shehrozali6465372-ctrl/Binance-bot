@@ -5,7 +5,7 @@
 - GREEN: both adapters now recompute materiality from the persisted latest revision payload while inside their event transaction/lock. Caller-supplied boolean is no longer used as evidence. `sync_announcements()` no longer performs a redundant pre-read; the adapter owns the authoritative comparison.
 - Added SQLite direct-API regressions for both spoofing directions and a PostgreSQL integration test covering the same cases.
 - Final full local suite: **1,592 tests, 0 failures/errors, 85 skipped** (115.167s). Lifecycle modules: **46 tests, 0 failures/errors, 8 skipped**. `compileall` and `git diff --check` PASS.
-- Code commit `35c26ac` exact-head Phase 1 run `46692554123` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **193 tests, OK**, including `test_postgres_direct_api_derives_materiality_from_persisted_revision`. CMS workflow `46692554000` success; CMS package install/tests skipped because package unchanged.
+- Code commit `35c26ac` exact-head Phase 1 run `46692554123` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **193 tests, OK**, including `test_postgres_direct_api_derives_materiality_from_persisted_revision`. Documentation head `1f77910` also passed exact PR-head Phase 1 run `46692881260` (both jobs SUCCESS). CMS workflow `46692881489` success; CMS package install/tests skipped because package unchanged.
 - `AUD-LIFE-003` FIXED / EXACT PR-HEAD POSTGRESQL CI PASS. `AUD-LIFE-001` remains PARTIALLY REMEDIATED / OPEN pending typed terminal proof. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
 
 ---

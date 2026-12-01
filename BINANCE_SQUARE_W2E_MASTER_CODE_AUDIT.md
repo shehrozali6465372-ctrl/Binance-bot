@@ -9270,7 +9270,8 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Lifecycle modules: **46 tests, 0 failures/errors, 8 skipped**.
 - `compileall` and `git diff --check`: PASS.
 - Exact PR-head Phase 1 run `46692554123` for code commit `35c26ac` completed SUCCESS: mocked publication-safety PASS; isolated PostgreSQL job **193 tests, OK**. The new direct PostgreSQL materiality regression passed.
-- CMS workflow `46692554000` completed success; dependency install and mocked tests skipped because the CMS worker package was unchanged.
+- Documentation head `1f77910` also passed exact PR-head Phase 1 run `46692881260` (both jobs SUCCESS).
+- CMS workflow `46692881489` completed success; dependency install and mocked tests skipped because the CMS worker package was unchanged.
 
 ### Remaining status
 - **AUD-LIFE-003: FIXED / EXACT PR-HEAD POSTGRESQL CI PASS.**
