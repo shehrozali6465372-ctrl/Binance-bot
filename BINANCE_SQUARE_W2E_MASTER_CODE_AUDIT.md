@@ -8996,3 +8996,30 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Provision the approved keyring and allowlist through the existing secret/configuration control plane only after those decisions. No key, authority, allowlist or secret was created or read during this audit.
 
 **AUD-EVID-003 remains PARTIALLY REMEDIATED / OPEN.** No receipt plumbing was implemented because doing so without the owner-approved authority/key contract would risk encoding an unapproved trust decision. The existing fail-closed containment remains active; M2/M11 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Section 403 — AUD-EVID-003 approved split-authority CoinGecko ingestion receipts (2026-12-01)
+
+**Disposition: IMPLEMENTED IN CODE COMMIT `43eba81`; FULL LOCAL SUITE PASS; HOSTED POSTGRESQL EXACT-HEAD ACCEPTANCE PENDING; OWNER KEY PROVISIONING OPEN.**
+
+### Approved authority and key contract
+- User approved separate factual-source authorities and separate signer key IDs for CoinGecko market and trending. The implementation uses `coingecko_market` and `coingecko_trending`, matching their existing claim-kind policy boundaries but with independent signer IDs and distinct key material.
+- Required environment/config variables are `BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON`, `BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS`, `COINGECKO_MARKET_INGESTION_KEY_ID`, and `COINGECKO_TREND_INGESTION_KEY_ID`. Both CoinGecko IDs must be present together, separately resolve in the keyring and trusted allowlist, and use distinct key bytes. The CoinGecko config loader deliberately does not require or reuse `BINANCE_SPOT_INGESTION_KEY_ID`.
+- Missing or invalid configuration disables CoinGecko receipt issuance; it never invents a signer, key, authority or allowlist. No key values or production secrets were created, read or provisioned.
+
+### Transport, receipt and evidence binding
+- Both CoinGecko market and trending fetch paths now retain SHA-256 of the exact raw HTTP response bytes, final HTTPS endpoint, successful HTTP status and retrieval timestamp. Responses are capped at 2 MiB. Raw response bodies are not persisted or logged.
+- Each parsed item receives a signed receipt payload binding authority ID, exact endpoint, status 200, retrieval time, raw response digest, parser version `coingecko-json-v1`, bounded item index, provider item ID, canonical full-item digest and a bounded normalized claim projection.
+- Market receipts are carried from `MarketScanner`/`Coin` through `MarketDataIntelligenceEngine.normalize_coingecko_market()` into `MarketObservation`. Trend receipts are carried from `HotSearchEngine._from_coingecko_trending()` into `TrendSignal`. SQLite and PostgreSQL persist the receipt/payload in existing JSON record payloads; no schema migration is required.
+- Evidence adapters copy receipt envelopes into `EvidenceRecord`. `_issue_evidence_record()` and `_restore_evidence_record_proof()` require the authority-specific key ID and allowlist, exact endpoint/status/retrieval time, response/item hashes, parser version and item identity. Market evidence additionally binds each `market.*` value, unit and source timestamp to the signed projection; trending evidence binds the asset, source item ID and normalized topic to the signed projection. Caller-built labels, missing receipts, wrong keys, tampered payloads and altered claim values remain UNVERIFIED.
+- The HMAC receipt is an attestation by the configured trusted ingestion process to the captured response and parsed item. It does not independently establish CoinGecko-origin authenticity or prevent a compromised signing process from lying.
+
+### TDD and verification
+- Added tests for separate key IDs and material, explicit allowlisting, missing/partial configuration, item/response/endpoint/parser/index binding, claim-projection tampering, raw response digest capture, response byte cap, producer receipt creation, evidence proof issuance/restoration, SQLite round-trip, and PostgreSQL adapter/integration round-trip.
+- Focused receipt/evidence/transport/persistence batch: **34 passed, 3 skipped** (local PostgreSQL DSN not configured). Full repository suite: **1,570 tests, 0 failures/errors, 82 skipped** (110.726 seconds). `compileall -q main.py layer1 tests` and `git diff --check` passed.
+- Hosted Phase 1 isolated PostgreSQL acceptance and mocked-safety CI for the new exact head are pending. The PostgreSQL integration test was updated to round-trip both market and trend receipt JSON; hosted CI is required to exercise it.
+
+### Remaining gates and disposition
+- Provisioning the two production keys, distinct key IDs and trusted allowlist through the owner's approved secret/configuration control plane remains outstanding. The code defaults to no receipt issuance until that happens.
+- Hosted exact-head PostgreSQL CI must pass before this receipt path can be considered acceptance-tested. No production DB, production secret, live provider request, deployment, media upload or Square publication was performed.
+- **AUD-EVID-003 PARTIALLY REMEDIATED / OPEN; M2/M11 PARTIAL; overall project PARTIAL / NOT PRODUCTION-READY / NO-GO.**

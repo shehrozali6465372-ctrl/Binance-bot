@@ -1,3 +1,14 @@
+## 2026-12-01 continuation — CoinGecko split-authority ingestion receipts
+
+- Canonical worktree: `/tmp/binance-w2e-remote-current`; branch `work/module9-remote-current-2026-12-01`; PR #14 target branch `layer-1/module9-onchain-continuation`.
+- Code commit: `43eba81` (`feat(evidence): add split CoinGecko ingestion receipts`), implementing the user-approved separate authority/key model for `coingecko_market` and `coingecko_trending`.
+- Receipt issuance is disabled unless both `COINGECKO_MARKET_INGESTION_KEY_ID` and `COINGECKO_TREND_INGESTION_KEY_ID` resolve to distinct, separately trusted key IDs and distinct key material in `BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON` / `BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS`. The CoinGecko loader does not reuse the Binance Spot active signer ID. No key or secret was created, read, or provisioned.
+- Market and trending HTTP paths capture exact raw-response SHA-256, final HTTPS endpoint, HTTP status and retrieval time, with a 2 MiB response cap. Per-item receipts bind parser version, item index, provider item ID, full parsed-item digest and a signed claim projection. Raw response bodies are not persisted. Receipts travel through `MarketObservation` / `TrendSignal`, SQLite/PostgreSQL JSON payloads and `EvidenceRecord`; evidence proof issuance/restoration verifies signer authority, key allowlist, endpoint, receipt and exact claim value projection.
+- TDD / verification: full repository suite **1,570 tests, 0 failures/errors, 82 skipped** (110.726 seconds); compileall PASS; `git diff --check` PASS. Focused CoinGecko/source receipt/evidence/persistence batch: 34 passed, 3 skipped (local PostgreSQL DSN absent). Hosted PostgreSQL acceptance for the new exact head is pending.
+- PR #14 remains OPEN / DRAFT / UNMERGED. No live CoinGecko request, production database, production secret, deployment, media upload, or Binance Square publication occurred. Receipt issuance remains disabled until owner-controlled keyring/allowlist values are provisioned. AUD-EVID-003 is PARTIALLY REMEDIATED / OPEN; M2/M11 and overall project remain PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 ## 2026-12-01 continuation — AUD-EVID-003 hosted PostgreSQL acceptance closure
 
 - Canonical continuation worktree: `/tmp/binance-w2e-remote-current`; branch `work/module9-remote-current-2026-12-01`; PR #14 branch `layer-1/module9-onchain-continuation`; latest pushed HEAD `44814c343e08dd0c6844af2222abaa4ff8ee3824`.

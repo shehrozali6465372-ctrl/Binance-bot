@@ -1,3 +1,14 @@
+## 2026-12-01 — AUD-EVID-003 split-authority CoinGecko receipt plumbing (PARTIAL / OPEN)
+
+- User approved separate CoinGecko market and trending authority IDs and separate signer key IDs/material. Implemented `coingecko_market` and `coingecko_trending` as distinct trust authorities, each with its own required env key ID. Both IDs must exist in the shared source-receipt keyring and explicit trusted-ID allowlist; duplicate/shared IDs or identical key material fail closed. The CoinGecko loader is independent of the Binance Spot active signer ID.
+- Both provider transports now retain exact raw response SHA-256, final endpoint, status and retrieval timestamp. Response parsing is bounded at 2 MiB; raw bodies are not persisted. Per-item receipt binds parser version, item index, provider ID, canonical parsed-item digest and the exact normalized claim projection. Market/trend receipt fields persist through `MarketObservation`, `TrendSignal`, SQLite/PostgreSQL payload JSON and `EvidenceRecord`.
+- Evidence issuance and persisted restoration now verify the distinct authority/key, allowlist, endpoint, response envelope, item identity/hash and claim projection. A modified evidence value cannot inherit a receipt for a different value. Old unsigned records and caller-constructed source labels remain UNVERIFIED.
+- Config variables: `BINANCE_SOURCE_RECEIPT_HMAC_KEYRING_JSON`, `BINANCE_SOURCE_RECEIPT_TRUSTED_KEY_IDS`, `COINGECKO_MARKET_INGESTION_KEY_ID`, `COINGECKO_TREND_INGESTION_KEY_ID`. Both CoinGecko IDs must be present together; missing/invalid configuration disables receipt issuance. No key values, key IDs, allowlist entries or production secrets were provisioned.
+- Verification at code commit `43eba81`: full suite **1,570 tests, 0 failures/errors, 82 skipped**; compileall and diff-check PASS. Focused receipt/evidence/transport/persistence batch: 34 PASS, 3 SKIPPED locally because `TEST_POSTGRES_DSN` is absent. Hosted isolated PostgreSQL CI pending.
+- **AUD-EVID-003 PARTIALLY REMEDIATED / OPEN** until owner provisions separate production keys/allowlist and hosted PostgreSQL exact-head acceptance passes. HMAC proves the trusted ingestion process attested to its captured response/item; it does not independently prove CoinGecko-origin authenticity. M2/M11 remain PARTIAL; project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+---
+
 ## 2026-12-01 — AUD-EVID-003 fail-closed provenance containment (PARTIAL / OPEN)
 
 - TDD reproduced caller-built `MarketObservation` and `TrendSignal` objects with official-looking provider/source and endpoint labels receiving verifier provenance without an authenticated fetch receipt. Serialized `EvidenceRecord` objects with fabricated `source_authority_id`, `independence_group`, `source_status=ACCEPTED` and expected endpoint URL also regained proof on restoration without a receipt.
