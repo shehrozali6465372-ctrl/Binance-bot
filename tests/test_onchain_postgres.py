@@ -1398,6 +1398,17 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             self.assertEqual(len(aggregate.qualifying_network_summaries), 1)
             self.assertTrue(aggregate.qualifying_network_summaries[0].threshold_met)
 
+            trusted_key_ids = mapping_store.engine.trusted_receipt_key_ids
+            try:
+                mapping_store.engine.trusted_receipt_key_ids = frozenset()
+                with self.assertRaisesRegex(ValueError, "page acceptance"):
+                    aggregator.aggregate_store(
+                        self.store, {fixture.mapping.asset_id: fixture.eligibility},
+                        now=datetime.now(timezone.utc),
+                    )
+            finally:
+                mapping_store.engine.trusted_receipt_key_ids = trusted_key_ids
+
             transfer_page = None
             for cursor_key, page_id in self.store.list_ingestion_pages():
                 material = self.store.get_page_acceptance_material(cursor_key, page_id)
