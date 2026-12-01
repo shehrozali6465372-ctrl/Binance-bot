@@ -8559,3 +8559,9 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - #26 PARTIAL: publication/media receipt recovery tests passed on disposable PostgreSQL, not a production-like approved target.
 - #30 PARTIAL: local regression and disposable PostgreSQL failure/retry/receipt tests pass; live provider failure/retry drill remains open.
 - #14 and #20 remain PASS and are not being repeated. No production DB/role/grant/migration/secret changes, recovery activation, paid resource, live media upload, Square post, or deployment occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+### 2026-12-01 — Section 398: production PostgreSQL target candidate metadata
+- Read-only Neon metadata identified project `Binance-bot-publisher-production` (`withered-cherry-74978567`) in the `Binance bot` account, default branch `production` (`br-dry-sun-azrjwevu`), PostgreSQL 16, `aws-ap-southeast-1`, proxy host `c-3.ap-southeast-1.aws.neon.tech`. Branch state is `ready`, but `protected=false`.
+- Project settings: `block_public_connections=false`, empty IP allowlist, `protected_branches_only=false`, fixed 0.25 CU compute, 6-hour history retention, 1 GiB branch logical-size limit, account plan `free_v3`.
+- This is the candidate project consistent with the report's `binance_publisher_production` candidate, but the actual database name/schema and owner approval were not established. The separate `Binance-bot-production` project remains the disposable integration-test project; do not substitute it for production.
+- No database connection, branch mutation, settings change, role/grant change, migration, secret operation or recovery activation was performed. Blocker #1 remains OPEN; project-level public access/IP allowlist/branch protection and backup retention also require owner review. `POSTGRES_PRODUCTION_TARGET_CANDIDATE_REVIEW.md` records the evidence and required owner decision.
