@@ -1,3 +1,13 @@
+# 2026-12-01 continuation — publication validation and remote-identity hosted acceptance
+
+- Exact PR-head Phase 1 run `46697659375` passed the relevant publication gates:
+  - `AUD-PUB-003`: real PostgreSQL tests rejected caller-asserted validation PASS and claim IDs that differ from the persisted draft; idempotent validation persistence passed.
+  - `AUD-PUB-004`: mocked safety suite rejected more than five hashtags and proved outbound text remains exactly the authorized content (no post-authorization rewrite).
+  - `AUD-PUB-006`: real PostgreSQL acceptance required and preserved remote identity and rejected terminal identity rewrite; SQLite invalid/missing/untrusted response identity cases remained UNKNOWN/non-retryable.
+- These findings are now hosted verified on PR #14. This is not a live Binance POST or production deployment. PR #14 remains open/draft/unmerged; production publishing remains disabled.
+
+---
+
 # 2026-12-01 continuation — Git, image uploader, scoring fallback and visual QA hosted verification
 
 - Exact PR-head Phase 1 run `46697659375` (full mocked suite: **1,596 tests**) explicitly passed:
