@@ -85,3 +85,5 @@ jobs:
           tests.test_scheduled_postgres_acceptance
           tests.test_module4_announcement_importer_postgres
           tests.test_opportunity_registry_resolution
+          tests.test_onchain_worker_leases_postgres
+          tests.test_onchain_quarantine_keyset_postgres

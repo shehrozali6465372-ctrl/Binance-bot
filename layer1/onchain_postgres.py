@@ -281,6 +281,7 @@ class PostgresOnChainIngestionStore:
         provider_observations: Iterable[dict] = (),
         solana_quarantine_records: Iterable[dict] = (),
         solana_quarantine_replayed: Iterable[str] = (),
+        worker_lease: Any = None,
     ) -> dict:
         if not isinstance(cursor_key, str) or not cursor_key.strip():
             raise ValueError("cursor_key must be a non-empty string")
@@ -444,11 +445,15 @@ class PostgresOnChainIngestionStore:
                 or len(set(quarantine_replayed)) != len(quarantine_replayed)):
             raise ValueError("Solana quarantine signatures are malformed or duplicated")
 
+        if worker_lease is None:
+            raise ValueError("PostgreSQL commits require an active scoped worker lease")
         from psycopg.types.json import Jsonb
         now = datetime.datetime.now(datetime.timezone.utc)
         inserted = duplicates = tombstoned = 0
         identity_text = "\x1f".join((network_id, provider, scope))
         with self.conn.transaction():
+            from .onchain_worker_leases import validate_postgres_worker_lease
+            validate_postgres_worker_lease(self.conn, worker_lease, (network_id, provider, scope))
             self.conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 (identity_text,),
@@ -706,7 +711,8 @@ class PostgresOnChainIngestionStore:
         return {"inserted": inserted, "duplicates": duplicates, "tombstoned": tombstoned}
 
     def advance_checkpoint(self, cursor_key: str, next_cursor: Any, *,
-                           expected_cursor: Any, scope_identity: tuple[str, str, str]) -> None:
+                           expected_cursor: Any, scope_identity: tuple[str, str, str],
+                           worker_lease: Any = None) -> None:
         """Persist recovery progress under the same scope lock as page commits."""
         if not isinstance(cursor_key, str) or not cursor_key.strip():
             raise ValueError("cursor_key must be a non-empty string")
@@ -716,7 +722,11 @@ class PostgresOnChainIngestionStore:
         )
         from psycopg.types.json import Jsonb
         now = datetime.datetime.now(datetime.timezone.utc)
+        if worker_lease is None:
+            raise ValueError("PostgreSQL checkpoint recovery requires an active scoped worker lease")
         with self.conn.transaction():
+            from .onchain_worker_leases import validate_postgres_worker_lease
+            validate_postgres_worker_lease(self.conn, worker_lease, (network_id, provider, scope))
             self.conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 ("\x1f".join((network_id, provider, scope)),),
@@ -1320,7 +1330,8 @@ class PostgresOnChainIngestionStore:
 
     def reconcile_block(self, network_id: str, block_number: int, canonical_block_hash: str,
                         provider: Optional[str] = None, scope: Optional[str] = None,
-                        expected_stored_hash: Optional[str] = None) -> int:
+                        expected_stored_hash: Optional[str] = None,
+                        worker_lease: Any = None) -> int:
         if not isinstance(network_id, str) or not network_id.strip():
             raise ValueError("network_id is required")
         if isinstance(block_number, bool) or not isinstance(block_number, int) or block_number < 0:
@@ -1331,7 +1342,11 @@ class PostgresOnChainIngestionStore:
                 or not expected_stored_hash.strip()):
             raise ValueError("PostgreSQL reorg reconciliation requires provider, scope and expected_stored_hash")
         network_id, provider, scope = self._identity((network_id, provider, scope))
+        if worker_lease is None:
+            raise ValueError("PostgreSQL reorg reconciliation requires an active scoped worker lease")
         with self.conn.transaction():
+            from .onchain_worker_leases import validate_postgres_worker_lease
+            validate_postgres_worker_lease(self.conn, worker_lease, (network_id, provider, scope))
             self.conn.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 ("\x1f".join((network_id, provider, scope)),),

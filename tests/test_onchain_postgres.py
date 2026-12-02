@@ -663,6 +663,9 @@ class PostgresAdapterContractTests(unittest.TestCase):
                         "observed_at": "2026-11-27T12:00:00+00:00",
                     },
                 },),
+                worker_lease=__import__("layer1.onchain_worker_leases", fromlist=["WorkerLease"]).WorkerLease(
+                    "solana-mainnet", "alchemy", scope, "contract-test", 1, 9999999999, "x" * 43,
+                ),
             )
 
     def test_postgres_contract_rejects_boolean_raw_slot_alias_in_quarantine(self):
@@ -795,13 +798,67 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 layer1_onchain_solana_slot_journal,
                 layer1_onchain_ingestion_page_acceptances,
                 layer1_onchain_ingestion_pages,
-                layer1_onchain_ingestion_checkpoints
+                layer1_onchain_ingestion_checkpoints,
+                layer1_onchain_worker_leases
             RESTART IDENTITY CASCADE
         """)
         self.conn.close()
-        self.store = PostgresOnChainIngestionStore(TEST_DSN)
+        self._lease_stores = {}
+        self._leases = {}
+        self.store = self._lease_aware_store(PostgresOnChainIngestionStore(TEST_DSN))
+        from layer1.onchain_worker_leases import PostgresOnChainWorkerLeaseStore
+        self.worker_lease_store = PostgresOnChainWorkerLeaseStore(TEST_DSN)
+
+    def _lease_for_scope(self, scope_identity):
+        from layer1.onchain_worker_leases import PostgresOnChainWorkerLeaseStore
+        identity = tuple(scope_identity)
+        if identity not in self._leases:
+            lease_store = PostgresOnChainWorkerLeaseStore(TEST_DSN)
+            self._lease_stores[identity] = lease_store
+            self._leases[identity] = lease_store.acquire(
+                *identity, "postgres-test-worker-" + str(len(self._leases) + 1),
+                lease_seconds=120,
+            )
+        else:
+            lease_store = self._lease_stores[identity]
+            self._leases[identity] = lease_store.renew(
+                self._leases[identity], lease_seconds=120,
+            )
+        return self._leases[identity]
+
+    def _lease_aware_store(self, store):
+        original_commit = store.commit_page
+        def commit_page(*args, **kwargs):
+            if kwargs.get("worker_lease") is None:
+                kwargs["worker_lease"] = self._lease_for_scope(kwargs["scope_identity"])
+            return original_commit(*args, **kwargs)
+        store.commit_page = commit_page
+        original_advance = store.advance_checkpoint
+        def advance_checkpoint(*args, **kwargs):
+            if kwargs.get("worker_lease") is None:
+                kwargs["worker_lease"] = self._lease_for_scope(kwargs["scope_identity"])
+            return original_advance(*args, **kwargs)
+        store.advance_checkpoint = advance_checkpoint
+        original_reconcile = store.reconcile_block
+        def reconcile_block(network_id, block_number, canonical_hash, provider=None, scope=None, **kwargs):
+            if kwargs.get("worker_lease") is None:
+                kwargs["worker_lease"] = self._lease_for_scope((network_id, provider, scope))
+            return original_reconcile(
+                network_id, block_number, canonical_hash, provider=provider, scope=scope, **kwargs,
+            )
+        store.reconcile_block = reconcile_block
+        return store
 
     def tearDown(self):
+        from layer1.onchain_worker_leases import WorkerLeaseLost
+        for identity, lease in tuple(self._leases.items()):
+            try:
+                self._lease_stores[identity].release(lease)
+            except WorkerLeaseLost:
+                pass
+        for lease_store in self._lease_stores.values():
+            lease_store.close()
+        self.worker_lease_store.close()
         self.store.close()
 
     def event(self, event_id="event-1", block_hash="b" * 64, status="CANONICAL"):
@@ -900,6 +957,18 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         )
         self.assertEqual(first + second, events)
         self.assertEqual(self.store.list_all_events_page(limit=2, after=self.store.event_page_cursor(second[-1])), [])
+
+    def test_postgres_commit_requires_an_active_scoped_worker_lease(self):
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+        store = PostgresOnChainIngestionStore(TEST_DSN)
+        try:
+            with self.assertRaisesRegex(ValueError, "require an active scoped worker lease"):
+                store.commit_page(
+                    "unfenced-postgres-test", {"next_block": 1}, (),
+                    expected_cursor=None, scope_identity=self.identity,
+                )
+        finally:
+            store.close()
 
     def test_migrations_are_repeatable_and_create_required_storage(self):
         from layer1.onchain_postgres import apply_postgres_migrations
@@ -1039,7 +1108,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         )
         self.store.close()
         from layer1.onchain_postgres import PostgresOnChainIngestionStore
-        self.store = PostgresOnChainIngestionStore(TEST_DSN)
+        self.store = self._lease_aware_store(PostgresOnChainIngestionStore(TEST_DSN))
         self.assertEqual(self.store.list_page_receipts("alchemy:bnb:contract-1"), (receipt,))
         self.assertEqual(tuple(self.store.iter_page_receipts("alchemy:bnb:contract-1")), (receipt,))
 
@@ -1135,7 +1204,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         self.assertTrue(engine.verify_ingestion_page_acceptance(self.store, cursor_key, page_id))
         self.store.close()
         from layer1.onchain_postgres import PostgresOnChainIngestionStore
-        self.store = PostgresOnChainIngestionStore(TEST_DSN)
+        self.store = self._lease_aware_store(PostgresOnChainIngestionStore(TEST_DSN))
         restarted_engine = OnChainIntelligenceEngine(
             receipt_signing_key=b"test-only-onchain-ingestion-page-key-32-bytes",
             receipt_key_id="postgres-ingestion-v1",
@@ -1365,7 +1434,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         finally:
             from layer1.onchain_postgres import PostgresOnChainIngestionStore
-            self.store = PostgresOnChainIngestionStore(TEST_DSN)
+            self.store = self._lease_aware_store(PostgresOnChainIngestionStore(TEST_DSN))
 
     def test_verified_onchain_observation_survives_fresh_process_reopen(self):
         import subprocess
@@ -1471,6 +1540,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
 
     def test_same_checkpoint_competing_workers_cannot_commit_overlapping_ranges(self):
         barrier = Barrier(2)
+        shared_lease = self._lease_for_scope(self.identity)
         def worker(next_value):
             from layer1.onchain_postgres import PostgresOnChainIngestionStore
             store = PostgresOnChainIngestionStore(TEST_DSN)
@@ -1480,6 +1550,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                     "alchemy:bnb:contract-1",
                     {"from_block": 100, "to_block": 109, "next_block": next_value}, (),
                     expected_cursor=None, scope_identity=self.identity,
+                    worker_lease=shared_lease,
                 )
             except Exception as exc:
                 return exc
@@ -1492,6 +1563,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
 
     def test_concurrent_duplicate_event_insert_is_safe_after_checkpoint_conflict_retry(self):
         barrier = Barrier(2)
+        shared_lease = self._lease_for_scope(self.identity)
         def worker():
             from layer1.onchain_postgres import PostgresOnChainIngestionStore, StaleCheckpointError
             store = PostgresOnChainIngestionStore(TEST_DSN)
@@ -1501,12 +1573,14 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                     return store.commit_page(
                         "alchemy:bnb:contract-1", {"next_block": 101}, [self.event()],
                         expected_cursor=None, scope_identity=self.identity,
+                        worker_lease=shared_lease,
                     )
                 except StaleCheckpointError:
                     latest = store.get_checkpoint("alchemy:bnb:contract-1")
                     return store.commit_page(
                         "alchemy:bnb:contract-1", {"next_block": 102}, [self.event()],
                         expected_cursor=latest, scope_identity=self.identity,
+                        worker_lease=shared_lease,
                     )
             finally:
                 store.close()
@@ -1713,6 +1787,8 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             provider.details = {record.txid: transaction(record)}
             worker = BitcoinAddressIngestionWorker(
                 provider, mapping_store, self.store,
+                worker_lease_store=self.worker_lease_store,
+                worker_id="postgres-bitcoin-integration", lease_seconds=120,
                 monitored_addresses={fixture.mapping.mapping_id: (ADDRESS,)},
                 start_blocks={fixture.mapping.mapping_id: 99},
                 minimum_confirmations=6, max_blocks_per_run=5, page_size=1,
@@ -1857,6 +1933,8 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             )]
             worker = EvmTransferIngestionWorker(
                 provider, mapping_store, self.store,
+                worker_lease_store=self.worker_lease_store,
+                worker_id="postgres-evm-integration", lease_seconds=120,
                 start_blocks={verified_mapping.mapping_id: 100},
                 max_blocks_per_run=10, reorg_lookback_blocks=2,
                 retry_attempts=1, sleep=lambda _: None, clock=lambda: now,
@@ -1944,6 +2022,8 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             provider.pages = {None: ((history(),), None)}
             worker = SolanaAddressIngestionWorker(
                 provider, mapping_store, self.store,
+                worker_lease_store=self.worker_lease_store,
+                worker_id="postgres-solana-integration", lease_seconds=120,
                 monitored_addresses={mapping.mapping_id: (WALLET,)},
                 start_slots={mapping.mapping_id: 300}, max_slots_per_run=5,
                 page_size=100, reorg_lookback_slots=5, retry_attempts=1,
@@ -2034,6 +2114,8 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             provider.pages = {None: ((record(),), None)}
             worker = XrplIssuedCurrencyIngestionWorker(
                 provider, mapping_store, self.store,
+                worker_lease_store=self.worker_lease_store,
+                worker_id="postgres-xrpl-integration", lease_seconds=120,
                 monitored_accounts={mapping.mapping_id: (ACCOUNT,)},
                 start_ledgers={mapping.mapping_id: 500}, max_ledgers_per_run=3,
                 page_size=10, max_pages_per_run=1, reorg_lookback_ledgers=3,

@@ -19,6 +19,8 @@ from .onchain_providers import (
     _capture_provider_run_receipts, drain_provider_run_receipts,
     include_provider_receipts_in_current_scope,
 )
+from .onchain_evm_store import OnChainIngestionStoreAdapter, OnChainMappingStoreAdapter
+from .onchain_worker_budget import OnChainWorkerBudgetMixin
 from .onchain_protocols import (
     OnChainIngestionStoreProtocol, OnChainMappingStoreProtocol,
     require_ingestion_store, require_mapping_store,
@@ -28,7 +30,7 @@ from .onchain_protocols import (
 _RETRYABLE = {"TIMEOUT", "NETWORK_ERROR", "RATE_LIMITED"}
 
 
-class BitcoinAddressIngestionWorker:
+class BitcoinAddressIngestionWorker(OnChainWorkerBudgetMixin):
     def __init__(
         self, provider, mapping_store: OnChainMappingStoreProtocol,
         ingestion_store: OnChainIngestionStoreProtocol, *,
@@ -39,6 +41,11 @@ class BitcoinAddressIngestionWorker:
         page_size: int,
         reorg_lookback_blocks: int,
         retry_attempts: int = 3,
+        worker_lease_store=None, worker_id: str | None = None,
+        lease_seconds: float | None = None,
+        max_scopes_per_run: int | None = None,
+        max_provider_requests_per_run: int | None = None,
+        max_runtime_seconds: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -69,7 +76,19 @@ class BitcoinAddressIngestionWorker:
                 raise ValueError("start block mapping IDs and heights are invalid")
         if set(monitored_addresses) != set(start_blocks):
             raise ValueError("monitored address seeds and explicit start blocks must cover the same mapping IDs")
-        self.provider, self.mapping_store, self.ingestion_store = provider, mapping_store, ingestion_store
+        self.provider = provider
+        self.mapping_store = OnChainMappingStoreAdapter(mapping_store)
+        self.ingestion_store = OnChainIngestionStoreAdapter(
+            ingestion_store, lease_store=worker_lease_store,
+            worker_id=worker_id, lease_seconds=lease_seconds,
+        )
+        self._active_scope_identity = None
+        self._configure_worker_budgets(
+            max_scopes_per_run=max_scopes_per_run,
+            max_provider_requests_per_run=max_provider_requests_per_run,
+            max_runtime_seconds=max_runtime_seconds,
+        )
+        self.ingestion_store.before_mutation = self._check_worker_runtime_budget
         self.monitored_addresses = {key: tuple(value) for key, value in monitored_addresses.items()}
         self.start_blocks = dict(start_blocks)
         self.minimum_confirmations = minimum_confirmations
@@ -78,9 +97,7 @@ class BitcoinAddressIngestionWorker:
         self.sleep, self.clock = sleep, clock
 
     def _retry(self, operation):
-        return retry_provider_operation(
-            operation, attempts=self.retry_attempts, sleep=self.sleep,
-        )
+        return self._retry_with_worker_budget(operation)
 
     @staticmethod
     def _validate_mapping(mapping: OnChainAssetMapping):
@@ -131,13 +148,21 @@ class BitcoinAddressIngestionWorker:
         return tombstoned, earliest, detected
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
-        result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store)
+        self._check_worker_runtime_budget()
+        result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store.raw_store)
         summary["page_acceptances_signed"] = result["signed"]
         summary["page_acceptances_pending"] = result["pending"]
         summary["page_acceptances_rejected"] = result["rejected"]
 
     @_capture_provider_run_receipts
     def run_once(self) -> dict:
+        self._begin_worker_run()
+        try:
+            return self._finish_worker_summary(self._run_once())
+        finally:
+            self.ingestion_store.release_leases()
+
+    def _run_once(self) -> dict:
         mappings = self.mapping_store.iter_verified_mappings("bitcoin-mainnet")
         summary = {"mappings": 0, "addresses": 0, "blocks_scanned": 0,
                    "events_inserted": 0, "transactions_skipped_orphaned": 0,
@@ -152,17 +177,24 @@ class BitcoinAddressIngestionWorker:
             if mapping.mapping_id not in self.start_blocks or mapping.mapping_id not in self.monitored_addresses:
                 raise ValueError(f"verified Bitcoin mapping {mapping.mapping_id} has no explicit seed/start block")
             summary["mappings"] += 1
+            discovery_scope = ("bitcoin-mainnet", "alchemy", "network:discovery:tip")
+            self._active_scope_identity = discovery_scope
+            self._ensure_worker_scope_lease(discovery_scope, monitored_scope=False)
             tip = self._retry(self.provider.fetch_bitcoin_tip_height)
             tip_receipts = drain_provider_run_receipts()
             if isinstance(tip, bool) or not isinstance(tip, int) or tip <= 0:
                 raise ProviderTransportError("INVALID_PROVIDER_DATA", "Bitcoin tip height is invalid")
             # A transaction at height H has tip-H+1 confirmations.
             safe_height = tip - self.minimum_confirmations + 1
+            self.ingestion_store.release_scope_lease(discovery_scope)
+            self._active_scope_identity = None
             for address in self.monitored_addresses[mapping.mapping_id]:
                 drain_provider_run_receipts()  # isolate the next address scope
                 include_provider_receipts_in_current_scope(tip_receipts)
                 summary["addresses"] += 1
                 cursor_key, scope = self._cursor_key(address), f"address:{address}"
+                self._active_scope_identity = ("bitcoin-mainnet", "alchemy", scope)
+                self._ensure_worker_scope_lease(self._active_scope_identity)
                 initial = self.start_blocks[mapping.mapping_id]
                 cursor = self.ingestion_store.get_checkpoint(cursor_key)
                 if cursor is None:

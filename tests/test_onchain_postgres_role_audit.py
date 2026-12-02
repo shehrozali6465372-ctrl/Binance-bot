@@ -26,7 +26,7 @@ class FakeConnection:
                  truncate=False, member=False, missing=(), can_create=False,
                  references=False, trigger=False, sequence_update=False,
                  schema_usage=True, sequence_usage=True, sequence_select=True,
-                 missing_privileges=(), migration_superuser=False,
+                 missing_privileges=(), missing_update_tables=(), migration_superuser=False,
                  migration_createdb=False, migration_createrole=False,
                  migration_bypassrls=False, application_superuser=False,
                  application_createdb=False, application_createrole=False,
@@ -46,6 +46,7 @@ class FakeConnection:
         self.sequence_usage = sequence_usage
         self.sequence_select = sequence_select
         self.missing_privileges = set(missing_privileges)
+        self.missing_update_tables = set(missing_update_tables)
         self.public_grants = list(public_grants)
         self.default_public_grants = list(default_public_grants)
         self.role_flags = {
@@ -80,7 +81,12 @@ class FakeConnection:
             ])
         if "FROM pg_class" in query:
             rows = []
-            update_tables = {"layer1_event_lifecycle", "publication_attempts",
+            update_tables = {
+                "layer1_event_lifecycle", "layer1_onchain_worker_leases",
+                "layer1_onchain_ingestion_checkpoints", "layer1_onchain_ingestion_pages",
+                "layer1_onchain_transfer_events",
+                "layer1_onchain_ingestion_blocks", "layer1_onchain_solana_slot_journal",
+                "layer1_onchain_solana_quarantine", "publication_attempts",
                              "publication_quota_reservations", "publication_media_upload_intents",
                              "post_analytics", "layer1_runs"}
             delete_tables = {"layer1_run_lease"}
@@ -92,7 +98,7 @@ class FakeConnection:
                     "table_name": table, "owner": self.owner,
                     "can_select": "SELECT" in privileges and "SELECT" not in self.missing_privileges,
                     "can_insert": "INSERT" in privileges and "INSERT" not in self.missing_privileges,
-                    "can_update": self.update or table in update_tables,
+                    "can_update": (self.update or table in update_tables) and table not in self.missing_update_tables,
                     "can_delete": self.delete or table in delete_tables,
                     "can_truncate": self.truncate,
                     "can_references": self.references,
@@ -116,9 +122,22 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             "opportunity_decisions", "layer1_claim_verification_runs",
             "posts", "post_analytics", "metrics", "runs", "layer1_run_lease",
             "layer1_onchain_worker_leases", "layer1_onchain_project_domain_association_events",
+            "layer1_onchain_asset_mappings", "layer1_onchain_observations",
+            "layer1_onchain_ingestion_checkpoints", "layer1_onchain_transfer_events",
+            "layer1_onchain_ingestion_blocks", "layer1_onchain_solana_slot_journal",
+            "layer1_onchain_ingestion_pages", "layer1_onchain_ingestion_page_acceptances",
+            "layer1_onchain_ingestion_page_acceptance_lifecycle", "layer1_onchain_solana_quarantine",
             "layer1_runs",
         }
         self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
+
+    def test_onchain_ingestion_privileges_match_append_only_and_mutable_paths(self):
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_asset_mappings"], {"SELECT", "INSERT"})
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_observations"], {"SELECT", "INSERT"})
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_ingestion_checkpoints"], {"SELECT", "INSERT", "UPDATE"})
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_ingestion_pages"], {"SELECT", "INSERT", "UPDATE"})
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_ingestion_page_acceptances"], {"SELECT", "INSERT"})
+        self.assertNotIn("DELETE", role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_worker_leases"])
 
     def test_accepts_distinct_owner_and_read_append_only_application_role(self):
         connection = FakeConnection()
@@ -170,6 +189,15 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
                     application_role="onchain_app",
                 )
                 self.assertEqual(report["status"], "FAIL")
+
+    def test_rejects_missing_scoped_worker_lease_update_privilege(self):
+        report = audit_association_role_boundary(
+            FakeConnection(missing_update_tables=("layer1_onchain_worker_leases",)),
+            migration_role="schema_migrator", application_role="onchain_app",
+        )
+        self.assertEqual(report["status"], "FAIL")
+        lease = next(row for row in report["tables"] if row.get("table") == "layer1_onchain_worker_leases")
+        self.assertEqual(lease["status"], "FAIL")
 
     def test_rejects_missing_runtime_table_or_sequence_privileges(self):
         for connection in (FakeConnection(missing_privileges=("SELECT",)),

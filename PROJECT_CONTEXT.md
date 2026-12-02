@@ -9117,3 +9117,41 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - The earlier apparent full-suite hang did not reproduce on the bounded rerun. The timed run completed successfully within 180 seconds. The previous process IDs were no longer present.
 - git diff --check passed after the provider-neutral message change. The public adapter remains opt-in and separate from Chainstack. No provider RPC, production DB, Render, Binance publishing, commit, push, merge or deployment occurred.
 - Production activation remains NO-GO: verified mappings/source authority, monitored account seeds and start-ledger positions, dedicated runtime/store composition, Module 9 signer custody/configuration, freshness/finality policy, request/time/concurrency/scratch budgets, scheduling/recovery/alert/retention policy remain required. Do not repurpose the CMS or media-recovery Cron.
+
+
+# CURRENT CONTINUATION OVERRIDE — 2026-12-02 (Module 9 scoped provider-read lease implementation)
+
+- Active repository: `/tmp/binance-w2e-remote-current`, branch `work/module9-remote-current-2026-12-01`, based on PR #14 head `a42ba271dde0b95dcd60178e6d57040366be0d7e`. Preserve this worktree and do not reset/rebase/force-push.
+- Local uncommitted implementation now adds `layer1/onchain_worker_leases.py`, additive PostgreSQL migration `0013_onchain_worker_leases.sql`, chain-store adapters, and lease integration in EVM/Bitcoin/Solana/XRPL workers. Postgres role audit/matrix requires SELECT/INSERT/UPDATE on lease table only.
+- Workers acquire leases before protected reads, renew before/after each provider attempt, and pass fencing proof into page commit, reorg reconciliation and checkpoint recovery. Shared Bitcoin tip/Solana finalized-slot/XRPL validated-head probes use network-discovery leases; per-address/account reads use scoped leases. Lease loss fails closed; no silent mid-scope reacquire. Explicit TTL is required; no guessed default.
+- Local focused tests: 152 PASS. Four PostgreSQL concurrency/expiry/stale-commit/checkpoint tests have been added to the isolated Phase 1 PostgreSQL CI job; local PostgreSQL server is not running, so these are locally skipped. Full repository suite status must be checked from RDC PID 23235 before any clean-suite claim.
+- Immediate continuation: finish test failures (if any), complete PostgreSQL integration acceptance and migration/role audit, review runtime worker factory/config and process identity/lease TTL wiring, then update docs and CI. No production migration, production role grant, live provider request, Render deployment, publisher activation, PR merge or post without separate explicit approval. Module 9 is still NOT PRODUCTION-READY / NO-GO.
+
+
+## Continuation update — one-shot Module 9 runtime composition
+
+- Added `scripts/run_onchain_worker.py` with explicit enable switch, chain-specific JSON config, monitored scope/start seed validation, bounded workload parameters, freshness policy, verified-TLS PostgreSQL, read-only migration verification, random process worker identity, durable lease store and resource cleanup. It is one-shot and one chain per process; it does not auto-migrate or activate publisher.
+- Added `tests/test_onchain_worker_runtime.py` and included it in Module 9 Safe Validation. Actual runtime configuration and execution remain blocked on owner-provided monitored scopes/start seeds, operational budgets, provider app enablement/endpoint acceptance, signer custody and dedicated Render runtime selection.
+
+
+## Continuation update — explicit worker budget enforcement
+
+- All four chain workers now enforce explicit `max_scopes_per_run`, `max_provider_requests_per_run` (including retries), and `max_runtime_seconds`; budgets are checked before provider attempts and before durable mutations. Runtime config requires these values; no numeric defaults were invented.
+- Remaining: shared account-level Alchemy rate limiter across separate chain processes, global concurrency coordination, scratch-disk caps/alerts, backlog/recovery/retention/compaction and dedicated Render runtime. These remain production blockers.
+
+
+## Continuation update — PostgreSQL role gate
+
+- One-shot runtime now requires explicit migration-owner and application-role names, verifies the DSN current_user is the application role, checks migrations read-only, and runs the PostgreSQL least-privilege audit before constructing writable stores or provider adapters. It never applies grants or migrations.
+
+
+## Continuation update — full on-chain role audit
+
+- PostgreSQL role audit now covers every Module 9 persistence table from migrations 0001–0013 and derives append-only vs mutable privileges from current SQL operations. Runtime requires the app DSN to pass this audit before starting.
+- Actual production grants/owner role identities remain unverified and unchanged.
+
+
+## Latest local verification — 2 December 2026
+
+- Full repository regression: **1,695 tests, 0 failures/errors, 96 skipped**. Compileall and diff-check passed. PostgreSQL integration cases require the hosted isolated PostgreSQL CI job because no local test DSN is configured.
+- Module 9 remains NOT PRODUCTION-READY / NO-GO.

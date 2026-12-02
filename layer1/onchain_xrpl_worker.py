@@ -24,6 +24,8 @@ from .onchain_providers import (
     retry_provider_operation, _capture_provider_run_receipts,
     drain_provider_run_receipts, include_provider_receipts_in_current_scope,
 )
+from .onchain_evm_store import OnChainIngestionStoreAdapter, OnChainMappingStoreAdapter
+from .onchain_worker_budget import OnChainWorkerBudgetMixin
 from .onchain_protocols import (
     OnChainIngestionStoreProtocol, OnChainMappingStoreProtocol,
     require_ingestion_store, require_mapping_store,
@@ -33,12 +35,17 @@ from .onchain_protocols import (
 _RETRYABLE = {"TIMEOUT", "NETWORK_ERROR", "RATE_LIMITED"}
 
 
-class XrplIssuedCurrencyIngestionWorker:
+class XrplIssuedCurrencyIngestionWorker(OnChainWorkerBudgetMixin):
     def __init__(
         self, provider, mapping_store: OnChainMappingStoreProtocol, ingestion_store: OnChainIngestionStoreProtocol, *,
         monitored_accounts: dict[str, tuple[str, ...]], start_ledgers: dict[str, int],
         max_ledgers_per_run: int, page_size: int = 200, max_pages_per_run: int = 10,
         reorg_lookback_ledgers: int = 20, retry_attempts: int = 3,
+        worker_lease_store=None, worker_id: str | None = None,
+        lease_seconds: float | None = None,
+        max_scopes_per_run: int | None = None,
+        max_provider_requests_per_run: int | None = None,
+        max_runtime_seconds: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -72,7 +79,19 @@ class XrplIssuedCurrencyIngestionWorker:
         if provider_id not in {"chainstack", "xrplcluster"}:
             raise ValueError("XRPL worker provider must have an explicitly approved provider identity")
         self.provider_id = provider_id
-        self.provider, self.mapping_store, self.ingestion_store = provider, mapping_store, ingestion_store
+        self.provider = provider
+        self.mapping_store = OnChainMappingStoreAdapter(mapping_store)
+        self.ingestion_store = OnChainIngestionStoreAdapter(
+            ingestion_store, lease_store=worker_lease_store,
+            worker_id=worker_id, lease_seconds=lease_seconds,
+        )
+        self._active_scope_identity = None
+        self._configure_worker_budgets(
+            max_scopes_per_run=max_scopes_per_run,
+            max_provider_requests_per_run=max_provider_requests_per_run,
+            max_runtime_seconds=max_runtime_seconds,
+        )
+        self.ingestion_store.before_mutation = self._check_worker_runtime_budget
         self.monitored_accounts = {key: tuple(value) for key, value in monitored_accounts.items()}
         self.start_ledgers = dict(start_ledgers)
         self.max_ledgers_per_run, self.page_size = max_ledgers_per_run, page_size
@@ -80,9 +99,7 @@ class XrplIssuedCurrencyIngestionWorker:
         self.retry_attempts, self.sleep, self.clock = retry_attempts, sleep, clock
 
     def _retry(self, operation):
-        return retry_provider_operation(
-            operation, attempts=self.retry_attempts, sleep=self.sleep,
-        )
+        return self._retry_with_worker_budget(operation)
 
     @staticmethod
     def _marker_key(marker, *, reason_code="INVALID_CHECKPOINT") -> str:
@@ -153,34 +170,31 @@ class XrplIssuedCurrencyIngestionWorker:
         return changed_events, earliest, changed_ledgers
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
-        result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store)
+        self._check_worker_runtime_budget()
+        result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store.raw_store)
         summary["page_acceptances_signed"] = result["signed"]
         summary["page_acceptances_pending"] = result["pending"]
         summary["page_acceptances_rejected"] = result["rejected"]
 
     @_capture_provider_run_receipts
     def run_once(self) -> dict:
+        self._begin_worker_run()
+        try:
+            return self._finish_worker_summary(self._run_once())
+        finally:
+            self.ingestion_store.release_leases()
+
+    def _run_once(self) -> dict:
         mappings = self.mapping_store.iter_verified_mappings("xrpl-mainnet")
         summary = {"mappings": 0, "accounts": 0, "ledgers_scanned": 0,
                    "pages_committed": 0, "events_inserted": 0, "duplicates": 0,
                    "reorg_ledgers_detected": 0, "reorg_events_tombstoned": 0,
                    "checkpoints_advanced": 0, "markers_reset": 0}
+        head = None
+        head_receipts = ()
         if not mappings:
             self._finalize_page_acceptances(summary)
             return summary
-        head = self._retry(self.provider.probe)
-        head_receipts = drain_provider_run_receipts()
-        if (getattr(head, "provider", None) != self.provider_id
-                or getattr(head, "network_id", None) != "xrpl-mainnet"
-                or getattr(head, "status", None) != "AVAILABLE"
-                or getattr(head, "finality", None) != "FINALIZED"
-                or isinstance(getattr(head, "head_height", None), bool)
-                or not isinstance(getattr(head, "head_height", None), int)):
-            raise ProviderTransportError("XRPL_VALIDATED_HEAD_UNAVAILABLE", "Chainstack did not return a validated XRPL mainnet head")
-        if not 1 <= head.head_height <= 0xFFFFFFFF:
-            raise ProviderTransportError(
-                "INVALID_PROVIDER_DATA", "Chainstack XRPL validated head height is outside the UInt32 ledger-index range",
-            )
         summary.update({"page_acceptances_signed": 0, "page_acceptances_pending": 0,
                         "page_acceptances_rejected": 0})
         for mapping in mappings:
@@ -192,9 +206,30 @@ class XrplIssuedCurrencyIngestionWorker:
             summary["mappings"] += 1
             for account in accounts:
                 drain_provider_run_receipts()  # isolate the next account scope
-                include_provider_receipts_in_current_scope(head_receipts)
                 summary["accounts"] += 1
                 scope = self._scope(mapping, account)
+                if head is None:
+                    discovery_scope = ("xrpl-mainnet", self.provider_id, "network:discovery:validated-head")
+                    self._active_scope_identity = discovery_scope
+                    self._ensure_worker_scope_lease(discovery_scope, monitored_scope=False)
+                    head = self._retry(self.provider.probe)
+                    head_receipts = drain_provider_run_receipts()
+                    if (getattr(head, "provider", None) != self.provider_id
+                        or getattr(head, "network_id", None) != "xrpl-mainnet"
+                        or getattr(head, "status", None) != "AVAILABLE"
+                        or getattr(head, "finality", None) != "FINALIZED"
+                        or isinstance(getattr(head, "head_height", None), bool)
+                            or not isinstance(getattr(head, "head_height", None), int)):
+                        raise ProviderTransportError("XRPL_VALIDATED_HEAD_UNAVAILABLE", "XRPL provider did not return a validated mainnet head")
+                    if not 1 <= head.head_height <= 0xFFFFFFFF:
+                        raise ProviderTransportError(
+                            "INVALID_PROVIDER_DATA", "XRPL validated head height is outside the UInt32 ledger-index range",
+                        )
+                    self.ingestion_store.release_scope_lease(discovery_scope)
+                    self._active_scope_identity = None
+                self._active_scope_identity = ("xrpl-mainnet", self.provider_id, scope)
+                self._ensure_worker_scope_lease(self._active_scope_identity)
+                include_provider_receipts_in_current_scope(head_receipts)
                 cursor_key = self._cursor_key(account, mapping)
                 initial = self.start_ledgers[mapping.mapping_id]
                 checkpoint = self.ingestion_store.get_checkpoint(cursor_key)

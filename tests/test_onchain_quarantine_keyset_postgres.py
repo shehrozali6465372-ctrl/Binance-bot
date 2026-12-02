@@ -27,6 +27,7 @@ class PostgresQuarantineKeysetAcceptance(unittest.TestCase):
         from layer1.onchain_postgres import (
             PostgresOnChainIngestionStore, StaleCheckpointError,
         )
+        from layer1.onchain_worker_leases import PostgresOnChainWorkerLeaseStore
 
         suffix = uuid4().hex
         cursor_key = "solana:keyset:acceptance:" + suffix
@@ -35,6 +36,8 @@ class PostgresQuarantineKeysetAcceptance(unittest.TestCase):
         page_id = uuid4().hex + uuid4().hex
         receipt_digest = uuid4().hex + uuid4().hex
         store = PostgresOnChainIngestionStore(TEST_DSN)
+        leases = PostgresOnChainWorkerLeaseStore(TEST_DSN)
+        worker_lease = leases.acquire(*identity, "quarantine-keyset-test", lease_seconds=120)
         conn = psycopg.connect(TEST_DSN, autocommit=True)
         try:
             first_checkpoint = {
@@ -43,13 +46,13 @@ class PostgresQuarantineKeysetAcceptance(unittest.TestCase):
             }
             store.advance_checkpoint(
                 cursor_key, first_checkpoint, expected_cursor=None,
-                scope_identity=identity,
+                scope_identity=identity, worker_lease=worker_lease,
             )
             self.assertEqual(store.get_checkpoint(cursor_key), first_checkpoint)
             with self.assertRaises(StaleCheckpointError):
                 store.advance_checkpoint(
                     cursor_key, {"next_slot": 301}, expected_cursor=None,
-                    scope_identity=identity,
+                    scope_identity=identity, worker_lease=worker_lease,
                 )
             self.assertEqual(store.get_checkpoint(cursor_key), first_checkpoint)
 
@@ -92,4 +95,6 @@ class PostgresQuarantineKeysetAcceptance(unittest.TestCase):
             conn.execute("DELETE FROM layer1_onchain_ingestion_pages WHERE page_id=%s", (page_id,))
             conn.execute("DELETE FROM layer1_onchain_ingestion_checkpoints WHERE cursor_key=%s", (cursor_key,))
             conn.close()
+            leases.release(worker_lease)
+            leases.close()
             store.close()

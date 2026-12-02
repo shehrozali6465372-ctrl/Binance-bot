@@ -21,6 +21,8 @@ from .onchain_providers import (
     _capture_provider_run_receipts, drain_provider_run_receipts,
     include_provider_receipts_in_current_scope,
 )
+from .onchain_evm_store import OnChainIngestionStoreAdapter, OnChainMappingStoreAdapter
+from .onchain_worker_budget import OnChainWorkerBudgetMixin
 from .onchain_protocols import (
     OnChainIngestionStoreProtocol, OnChainMappingStoreProtocol,
     require_ingestion_store, require_mapping_store,
@@ -35,7 +37,7 @@ MAX_PROVIDER_BLOCK_SPAN = 10
 _RETRYABLE = {"TIMEOUT", "NETWORK_ERROR", "RATE_LIMITED"}
 
 
-class EvmTransferIngestionWorker:
+class EvmTransferIngestionWorker(OnChainWorkerBudgetMixin):
     """Ingest bounded finalized Ethereum/BNB token ranges into the existing atomic store."""
 
     def __init__(
@@ -48,6 +50,11 @@ class EvmTransferIngestionWorker:
         max_blocks_per_run: int,
         reorg_lookback_blocks: int,
         retry_attempts: int = 3,
+        worker_lease_store=None, worker_id: str | None = None,
+        lease_seconds: float | None = None,
+        max_scopes_per_run: int | None = None,
+        max_provider_requests_per_run: int | None = None,
+        max_runtime_seconds: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -69,8 +76,18 @@ class EvmTransferIngestionWorker:
         if isinstance(retry_attempts, bool) or not isinstance(retry_attempts, int) or not 1 <= retry_attempts <= 5:
             raise ValueError("retry_attempts must be between 1 and 5")
         self.provider = provider
-        self.mapping_store = mapping_store
-        self.ingestion_store = ingestion_store
+        self.mapping_store = OnChainMappingStoreAdapter(mapping_store)
+        self.ingestion_store = OnChainIngestionStoreAdapter(
+            ingestion_store, lease_store=worker_lease_store,
+            worker_id=worker_id, lease_seconds=lease_seconds,
+        )
+        self._active_scope_identity = None
+        self._configure_worker_budgets(
+            max_scopes_per_run=max_scopes_per_run,
+            max_provider_requests_per_run=max_provider_requests_per_run,
+            max_runtime_seconds=max_runtime_seconds,
+        )
+        self.ingestion_store.before_mutation = self._check_worker_runtime_budget
         self.start_blocks = dict(start_blocks)
         self.max_blocks_per_run = max_blocks_per_run
         self.reorg_lookback_blocks = reorg_lookback_blocks
@@ -79,9 +96,7 @@ class EvmTransferIngestionWorker:
         self.clock = clock
 
     def _retry(self, operation):
-        return retry_provider_operation(
-            operation, attempts=self.retry_attempts, sleep=self.sleep,
-        )
+        return self._retry_with_worker_budget(operation)
 
     @staticmethod
     def _cursor_key(mapping: OnChainAssetMapping) -> str:
@@ -149,13 +164,21 @@ class EvmTransferIngestionWorker:
         return changed, earliest_changed, detected_blocks
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
-        result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store)
+        self._check_worker_runtime_budget()
+        result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store.raw_store)
         summary["page_acceptances_signed"] = result["signed"]
         summary["page_acceptances_pending"] = result["pending"]
         summary["page_acceptances_rejected"] = result["rejected"]
 
     @_capture_provider_run_receipts
     def run_once(self) -> dict:
+        self._begin_worker_run()
+        try:
+            return self._finish_worker_summary(self._run_once())
+        finally:
+            self.ingestion_store.release_leases()
+
+    def _run_once(self) -> dict:
         from itertools import chain
         mappings = chain.from_iterable(
             self.mapping_store.iter_verified_mappings(network_id)
@@ -177,6 +200,8 @@ class EvmTransferIngestionWorker:
             summary["mappings"] += 1
             cursor_key = self._cursor_key(mapping)
             scope = f"contract:{mapping.contract_address.lower()}"
+            self._active_scope_identity = (mapping.network_id, "alchemy", scope)
+            self._ensure_worker_scope_lease(self._active_scope_identity)
             checkpoint = self.ingestion_store.get_checkpoint(cursor_key)
             initial_block = self.start_blocks[mapping.mapping_id]
             if checkpoint is None:

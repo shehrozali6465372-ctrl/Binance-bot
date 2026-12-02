@@ -19,6 +19,8 @@ from .onchain_providers import (
     _solana_base58_decode, _is_base58_signature, SOLANA_MAX_PERSISTABLE_SLOT,
     include_provider_receipts_in_current_scope,
 )
+from .onchain_evm_store import OnChainIngestionStoreAdapter, OnChainMappingStoreAdapter
+from .onchain_worker_budget import OnChainWorkerBudgetMixin
 from .onchain_protocols import (
     OnChainIngestionStoreProtocol, OnChainMappingStoreProtocol,
     require_ingestion_store, require_mapping_store,
@@ -27,7 +29,7 @@ from .onchain_protocols import (
 _RETRYABLE = {"TIMEOUT", "NETWORK_ERROR", "RATE_LIMITED"}
 
 
-class SolanaAddressIngestionWorker:
+class SolanaAddressIngestionWorker(OnChainWorkerBudgetMixin):
     def __init__(
         self, provider, mapping_store: OnChainMappingStoreProtocol,
         ingestion_store: OnChainIngestionStoreProtocol, *,
@@ -37,6 +39,11 @@ class SolanaAddressIngestionWorker:
         page_size: int,
         reorg_lookback_slots: int,
         retry_attempts: int = 3,
+        worker_lease_store=None, worker_id: str | None = None,
+        lease_seconds: float | None = None,
+        max_scopes_per_run: int | None = None,
+        max_provider_requests_per_run: int | None = None,
+        max_runtime_seconds: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -67,7 +74,19 @@ class SolanaAddressIngestionWorker:
         for mapping_id, slot in start_slots.items():
             if not isinstance(mapping_id, str) or not mapping_id.strip() or isinstance(slot, bool) or not isinstance(slot, int) or not 0 <= slot <= SOLANA_MAX_PERSISTABLE_SLOT:
                 raise ValueError("Solana mapping start slots are invalid")
-        self.provider, self.mapping_store, self.ingestion_store = provider, mapping_store, ingestion_store
+        self.provider = provider
+        self.mapping_store = OnChainMappingStoreAdapter(mapping_store)
+        self.ingestion_store = OnChainIngestionStoreAdapter(
+            ingestion_store, lease_store=worker_lease_store,
+            worker_id=worker_id, lease_seconds=lease_seconds,
+        )
+        self._active_scope_identity = None
+        self._configure_worker_budgets(
+            max_scopes_per_run=max_scopes_per_run,
+            max_provider_requests_per_run=max_provider_requests_per_run,
+            max_runtime_seconds=max_runtime_seconds,
+        )
+        self.ingestion_store.before_mutation = self._check_worker_runtime_budget
         self.monitored_addresses = {key: tuple(value) for key, value in monitored_addresses.items()}
         self.start_slots = dict(start_slots)
         self.max_slots_per_run, self.page_size = max_slots_per_run, page_size
@@ -75,9 +94,7 @@ class SolanaAddressIngestionWorker:
         self.sleep, self.clock = sleep, clock
 
     def _retry(self, operation):
-        return retry_provider_operation(
-            operation, attempts=self.retry_attempts, sleep=self.sleep,
-        )
+        return self._retry_with_worker_budget(operation)
 
     @staticmethod
     def _validate_mapping(mapping: OnChainAssetMapping):
@@ -325,13 +342,21 @@ class SolanaAddressIngestionWorker:
         return current_cursor
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
-        result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store)
+        self._check_worker_runtime_budget()
+        result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store.raw_store)
         summary["page_acceptances_signed"] = result["signed"]
         summary["page_acceptances_pending"] = result["pending"]
         summary["page_acceptances_rejected"] = result["rejected"]
 
     @_capture_provider_run_receipts
     def run_once(self) -> dict:
+        self._begin_worker_run()
+        try:
+            return self._finish_worker_summary(self._run_once())
+        finally:
+            self.ingestion_store.release_leases()
+
+    def _run_once(self) -> dict:
         mappings = self.mapping_store.iter_verified_mappings("solana-mainnet")
         summary = {"mappings": 0, "mappings_skipped": 0, "addresses": 0, "slots_scanned": 0,
                    "events_inserted": 0, "duplicates": 0, "tombstoned": 0,
@@ -340,6 +365,8 @@ class SolanaAddressIngestionWorker:
                    "pages_committed": 0, "checkpoints_advanced": 0}
         summary.update({"page_acceptances_signed": 0, "page_acceptances_pending": 0,
                         "page_acceptances_rejected": 0})
+        finalized_slot = None
+        finalized_slot_receipts = ()
         for mapping in mappings:
             drain_provider_run_receipts()  # discard uncommitted evidence from prior mapping
             # Native SOL and Token-2022 extension mints are deliberately outside
@@ -351,17 +378,25 @@ class SolanaAddressIngestionWorker:
             if mapping.mapping_id not in self.start_slots or mapping.mapping_id not in self.monitored_addresses:
                 raise ValueError(f"verified Solana mapping {mapping.mapping_id} has no explicit seed/start slot")
             summary["mappings"] += 1
-            finalized_slot = self._retry(self.provider.fetch_solana_finalized_slot)
-            finalized_slot_receipts = drain_provider_run_receipts()
-            if (isinstance(finalized_slot, bool) or not isinstance(finalized_slot, int)
-                    or not 1 <= finalized_slot <= SOLANA_MAX_PERSISTABLE_SLOT):
-                raise ProviderTransportError("INVALID_PROVIDER_DATA", "Solana finalized slot is invalid")
+            if finalized_slot is None:
+                discovery_scope = ("solana-mainnet", "alchemy", "network:discovery:finalized-slot")
+                self._active_scope_identity = discovery_scope
+                self._ensure_worker_scope_lease(discovery_scope, monitored_scope=False)
+                finalized_slot = self._retry(self.provider.fetch_solana_finalized_slot)
+                finalized_slot_receipts = drain_provider_run_receipts()
+                if (isinstance(finalized_slot, bool) or not isinstance(finalized_slot, int)
+                        or not 1 <= finalized_slot <= SOLANA_MAX_PERSISTABLE_SLOT):
+                    raise ProviderTransportError("INVALID_PROVIDER_DATA", "Solana finalized slot is invalid")
+                self.ingestion_store.release_scope_lease(discovery_scope)
+                self._active_scope_identity = None
             initial_slot = self.start_slots[mapping.mapping_id]
             for address in self.monitored_addresses[mapping.mapping_id]:
                 drain_provider_run_receipts()  # isolate the next address scope
-                include_provider_receipts_in_current_scope(finalized_slot_receipts)
                 summary["addresses"] += 1
                 cursor_key, scope = self._cursor_key(address, mapping.mapping_id), self._scope(address, mapping.mapping_id)
+                self._active_scope_identity = ("solana-mainnet", "alchemy", scope)
+                self._ensure_worker_scope_lease(self._active_scope_identity)
+                include_provider_receipts_in_current_scope(finalized_slot_receipts)
                 cursor = self.ingestion_store.get_checkpoint(cursor_key)
                 if cursor is None:
                     next_slot, range_start, range_end, pagination_token = initial_slot, None, None, None

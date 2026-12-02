@@ -43,8 +43,10 @@ def btc_mapping():
 
 class OnChainStoreProtocolTests(unittest.TestCase):
     def setUp(self):
+        from layer1.onchain_worker_leases import PostgresOnChainWorkerLeaseStore
         self.mapping = btc_mapping()
         self.mapping_store, self.ingestion_store = postgres_shaped_stores(self.mapping)
+        self.worker_lease_store = object.__new__(PostgresOnChainWorkerLeaseStore)
 
     def test_actual_postgres_adapter_classes_satisfy_structural_protocols_without_connecting(self):
         from layer1.onchain_protocols import require_ingestion_store, require_mapping_store
@@ -66,18 +68,22 @@ class OnChainStoreProtocolTests(unittest.TestCase):
             start_blocks={self.mapping.mapping_id: 1}, minimum_confirmations=1,
             max_blocks_per_run=1, page_size=1, reorg_lookback_blocks=1,
             retry_attempts=1, sleep=lambda _: None,
+            worker_lease_store=self.worker_lease_store,
+            worker_id="protocol-test-worker", lease_seconds=30,
         )
-        self.assertIs(worker.mapping_store, self.mapping_store)
-        self.assertIs(worker.ingestion_store, self.ingestion_store)
+        self.assertIs(worker.mapping_store.store, self.mapping_store)
+        self.assertIs(worker.ingestion_store.store, self.ingestion_store)
 
     def test_evm_worker_accepts_postgres_store_shapes_without_database_or_provider_io(self):
         worker = EvmTransferIngestionWorker(
             object(), self.mapping_store, self.ingestion_store,
             start_blocks={self.mapping.mapping_id: 1}, max_blocks_per_run=1,
             reorg_lookback_blocks=1, retry_attempts=1, sleep=lambda _: None,
+            worker_lease_store=self.worker_lease_store,
+            worker_id="protocol-test-worker", lease_seconds=30,
         )
-        self.assertIs(worker.mapping_store, self.mapping_store)
-        self.assertIs(worker.ingestion_store, self.ingestion_store)
+        self.assertIs(worker.mapping_store.store, self.mapping_store)
+        self.assertIs(worker.ingestion_store.store, self.ingestion_store)
 
     def test_solana_worker_accepts_postgres_store_shapes_without_database_or_provider_io(self):
         worker = SolanaAddressIngestionWorker(
@@ -86,9 +92,11 @@ class OnChainStoreProtocolTests(unittest.TestCase):
             start_slots={self.mapping.mapping_id: 1}, max_slots_per_run=1,
             page_size=1, reorg_lookback_slots=1, retry_attempts=1,
             sleep=lambda _: None,
+            worker_lease_store=self.worker_lease_store,
+            worker_id="protocol-test-worker", lease_seconds=30,
         )
-        self.assertIs(worker.mapping_store, self.mapping_store)
-        self.assertIs(worker.ingestion_store, self.ingestion_store)
+        self.assertIs(worker.mapping_store.store, self.mapping_store)
+        self.assertIs(worker.ingestion_store.store, self.ingestion_store)
 
     def test_xrpl_worker_accepts_postgres_store_shapes_without_database_or_provider_io(self):
         worker = XrplIssuedCurrencyIngestionWorker(
@@ -97,9 +105,11 @@ class OnChainStoreProtocolTests(unittest.TestCase):
             start_ledgers={self.mapping.mapping_id: 1}, max_ledgers_per_run=1,
             page_size=1, max_pages_per_run=1, reorg_lookback_ledgers=1,
             retry_attempts=1, sleep=lambda _: None,
+            worker_lease_store=self.worker_lease_store,
+            worker_id="protocol-test-worker", lease_seconds=30,
         )
-        self.assertIs(worker.mapping_store, self.mapping_store)
-        self.assertIs(worker.ingestion_store, self.ingestion_store)
+        self.assertIs(worker.mapping_store.store, self.mapping_store)
+        self.assertIs(worker.ingestion_store.store, self.ingestion_store)
 
     def test_aggregator_accepts_postgres_mapping_and_ingestion_store_shapes(self):
         aggregator = OnChainTransferAggregator(

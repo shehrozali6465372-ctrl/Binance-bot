@@ -66,11 +66,12 @@ class OnChainIngestionStoreProtocol(Protocol):
         provider_observations: Iterable[dict] = (),
         solana_quarantine_records: Iterable[dict] = (),
         solana_quarantine_replayed: Iterable[str] = (),
+        worker_lease: Any = None,
     ) -> dict: ...
 
     def advance_checkpoint(
         self, cursor_key: str, next_cursor: Any, *, expected_cursor: Any,
-        scope_identity: tuple[str, str, str],
+        scope_identity: tuple[str, str, str], worker_lease: Any = None,
     ) -> None: ...
 
     def list_page_receipts(
@@ -111,6 +112,7 @@ class OnChainIngestionStoreProtocol(Protocol):
     def reconcile_block(
         self, network_id: str, block_number: int, canonical_block_hash: str,
         *, provider: str, scope: str, expected_stored_hash: str,
+        worker_lease: Any = None,
     ) -> int: ...
 
     def get_solana_slot_journal(

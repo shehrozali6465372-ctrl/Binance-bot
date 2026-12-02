@@ -9682,3 +9682,44 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - `layer1_onchain_worker_leases` is listed as unused in the PostgreSQL role audit and has no application privileges; no active per-scope lease acquire/renew/release implementation was found. The existing `layer1_run_lease` is a broader scheduled-publication singleton lease, not a provider-scope lease.
 - This leaves a possible overlapping-worker duplicate-read/provider-quota amplification risk, without proving duplicate durable commits. Do not keep a DB transaction/advisory lock open over network I/O. A correct remedy requires durable lease ownership, fencing generations, expiry/renewal, crash recovery and commit-time fencing, with explicit granularity/timeouts.
 - This lease contract is not yet implemented or owner-approved. AUD-ONCHAIN-107 remains OPEN; no migration, code behavior, provider call, Render service, or deployment changed.
+
+
+## Section 447 — scoped Module 9 provider-read leases (2 December 2026)
+
+- Implemented the durable lease state machine in `layer1/onchain_worker_leases.py` with SQLite parity and PostgreSQL persistence. Scope key is `(network_id, provider, scope)`; owner ID plus cryptographically random owner token, monotonic fencing generation and database-clock expiry are validated for acquire, renew, conditional release and takeover. Lease duration must be explicitly configured; no default TTL is embedded.
+- Added additive migration `0013_onchain_worker_leases.sql`; activated the lease table in the PostgreSQL role audit with only SELECT/INSERT/UPDATE. The privilege matrix records that release is conditional UPDATE; no DELETE is needed.
+- Integrated the four chain workers through `OnChainIngestionStoreAdapter`. Scope leases are acquired before provider reads, renewed before/after each provider attempt and revalidated atomically inside page commits, reorg reconciliation and recovery checkpoint advancement. Stale workers fail closed; they cannot silently reacquire a new fencing generation mid-scope. Database locks are not held over network I/O.
+- Bitcoin tip, Solana finalized-slot and XRPL validated-head shared probes use dedicated network-discovery leases; account/address-specific provider reads use per-scope leases. This preserves shared-probe receipt attribution without multiplying those discovery requests per monitored scope.
+- Local focused regression: **152 tests PASS** across EVM/Bitcoin/Solana/XRPL workers, SQLite lease semantics, adapter stale-owner behavior and role-audit contract. Four PostgreSQL integration tests are included in the isolated CI job but have not run locally because the local host has no PostgreSQL server. Full repository suite is still running at this point; hosted PostgreSQL acceptance is pending.
+- This is a code-level implementation slice, not production acceptance. A dedicated Module 9 runtime and explicit deployment lease TTL/unique worker identity are still missing, alongside provider configuration, monitored account/start seeds, signer custody, AUD-ONCHAIN-107 budgets, scratch/backlog/retention/alert policy and remaining trust/freshness gates. No production migration/grant, Render deployment, live provider request, publisher activation, PR merge or Binance post occurred. Module 9 remains NO-GO.
+
+
+## Section 448 — explicit Module 9 one-shot runtime composition (2 December 2026)
+
+- Added `scripts/run_onchain_worker.py` for one-chain-per-process EVM/Bitcoin/Solana/XRPL runs. Startup requires the explicit kill switch, a validated JSON workload/freshness policy, monitored seeds/start positions, explicit per-chain limits, and a configured lease duration greater than the current provider request timeout. It validates verified-TLS PostgreSQL DSN, performs read-only migration verification, constructs the selected provider and PostgreSQL stores, generates a random process worker ID, and closes resources on all paths.
+- Added `tests/test_onchain_worker_runtime.py`; module9-safe-validation now compiles and runs the runtime configuration tests. The script does not apply migrations, change roles, enable publishing, or choose account seeds implicitly.
+- This does not establish deployment readiness. The dedicated Render runtime/schedule, actual account/start seeds, selected Alchemy chain access, provider endpoint availability, resource and global budget envelope, signer custody, mapping freshness authority and outstanding trust/reconciliation gates remain open. No production execution, database write, role grant, live provider call or Render deployment occurred.
+
+
+## Section 449 — explicit worker request/scope/runtime budget enforcement (2 December 2026)
+
+- Added a shared worker budget mixin to EVM, Bitcoin, Solana and XRPL. Runtime config must explicitly supply maximum monitored scopes, provider attempts (including retries) and run duration. Workers enforce these limits before provider requests, before/after each request, and before durable mutations; successful summaries expose counts and runtime.
+- Discovery probes count toward provider request budget but not monitored-scope budget. Budget exhaustion fails closed; earlier committed scope checkpoints remain resumable. No numeric project limits were hard-coded.
+- This is per-process/per-chain enforcement only. It does not yet provide a shared account-wide Alchemy quota token bucket across multiple chain workers or a global concurrency coordinator. Scratch-disk capacity, backlog/recovery/retention/compaction and alert policy remain open. Module 9 remains NO-GO.
+
+
+## Section 450 — runtime PostgreSQL role identity and privilege gate (2 December 2026)
+
+- Added startup checks for explicit migration/application role names, DSN `current_user` equality with the application role, read-only migration verification, and the read-only PostgreSQL least-privilege audit before writable stores/provider construction. A migration-owner DSN or failed role audit stops startup. No grants are applied by the runtime.
+
+
+## Section 451 — complete Module 9 PostgreSQL role-audit coverage (2 December 2026)
+
+- Role audit now enumerates every Module 9 persistence table from migrations 0001–0013, not only project associations and the new lease table. Privileges are classified from actual SQL: append-only SELECT/INSERT; mutable checkpoints, events, canonical journals, page invalidation and quarantine SELECT/INSERT/UPDATE; scoped leases SELECT/INSERT/UPDATE. No on-chain DELETE/TRUNCATE/REFERENCES/TRIGGER is required.
+- `POSTGRES_ROLE_PRIVILEGE_MATRIX.md` mirrors this contract. Runtime startup executes this expanded read-only audit using the actual application DSN role before provider construction. Real production role grants remain unverified and are not changed.
+
+
+## Section 452 — local verification of lease/runtime slice (2 December 2026)
+
+- Full repository local regression: **1,695 tests / 96 skipped / 0 failures**. Compileall and diff-check PASS. Real PostgreSQL integration tests are skipped locally without `TEST_POSTGRES_DSN`; isolated hosted PostgreSQL acceptance is pending.
+- This is not production acceptance; no production database, role grants, live provider, Render deployment, publisher activation or Binance post occurred.

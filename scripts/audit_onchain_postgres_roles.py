@@ -11,10 +11,23 @@ import json
 import os
 
 ASSOCIATION_TABLES = ("layer1_onchain_project_domain_associations",)
-UNUSED_TABLES = (
+UNUSED_TABLES = ()
+ONCHAIN_APPEND_ONLY_TABLES = (
+    "layer1_onchain_asset_mappings",
+    "layer1_onchain_observations",
+    "layer1_onchain_ingestion_page_acceptances",
+    "layer1_onchain_ingestion_page_acceptance_lifecycle",
     "layer1_onchain_project_domain_association_events",
-    "layer1_onchain_worker_leases",
 )
+ONCHAIN_MUTABLE_TABLES = (
+    "layer1_onchain_ingestion_checkpoints",
+    "layer1_onchain_ingestion_pages",
+    "layer1_onchain_transfer_events",
+    "layer1_onchain_ingestion_blocks",
+    "layer1_onchain_solana_slot_journal",
+    "layer1_onchain_solana_quarantine",
+)
+WORKER_LEASE_TABLES = ("layer1_onchain_worker_leases",)
 PUBLICATION_TABLES = (
     "layer1_event_lifecycle",
     "layer1_event_revisions",
@@ -41,7 +54,11 @@ PUBLICATION_TABLES = (
 )
 LEASE_TABLES = ("layer1_run_lease",)
 LEASE_DELETE_ALLOWED = set(LEASE_TABLES)
-AUDIT_TABLES = ASSOCIATION_TABLES + PUBLICATION_TABLES + LEASE_TABLES + UNUSED_TABLES + ("layer1_runs", "layer1_schema_migrations")
+AUDIT_TABLES = (
+    ASSOCIATION_TABLES + ONCHAIN_APPEND_ONLY_TABLES + ONCHAIN_MUTABLE_TABLES
+    + PUBLICATION_TABLES + LEASE_TABLES + WORKER_LEASE_TABLES + UNUSED_TABLES
+    + ("layer1_runs", "layer1_schema_migrations")
+)
 AUDIT_SEQUENCES = (
     "content_draft_validation_sequence_seq", "layer1_event_transitions_transition_id_seq",
     "metrics_id_seq", "post_analytics_id_seq", "posts_id_seq",
@@ -49,7 +66,9 @@ AUDIT_SEQUENCES = (
 )
 REQUIRED_TABLE_PRIVILEGES = {
     **{name: {"SELECT", "INSERT"} for name in ASSOCIATION_TABLES},
-    **{name: set() for name in UNUSED_TABLES},
+    **{name: {"SELECT", "INSERT"} for name in ONCHAIN_APPEND_ONLY_TABLES},
+    **{name: {"SELECT", "INSERT", "UPDATE"} for name in ONCHAIN_MUTABLE_TABLES},
+    **{name: {"SELECT", "INSERT", "UPDATE"} for name in WORKER_LEASE_TABLES},
     "layer1_event_lifecycle": {"SELECT", "INSERT", "UPDATE"},
     "layer1_event_revisions": {"SELECT", "INSERT"},
     "layer1_event_transitions": {"SELECT", "INSERT"},

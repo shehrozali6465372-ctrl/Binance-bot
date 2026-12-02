@@ -39,7 +39,7 @@ jobs:
           python -m pip install --disable-pip-version-check Pillow
           python -m pip install --disable-pip-version-check -r requirements-onchain-postgres.txt
       - name: Compile Module 9 sources
-        run: python -m compileall -q layer1 scripts/preflight_onchain_runtime.py
+        run: python -m compileall -q layer1 scripts/preflight_onchain_runtime.py scripts/run_onchain_worker.py
       - name: Assert isolated preflight is fail-closed and side-effect-free
         run: |
           env -u ALCHEMY_API_KEY \
@@ -82,3 +82,7 @@ jobs:
           tests.test_onchain_acceptance_receipts
           tests.test_onchain_receipt_config
           tests.test_onchain_store_protocols
+          tests.test_onchain_worker_leases
+          tests.test_onchain_chain_store_adapters
+          tests.test_onchain_worker_runtime
+          tests.test_onchain_worker_budget

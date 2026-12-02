@@ -8,16 +8,26 @@
 |---|---|---|
 | Migration owner | Owns publication/on-chain tables and sequences; performs reviewed DDL migrations | Must not be SUPERUSER, CREATEDB, CREATEROLE or BYPASSRLS. Runtime role must not be a member. Prefer NOLOGIN ownership with a separately controlled migration principal if the deployment model supports `SET ROLE`. |
 | Application runtime | Executes publication, media, event-lifecycle and analytics operations | No SUPERUSER, CREATEDB, CREATEROLE or BYPASSRLS; no table/sequence ownership; schema USAGE only, no schema CREATE; no membership in migration owner. |
-| Legacy `layer1_onchain_worker_leases` | Historical table retained by an old applied migration | No current checked-in source references it; application runtime receives no table privileges until an owner-approved consumer is identified. |
+| Module 9 scoped worker lease | Serializes provider reads and fences durable ingestion mutations by scope | Application runtime receives SELECT, INSERT, UPDATE only; no DELETE or TRUNCATE. |
 
 ## Required table privileges
 
-The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_onchain_postgres_roles.py`. Privileges not listed are not granted to the runtime role. `TRUNCATE`, `REFERENCES`, and `TRIGGER` are never runtime privileges. `DELETE` is restricted to `layer1_run_lease` for lease release.
+The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_onchain_postgres_roles.py`. Privileges not listed are not granted to the runtime role. `TRUNCATE`, `REFERENCES`, and `TRIGGER` are never runtime privileges. `DELETE` is restricted to `layer1_run_lease` for lease release. The Module 9 worker lease uses conditional UPDATE to clear ownership and must not receive DELETE.
 
 | Table | Runtime privileges | Mutability rationale |
 |---|---|---|
-| `layer1_onchain_project_domain_associations` | SELECT, INSERT | Append-only association evidence |
-| `layer1_onchain_project_domain_association_events` | none until a current consumer exists | Migration 0008 defines the append-only table, but current source code has no runtime consumer; keep grants absent until that code path is implemented |
+| `layer1_onchain_asset_mappings` | SELECT, INSERT | Immutable mapping identity and provider metadata |
+| `layer1_onchain_observations` | SELECT, INSERT | Append-only mapping observations and validation evidence |
+| `layer1_onchain_ingestion_checkpoints` | SELECT, INSERT, UPDATE | Scope checkpoint compare-and-swap and recovery progress |
+| `layer1_onchain_ingestion_pages` | SELECT, INSERT, UPDATE | Immutable page material plus reorg invalidation timestamp |
+| `layer1_onchain_transfer_events` | SELECT, INSERT, UPDATE | Event insert, canonical/reorg transition and re-inclusion |
+| `layer1_onchain_ingestion_blocks` | SELECT, INSERT, UPDATE | Canonical block hash journal and reorg reconciliation |
+| `layer1_onchain_solana_slot_journal` | SELECT, INSERT, UPDATE | Finalized slot journal and reorg reconciliation |
+| `layer1_onchain_ingestion_page_acceptances` | SELECT, INSERT | Immutable signed page acceptance receipts |
+| `layer1_onchain_ingestion_page_acceptance_lifecycle` | SELECT, INSERT | Append-only invalidation lifecycle evidence |
+| `layer1_onchain_solana_quarantine` | SELECT, INSERT, UPDATE | Quarantine insertion and replay status transitions |
+| `layer1_onchain_project_domain_associations` | SELECT, INSERT | Immutable association evidence |
+| `layer1_onchain_project_domain_association_events` | SELECT, INSERT | Append-only association lifecycle events |
 | `layer1_event_lifecycle` | SELECT, INSERT, UPDATE | Current event lifecycle state |
 | `layer1_event_revisions` | SELECT, INSERT | Immutable revision history |
 | `layer1_event_transitions` | SELECT, INSERT | Append-only transition history |
@@ -43,7 +53,7 @@ The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_on
 | `layer1_run_lease` | SELECT, INSERT, DELETE | Lease claim/release lifecycle |
 | `layer1_runs` | SELECT, INSERT, UPDATE | Run state lifecycle |
 | `layer1_schema_migrations` | SELECT | Runtime migration verification only |
-| `layer1_onchain_worker_leases` | none | Legacy table; no current source-code consumer |
+| `layer1_onchain_worker_leases` | SELECT, INSERT, UPDATE | Scoped Module 9 provider-read lease acquire/renew/release and transaction-time fencing; DELETE is not used (release clears ownership conditionally) |
 
 ## Sequence and schema privileges
 

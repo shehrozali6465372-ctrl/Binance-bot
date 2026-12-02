@@ -391,7 +391,8 @@ class OnChainIngestionStore:
                     provider_receipts: Optional[CapturedProviderReceiptBatch] = None,
                     provider_observations: Iterable[dict] = (),
                     solana_quarantine_records: Iterable[dict] = (),
-                    solana_quarantine_replayed: Iterable[str] = ()) -> dict:
+                    solana_quarantine_replayed: Iterable[str] = (),
+                    worker_lease: Any = None) -> dict:
         if not isinstance(cursor_key, str) or not cursor_key.strip():
             raise ValueError("cursor_key must be a non-empty string")
         if expected_cursor is _UNSET:
@@ -579,6 +580,9 @@ class OnChainIngestionStore:
         inserted = duplicates = tombstoned = 0
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            if worker_lease is not None:
+                from .onchain_worker_leases import validate_sqlite_worker_lease
+                validate_sqlite_worker_lease(self.conn, worker_lease, scope_identity)
             if expected_cursor is not _UNSET:
                 current = self.conn.execute(
                     "SELECT cursor_json FROM layer1_onchain_ingestion_checkpoints WHERE cursor_key=?",
@@ -807,7 +811,8 @@ class OnChainIngestionStore:
         return {"inserted": inserted, "duplicates": duplicates, "tombstoned": tombstoned}
 
     def advance_checkpoint(self, cursor_key: str, next_cursor: Any, *,
-                           expected_cursor: Any, scope_identity: tuple[str, str, str]) -> None:
+                           expected_cursor: Any, scope_identity: tuple[str, str, str],
+                           worker_lease: Any = None) -> None:
         """Persist worker-only recovery progress with compare-and-swap semantics."""
         if not isinstance(cursor_key, str) or not cursor_key.strip():
             raise ValueError("cursor_key must be a non-empty string")
@@ -820,6 +825,9 @@ class OnChainIngestionStore:
         now = datetime.now(timezone.utc).isoformat()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            if worker_lease is not None:
+                from .onchain_worker_leases import validate_sqlite_worker_lease
+                validate_sqlite_worker_lease(self.conn, worker_lease, scope_identity)
             row = self.conn.execute(
                 "SELECT cursor_json FROM layer1_onchain_ingestion_checkpoints WHERE cursor_key=?",
                 (cursor_key,),
@@ -1417,7 +1425,8 @@ class OnChainIngestionStore:
     def reconcile_block(self, network_id: str, block_number: int,
                         canonical_block_hash: str, provider: Optional[str] = None,
                         scope: Optional[str] = None,
-                        expected_stored_hash: Optional[str] = None) -> int:
+                        expected_stored_hash: Optional[str] = None,
+                        worker_lease: Any = None) -> int:
         """Tombstone events whose block hash disagrees with a verified canonical header.
 
         This method must only be called with a provider-verified canonical hash
@@ -1436,6 +1445,11 @@ class OnChainIngestionStore:
         now = datetime.now(timezone.utc).isoformat()
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            if worker_lease is not None:
+                from .onchain_worker_leases import validate_sqlite_worker_lease
+                validate_sqlite_worker_lease(
+                    self.conn, worker_lease, (network_id, provider, scope)
+                )
             if network_id == "solana-mainnet":
                 journal = self.conn.execute(
                     "SELECT produced, block_hash FROM layer1_onchain_solana_slot_journal "
