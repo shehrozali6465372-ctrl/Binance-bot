@@ -43,18 +43,27 @@ class AcceptedEventKeyIndex:
     def __init__(self):
         self._temporary_directory = tempfile.TemporaryDirectory(prefix="onchain-accepted-event-keys-")
         self.database_path = os.path.join(self._temporary_directory.name, "accepted-event-keys.sqlite3")
-        self._connection = sqlite3.connect(self.database_path)
-        self._connection.execute("PRAGMA journal_mode=OFF")
-        self._connection.execute("PRAGMA synchronous=OFF")
-        self._connection.execute(
-            """CREATE TABLE accepted_event_keys (
-                   event_id TEXT NOT NULL,
-                   network_id TEXT NOT NULL,
-                   provider TEXT NOT NULL,
-                   scope TEXT NOT NULL,
-                   PRIMARY KEY (event_id, network_id, provider, scope)
-               )"""
-        )
+        self._connection = None
+        try:
+            self._connection = sqlite3.connect(self.database_path)
+            self._connection.execute("PRAGMA journal_mode=OFF")
+            self._connection.execute("PRAGMA synchronous=OFF")
+            self._connection.execute(
+                """CREATE TABLE accepted_event_keys (
+                       event_id TEXT NOT NULL,
+                       network_id TEXT NOT NULL,
+                       provider TEXT NOT NULL,
+                       scope TEXT NOT NULL,
+                       PRIMARY KEY (event_id, network_id, provider, scope)
+                   )"""
+            )
+        except Exception:
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
+            self._temporary_directory.cleanup()
+            self._temporary_directory = None
+            raise
 
     def add_many(self, keys):
         rows = []
@@ -103,30 +112,39 @@ class AggregationEventSpool:
     def __init__(self):
         self._temporary_directory = tempfile.TemporaryDirectory(prefix="onchain-aggregation-spool-")
         self.database_path = os.path.join(self._temporary_directory.name, "aggregation.sqlite3")
-        self.connection = sqlite3.connect(self.database_path)
-        self.connection.execute("PRAGMA journal_mode=OFF")
-        self.connection.execute("PRAGMA synchronous=OFF")
-        self.connection.executescript("""
-            CREATE TABLE events (
-                network_id TEXT NOT NULL, mapping_id TEXT NOT NULL, event_id TEXT NOT NULL,
-                asset_id TEXT NOT NULL, fingerprint TEXT NOT NULL, event_json TEXT NOT NULL,
-                amount_raw TEXT NOT NULL, block_time_epoch REAL NOT NULL, block_time_iso TEXT NOT NULL,
-                block_hash TEXT NOT NULL, from_address TEXT, from_addresses_json TEXT NOT NULL,
-                from_addresses_complete INTEGER NOT NULL, to_address TEXT NOT NULL,
-                PRIMARY KEY(network_id, mapping_id, event_id)
-            );
-            CREATE INDEX events_group_order ON events(asset_id, network_id, mapping_id, event_id);
-            CREATE TABLE group_addresses (
-                asset_id TEXT NOT NULL, network_id TEXT NOT NULL, mapping_id TEXT NOT NULL,
-                kind TEXT NOT NULL, address TEXT NOT NULL,
-                PRIMARY KEY(asset_id, network_id, mapping_id, kind, address)
-            );
-            CREATE TABLE group_block_hashes (
-                asset_id TEXT NOT NULL, network_id TEXT NOT NULL, mapping_id TEXT NOT NULL,
-                block_hash TEXT NOT NULL,
-                PRIMARY KEY(asset_id, network_id, mapping_id, block_hash)
-            );
-        """)
+        self.connection = None
+        try:
+            self.connection = sqlite3.connect(self.database_path)
+            self.connection.execute("PRAGMA journal_mode=OFF")
+            self.connection.execute("PRAGMA synchronous=OFF")
+            self.connection.executescript("""
+                CREATE TABLE events (
+                    network_id TEXT NOT NULL, mapping_id TEXT NOT NULL, event_id TEXT NOT NULL,
+                    asset_id TEXT NOT NULL, fingerprint TEXT NOT NULL, event_json TEXT NOT NULL,
+                    amount_raw TEXT NOT NULL, block_time_epoch REAL NOT NULL, block_time_iso TEXT NOT NULL,
+                    block_hash TEXT NOT NULL, from_address TEXT, from_addresses_json TEXT NOT NULL,
+                    from_addresses_complete INTEGER NOT NULL, to_address TEXT NOT NULL,
+                    PRIMARY KEY(network_id, mapping_id, event_id)
+                );
+                CREATE INDEX events_group_order ON events(asset_id, network_id, mapping_id, event_id);
+                CREATE TABLE group_addresses (
+                    asset_id TEXT NOT NULL, network_id TEXT NOT NULL, mapping_id TEXT NOT NULL,
+                    kind TEXT NOT NULL, address TEXT NOT NULL,
+                    PRIMARY KEY(asset_id, network_id, mapping_id, kind, address)
+                );
+                CREATE TABLE group_block_hashes (
+                    asset_id TEXT NOT NULL, network_id TEXT NOT NULL, mapping_id TEXT NOT NULL,
+                    block_hash TEXT NOT NULL,
+                    PRIMARY KEY(asset_id, network_id, mapping_id, block_hash)
+                );
+            """)
+        except Exception:
+            if self.connection is not None:
+                self.connection.close()
+                self.connection = None
+            self._temporary_directory.cleanup()
+            self._temporary_directory = None
+            raise
 
     def add(self, event: NormalizedTransferEvent) -> bool:
         identity = (event.network_id, event.mapping_id, event.event_id)

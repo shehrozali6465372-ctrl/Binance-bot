@@ -542,6 +542,57 @@ class CanonicalEventKeysetIterationTests(unittest.TestCase):
 
 
 class AcceptedEventKeyDiskIndexTests(unittest.TestCase):
+    def test_scratch_directories_are_removed_when_sqlite_initialization_fails(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        import layer1.onchain_aggregation as aggregation
+
+        real_temporary_directory = tempfile.TemporaryDirectory
+        created_paths = []
+
+        def capture_directory(*args, **kwargs):
+            directory = real_temporary_directory(*args, **kwargs)
+            created_paths.append(directory.name)
+            return directory
+
+        for scratch_type in (aggregation.AcceptedEventKeyIndex, aggregation.AggregationEventSpool):
+            with self.subTest(scratch_type=scratch_type.__name__):
+                with patch.object(aggregation.tempfile, "TemporaryDirectory", side_effect=capture_directory), \
+                     patch.object(aggregation.sqlite3, "connect", side_effect=aggregation.sqlite3.OperationalError("disk unavailable")):
+                    with self.assertRaisesRegex(aggregation.sqlite3.OperationalError, "disk unavailable"):
+                        scratch_type()
+                self.assertTrue(created_paths)
+                self.assertFalse(os.path.exists(created_paths[-1]))
+
+    def test_partial_sqlite_connections_are_closed_when_schema_setup_fails(self):
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+        import layer1.onchain_aggregation as aggregation
+
+        real_temporary_directory = tempfile.TemporaryDirectory
+        created_paths = []
+
+        def capture_directory(*args, **kwargs):
+            directory = real_temporary_directory(*args, **kwargs)
+            created_paths.append(directory.name)
+            return directory
+
+        for scratch_type in (aggregation.AcceptedEventKeyIndex, aggregation.AggregationEventSpool):
+            with self.subTest(scratch_type=scratch_type.__name__):
+                connection = MagicMock()
+                if scratch_type is aggregation.AcceptedEventKeyIndex:
+                    connection.execute.side_effect = [None, None, aggregation.sqlite3.OperationalError("schema failed")]
+                else:
+                    connection.executescript.side_effect = aggregation.sqlite3.OperationalError("schema failed")
+                with patch.object(aggregation.tempfile, "TemporaryDirectory", side_effect=capture_directory), \
+                     patch.object(aggregation.sqlite3, "connect", return_value=connection):
+                    with self.assertRaisesRegex(aggregation.sqlite3.OperationalError, "schema failed"):
+                        scratch_type()
+                connection.close.assert_called_once_with()
+                self.assertFalse(os.path.exists(created_paths[-1]))
+
     def test_accepted_event_key_index_is_disk_backed_and_deduplicates_keys(self):
         from layer1.onchain_aggregation import AcceptedEventKeyIndex
 
