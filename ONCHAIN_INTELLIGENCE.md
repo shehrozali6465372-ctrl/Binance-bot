@@ -1906,3 +1906,10 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 - Full repository suite after provider transport-level budget accounting: **1,723 tests, 0 failures/errors, 104 skipped**; exit code 0. `compileall` across application, Layer 1, scripts and tests passed; `git diff --check` passed.
 - The 104 skipped tests include disposable PostgreSQL integration cases because this workstation has no `TEST_POSTGRES_DSN`. The new PostgreSQL worker-lease, Alchemy quota and XRPL request-rate concurrency/migration tests are included in the Phase 1 GitHub Actions isolated PostgreSQL job. Hosted CI is the required acceptance gate before treating the PostgreSQL migrations as validated.
 - No production database was modified, no role grants applied, no provider RPC was sent, no Render service deployed, and publisher remains inactive.
+
+
+## 2 December 2026 — exact database target pinning at runtime
+
+- `scripts/run_onchain_worker.py` now requires `ONCHAIN_EXPECTED_DATABASE_NAME` and `ONCHAIN_EXPECTED_DATABASE_HOST` and compares both against the parsed `POSTGRES_DSN` before opening any DB connection. Multi-host DSNs are rejected. TLS remains `sslmode=verify-full` with an existing CA bundle; the DSN role must separately match `ONCHAIN_APPLICATION_ROLE` and pass the least-privilege audit.
+- The secret-safe environment preflight now reports presence of `POSTGRES_DSN` and role names plus validation of expected DB name/host without echoing the DSN or any secret. This is configuration presence only; it does not contact the database or claim activation.
+- The currently inspected production Neon target is `binance_publisher_production` on host `ep-soft-violet-azqkllcn.c-3.ap-southeast-1.aws.neon.tech`; these are read-only observed identifiers, not automatically installed runtime values. They must be copied into the approved deployment configuration only after the owner confirms this is the intended Module 9 target.

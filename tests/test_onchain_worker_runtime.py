@@ -173,22 +173,50 @@ class OnChainWorkerRuntimeConfigTests(unittest.TestCase):
             validate_runtime_role_boundary(Connection("onchain_app"), "schema_migrator", "onchain_app",
                                             lambda *a, **k: {"status": "FAIL"})
 
+    def test_postgres_dsn_is_pinned_to_explicit_database_name_and_host(self):
+        with tempfile.NamedTemporaryFile() as ca:
+            options = {"sslmode": "verify-full", "sslrootcert": ca.name,
+                       "host": "prod-db.example.neon.tech", "dbname": "binance_publisher_production"}
+            with patch("psycopg.conninfo.conninfo_to_dict", return_value=options):
+                validate_runtime_dsn(
+                    "postgresql://worker@prod-db.example.neon.tech/binance_publisher_production",
+                    expected_database_name="binance_publisher_production",
+                    expected_database_host="prod-db.example.neon.tech",
+                )
+                with self.assertRaisesRegex(ValueError, "ONCHAIN_EXPECTED_DATABASE_NAME"):
+                    validate_runtime_dsn(
+                        "postgresql://worker@prod-db.example.neon.tech/binance_publisher_production",
+                        expected_database_name="binance_bot_production",
+                        expected_database_host="prod-db.example.neon.tech",
+                    )
+                with self.assertRaisesRegex(ValueError, "ONCHAIN_EXPECTED_DATABASE_HOST"):
+                    validate_runtime_dsn(
+                        "postgresql://worker@prod-db.example.neon.tech/binance_publisher_production",
+                        expected_database_name="binance_publisher_production",
+                        expected_database_host="other-db.example.neon.tech",
+                    )
+        with self.assertRaisesRegex(ValueError, "ONCHAIN_EXPECTED_DATABASE_NAME"):
+            validate_runtime_dsn("postgresql://worker@prod-db.example.neon.tech/db",
+                                 expected_database_host="prod-db.example.neon.tech")
+
     def test_postgres_dsn_requires_verified_tls_and_existing_ca(self):
         with self.assertRaisesRegex(ValueError, "POSTGRES_DSN is required"):
-            validate_runtime_dsn("")
+            validate_runtime_dsn("", expected_database_name="db", expected_database_host="db.invalid")
         with patch("psycopg.conninfo.conninfo_to_dict", return_value={"sslmode": "require"}):
             with self.assertRaisesRegex(ValueError, "sslmode=verify-full"):
-                validate_runtime_dsn("postgresql://db.invalid/db")
+                validate_runtime_dsn("postgresql://db.invalid/db", expected_database_name="db", expected_database_host="db.invalid")
         with tempfile.NamedTemporaryFile() as ca:
             with patch("psycopg.conninfo.conninfo_to_dict", return_value={
                 "sslmode": "verify-full", "sslrootcert": ca.name,
+                "host": "db.invalid", "dbname": "db",
             }):
-                validate_runtime_dsn("postgresql://db.invalid/db")
+                validate_runtime_dsn("postgresql://db.invalid/db", expected_database_name="db", expected_database_host="db.invalid")
             with patch("psycopg.conninfo.conninfo_to_dict", return_value={
                 "sslmode": "verify-full", "sslrootcert": ca.name + ".missing",
+                "host": "db.invalid", "dbname": "db",
             }):
                 with self.assertRaisesRegex(ValueError, "existing sslrootcert"):
-                    validate_runtime_dsn("postgresql://db.invalid/db")
+                    validate_runtime_dsn("postgresql://db.invalid/db", expected_database_name="db", expected_database_host="db.invalid")
 
 
 if __name__ == "__main__":

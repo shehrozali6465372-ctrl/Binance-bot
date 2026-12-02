@@ -9192,3 +9192,8 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Production application role has DELETE on existing on-chain tables and UPDATE on append-only mapping/observation tables, conflicting with least-privilege policy. The worker startup migration/role gates therefore cannot pass against this production DB today.
 - Render workspace read-only inventory has no dedicated Module 9 service and no Render Postgres instance; current CMS and media recovery services are not Module 9 runtimes. No production DB/schema/role/env/deployment change was made.
 - Module 9 remains NOT PRODUCTION-READY / NO-GO. Next: production-derived disposable clone, exact forward migrations + role grants rehearsal, backup/PITR restore drill, then separately approved production change window.
+
+
+## Continuation update — database target identity pinning
+
+- Worker runtime now requires explicit expected DB name and single host and compares them with the DSN before opening a connection. This prevents accidental use of the wrong production/branch/database. Preflight now includes these fields plus DSN and role-name presence without printing secrets.

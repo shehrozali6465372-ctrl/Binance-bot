@@ -7,6 +7,11 @@ from scripts.preflight_onchain_runtime import audit_onchain_runtime_config
 
 TEST_KEY = b"test-only-onchain-runtime-preflight-key-32-bytes"
 VALID_ENV = {
+    "POSTGRES_DSN": "postgresql://worker:REDACTED@db.example.neon.tech/binance_publisher_production?sslmode=verify-full",
+    "ONCHAIN_EXPECTED_DATABASE_NAME": "binance_publisher_production",
+    "ONCHAIN_EXPECTED_DATABASE_HOST": "db.example.neon.tech",
+    "ONCHAIN_MIGRATION_ROLE": "binance_publisher_owner",
+    "ONCHAIN_APPLICATION_ROLE": "binance_publisher_app",
     "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES": "1048576",
     "ALCHEMY_API_KEY": "test_alchemy_key",
     "XRPL_PROVIDER": "chainstack",
@@ -38,7 +43,7 @@ class OnChainRuntimePreflightTests(unittest.TestCase):
             report = audit_onchain_runtime_config(VALID_ENV)
         self.assertEqual(report["status"], "CONFIGURED_BUT_NOT_ACTIVATED")
         self.assertEqual(report["missing_settings"], [])
-        self.assertTrue(all(value in {"PASS", "NOT_REQUIRED"} for value in report["checks"].values()))
+        self.assertTrue(all(value in {"PASS", "PRESENT", "NOT_REQUIRED"} for value in report["checks"].values()))
         self.assertEqual(report["checks"]["XRPL_PROVIDER"], "PASS")
         self.assertEqual(report["runtime_activation"], "NOT_VERIFIED")
         self.assertEqual(report["side_effects"]["provider_calls"], 0)
@@ -47,6 +52,17 @@ class OnChainRuntimePreflightTests(unittest.TestCase):
         self.assertNotIn("test_alchemy_key", repr(report))
         self.assertNotIn("test-token", repr(report))
         self.assertNotIn(TEST_KEY.hex(), repr(report))
+
+    def test_missing_or_invalid_database_target_identity_blocks_runtime_preflight(self):
+        missing = dict(VALID_ENV); missing.pop("ONCHAIN_EXPECTED_DATABASE_HOST")
+        report = audit_onchain_runtime_config(missing)
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertIn("ONCHAIN_EXPECTED_DATABASE_HOST", report["missing_settings"])
+        invalid = {**VALID_ENV, "ONCHAIN_EXPECTED_DATABASE_NAME": "bad database name"}
+        report = audit_onchain_runtime_config(invalid)
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["ONCHAIN_EXPECTED_DATABASE_NAME"], "INVALID")
+        self.assertNotIn("REDACTED", repr(report))
 
     def test_invalid_response_cap_is_reported_without_echoing_other_secrets(self):
         env = {**VALID_ENV, "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES": "9000000"}

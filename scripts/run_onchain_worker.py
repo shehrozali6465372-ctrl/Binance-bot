@@ -188,10 +188,17 @@ def load_worker_config(environ: dict[str, str], chain: str) -> dict:
     }
 
 
-def validate_runtime_dsn(dsn: str) -> None:
-    """Require verified TLS for the production worker's writable DB connections."""
+def validate_runtime_dsn(
+    dsn: str, *, expected_database_name: Optional[str] = None,
+    expected_database_host: Optional[str] = None,
+) -> None:
+    """Require verified TLS and pin the DSN to an explicitly approved target."""
     if not isinstance(dsn, str) or not dsn.strip():
         raise ValueError("POSTGRES_DSN is required")
+    if not isinstance(expected_database_name, str) or not expected_database_name.strip():
+        raise ValueError("ONCHAIN_EXPECTED_DATABASE_NAME is required")
+    if not isinstance(expected_database_host, str) or not expected_database_host.strip():
+        raise ValueError("ONCHAIN_EXPECTED_DATABASE_HOST is required")
     from psycopg.conninfo import conninfo_to_dict
     options = conninfo_to_dict(dsn.strip())
     if options.get("sslmode") != "verify-full":
@@ -199,6 +206,13 @@ def validate_runtime_dsn(dsn: str) -> None:
     ca_bundle = options.get("sslrootcert")
     if not ca_bundle or not Path(ca_bundle).is_file():
         raise ValueError("Module 9 worker PostgreSQL connections require an existing sslrootcert CA bundle")
+    database_name = options.get("dbname") or options.get("database")
+    database_host = options.get("host")
+    if not isinstance(database_name, str) or database_name != expected_database_name.strip():
+        raise ValueError("POSTGRES_DSN does not match ONCHAIN_EXPECTED_DATABASE_NAME")
+    if (not isinstance(database_host, str) or "," in database_host
+            or database_host.rstrip(".").lower() != expected_database_host.strip().rstrip(".").lower()):
+        raise ValueError("POSTGRES_DSN does not match ONCHAIN_EXPECTED_DATABASE_HOST")
 
 
 def validate_runtime_role_boundary(connection, migration_role: str, application_role: str, audit_function) -> dict:
@@ -233,7 +247,11 @@ def build_worker(chain: str, config: dict, environ: dict[str, str]):
     from layer1.onchain_xrpl_worker import XrplIssuedCurrencyIngestionWorker
 
     dsn = environ.get("POSTGRES_DSN", "")
-    validate_runtime_dsn(dsn)
+    validate_runtime_dsn(
+        dsn,
+        expected_database_name=environ.get("ONCHAIN_EXPECTED_DATABASE_NAME", ""),
+        expected_database_host=environ.get("ONCHAIN_EXPECTED_DATABASE_HOST", ""),
+    )
     # Read-only migration verification precedes all writable stores and provider use.
     verify_postgres_migrations(dsn)
     from scripts.audit_onchain_postgres_roles import (

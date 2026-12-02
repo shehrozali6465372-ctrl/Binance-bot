@@ -24,6 +24,11 @@ from layer1.onchain_receipt_config import load_onchain_receipt_config_from_env
 
 
 _REQUIRED_SETTINGS = (
+    "POSTGRES_DSN",
+    "ONCHAIN_EXPECTED_DATABASE_NAME",
+    "ONCHAIN_EXPECTED_DATABASE_HOST",
+    "ONCHAIN_MIGRATION_ROLE",
+    "ONCHAIN_APPLICATION_ROLE",
     "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES",
     "ALCHEMY_API_KEY",
     "CHAINSTACK_XRPL_ENDPOINT",
@@ -40,6 +45,17 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
     source = os.environ if environ is None else environ
     checks = {name: "NOT_CONFIGURED" for name in _REQUIRED_SETTINGS}
     errors = {}
+
+    for name in ("POSTGRES_DSN", "ONCHAIN_MIGRATION_ROLE", "ONCHAIN_APPLICATION_ROLE"):
+        if str(source.get(name, "")).strip():
+            checks[name] = "PRESENT"
+    for name in ("ONCHAIN_EXPECTED_DATABASE_NAME", "ONCHAIN_EXPECTED_DATABASE_HOST"):
+        value = str(source.get(name, "")).strip()
+        if value and len(value) <= 253 and not any(char.isspace() for char in value):
+            checks[name] = "PASS"
+        elif value:
+            checks[name] = "INVALID"
+            errors[name] = "INVALID_DATABASE_TARGET_IDENTITY"
 
     try:
         _max_provider_response_bytes_from_env(source)
@@ -120,7 +136,7 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
         )
 
     missing = [name for name, status in checks.items() if status == "NOT_CONFIGURED"]
-    blocking = [name for name, status in checks.items() if status not in {"PASS", "NOT_REQUIRED"}]
+    blocking = [name for name, status in checks.items() if status not in {"PASS", "PRESENT", "NOT_REQUIRED"}]
     return {
         "status": "BLOCKED" if blocking else "CONFIGURED_BUT_NOT_ACTIVATED",
         "checks": checks,

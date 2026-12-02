@@ -9781,3 +9781,9 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Production schema has only six legacy on-chain tables. It lacks ingestion page/acceptance lifecycle, quarantine, project-domain association, scoped worker lease, Alchemy quota and request-rate bucket tables.
 - Production `binance_publisher_app` has DELETE on all six existing on-chain tables and UPDATE on append-only mappings/observations, contrary to the current role matrix. No Module 9 lease/quota table grants exist.
 - No production SQL, migrations, grants, role changes, data or environment variables were changed. Production stays NO-GO; exact clone/PITR rehearsal and separate migration approval remain mandatory.
+
+
+## Section 457 — runtime DSN target identity pinning (2 December 2026)
+
+- Runtime now refuses to connect unless the DSN's database name and single host exactly match explicit `ONCHAIN_EXPECTED_DATABASE_NAME` and `ONCHAIN_EXPECTED_DATABASE_HOST` settings. This is checked before any connection, alongside TLS verify-full/CA requirements. Runtime then verifies `current_user` against the configured app role and runs the complete read-only privilege audit.
+- Preflight includes secret-safe presence checks for DSN and role names and validates target identity fields without exposing connection material. Presence does not imply DB access or activation.
