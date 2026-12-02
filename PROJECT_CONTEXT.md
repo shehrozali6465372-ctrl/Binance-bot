@@ -1,3 +1,34 @@
+# 2026-12-02 AUTHORITATIVE CONTINUATION UPDATE — receipt key configuration hosted verification
+
+This entry is the latest operational checkpoint and supersedes earlier statements in this file that the Module 9 receipt key/trust settings were unconfigured. Historical entries are retained for traceability.
+
+## Repository and working-tree state
+- Repository: `shehrozali6465372-ctrl/Binance-bot`; existing continuation target branch: `layer-1/module9-onchain-continuation` (PR #14 remains the existing continuation; do not create a duplicate PR).
+- Active RDC worktree: `/tmp/binance-w2e-remote-current`; local branch `work/module9-remote-current-2026-12-01`; base HEAD `319bc9055d162514f527529e6d75f78a408cb287`, verified equal to the target branch SHA before this documentation update.
+- Preserve all 13 unrelated modified implementation/workflow/test files in this worktree. This checkpoint update must be committed alone; do not stage or commit the other files as part of this documentation push.
+
+## GitHub Actions receipt configuration — verified 2026-12-02
+- Operator confirmed repository secret `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON` was regenerated as a JSON object mapping `onchain-v1` to a 32-byte (64 hex character) random key, and updated in GitHub Actions secrets. Never print, retrieve, copy into logs, or expose its value.
+- Operator confirmed repository variables: `ONCHAIN_RECEIPT_ACTIVE_KEY_ID=onchain-v1` and `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS=onchain-v1`.
+- Existing repository variables also include `XRPL_PROVIDER=xrplcluster` and `XRPL_PUBLIC_ENDPOINT=https://xrplcluster.com/`; `ALCHEMY_API_KEY` is an existing repository secret. These settings must be passed through to the validation job and selected-provider preflight.
+- Manual workflow dispatch was performed through authenticated GitHub CLI because the Actions UI did not expose the Run workflow button. Latest run: `46786658438`, workflow `Module 9 Safe Validation`, event `workflow_dispatch`, branch `layer-1/module9-onchain-continuation`, commit `319bc9055d162514f527529e6d75f78a408cb287`; overall job conclusion SUCCESS.
+- The latest run's preflight output explicitly reported `ONCHAIN_RECEIPT_HMAC_KEYRING_JSON=PASS`, `ONCHAIN_RECEIPT_ACTIVE_KEY_ID=PASS`, and `ONCHAIN_RECEIPT_TRUSTED_KEY_IDS=PASS`. `ALCHEMY_API_KEY=PASS` and `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES=PASS`. Secret values were masked; no secret material was read back.
+- The same preflight still reported `CHAINSTACK_XRPL_ENDPOINT=NOT_CONFIGURED` and overall preflight status `BLOCKED`, while `runtime_activation=NOT_VERIFIED` and side effects were zero (0 provider calls, 0 DB connections, 0 writes). The workflow marks this audit step `continue-on-error: true`, so overall workflow SUCCESS does not mean the preflight passed.
+- The selected `xrplcluster` provider must not require a Chainstack endpoint. Investigate why the hosted job's selected-provider environment/preflight is not recognizing `XRPL_PROVIDER` and `XRPL_PUBLIC_ENDPOINT`; correct workflow env propagation and selected-provider preflight logic with regression tests. Do not add a Chainstack secret merely to silence the blocker.
+
+## Hosted test acceptance and limits
+- Run `46786658438` mocked Module 9 test step ran **452 tests, OK**; compile step and fail-closed/side-effect-free preflight assertion passed.
+- The hosted validation intentionally performs no live provider RPC, production database connection/write, migration, Render deployment, or publication. It does not prove production runtime composition, source authority, endpoint authenticity, freshness/finality, key custody or operator policy acceptance.
+- Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO. Existing open requirements remain: authoritative verified mappings, monitored account seeds and start-ledger positions, dedicated runtime/store composition, provider/source authenticity, freshness/finality policy, request/time/concurrency/scratch budgets, scheduling/recovery/alert/retention policy and operator acceptance.
+
+## Immediate continuation
+1. Fix the workflow/preflight XRPL provider selection mismatch so `xrplcluster` uses `XRPL_PUBLIC_ENDPOINT` and treats `CHAINSTACK_XRPL_ENDPOINT` as `NOT_REQUIRED`.
+2. Add/adjust regression tests proving both provider branches: Chainstack requires only its endpoint; xrplcluster requires only the public endpoint.
+3. Run focused tests, the full mocked suite and `git diff --check`; rerun hosted validation and inspect the preflight output separately from overall job conclusion.
+4. Commit/push only the context file in this documentation checkpoint. Keep all other dirty files untouched; do not merge, deploy, activate Module 9, or contact live providers.
+
+---
+
 # 2026-12-01 continuation — on-chain pending-page, checkpoint and strict-JSON hosted verification
 
 - Exact PR-head Phase 1 run `46700794473` verified:
@@ -9032,3 +9063,25 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Do not pick budgets unilaterally. Human policy approval is needed for per-chain/global request ceilings, run-duration ceiling, max concurrent workers, scratch capacity and alert threshold, backlog/recovery limits, retention and compaction. Existing five Module 9 secret/trust settings are still NOT_CONFIGURED; runtime remains NO-GO.
 
 - Hosted CI on code SHA `80266551cccbd8f11118bbd51e59819bd9221690` fully PASS: Module 9 Safe Validation run `46761722643`; Phase 1 Safety runs `46761722713` and `46761741671` (isolated PostgreSQL integration acceptance); CMS worker run `46761741697`. PR #14 still open/draft/unmerged. Current local edits after this SHA are documentation-only operational-budget notes.
+
+## 2026-12-02 — XRPL public-cluster provider continuation checkpoint
+
+- User explicitly approved a separate, non-production `xrplcluster` provider using only `https://xrplcluster.com/`; do not alias it to Chainstack or enable production activation by implication.
+- Correct worktree: `/tmp/binance-w2e-remote-current`, branch `work/module9-remote-current-2026-12-01`, base HEAD remains `319bc9055d162514f527529e6d75f78a408cb287`. Current implementation is uncommitted local changes only.
+- Added `XrplClusterReadOnlyAdapter` with exact HTTPS origin/authority/path allowlisting; it inherits the bounded XRPL JSON-RPC transport, TLS/hostname verification, redirect rejection, proxy policy, response size cap, validated-ledger checks, and transport response-attestation requirements. Public provider identity, endpoint ID, endpoint fingerprint, receipts and worker cursor/event/block/reorg lineage remain distinct (`xrplcluster`).
+- Added explicit environment selection: `XRPL_PROVIDER=chainstack|xrplcluster`; `XRPL_PUBLIC_ENDPOINT=https://xrplcluster.com/`; shared factory `xrpl_read_only_adapter_from_env()`. Default selection remains Chainstack; no automatic fallback. Preflight now validates only the selected endpoint, marks the other provider `NOT_REQUIRED`, redacts endpoint material, and continues to report `CONFIGURED_BUT_NOT_ACTIVATED` rather than activation.
+- Updated `.github/workflows/module9-safe-validation.yml` to read optional provider selector/public endpoint and preserve the isolated fail-closed preflight check. Workflow YAML parsed successfully.
+- Focused verification on 2026-12-02: 330 tests passed across `tests.test_onchain_providers`, `tests.test_onchain_runtime_preflight`, `tests.test_onchain_xrpl_worker`, `tests.test_onchain_intelligence`, and `tests.test_onchain_ingestion`. An additional public account_tx receipt lineage test passed separately. Python AST/py_compile and `git diff --check` passed.
+- Full `python -m unittest discover -q`: 1,302 tests discovered/run, 89 skipped, 76 errors and 3 failures; the visible failures/errors are dominated by absent local dependencies `Pillow` and `psycopg` (including downstream import/cascade failures). This is an incomplete environment-level full-suite result, not a clean full-repository pass. `requirements-onchain-postgres.txt` includes these dependencies; they were not installed into the user's machine.
+- No live XRPL RPC, external database connection/write, migration, secret-store mutation, Render deployment, GitHub push, commit, merge or publication occurred. Public endpoint history completeness/rate capacity/availability and upstream authenticity remain unverified. `AUD-ONCHAIN-001` and operational gates remain open; Module 9 stays NOT PRODUCTION READY / NO-GO.
+
+
+# 2026-12-02 continuation — public XRPL provider regression and full-suite verification
+
+- Continued only in the existing Module 9 worktree /tmp/binance-w2e-remote-current, branch work/module9-remote-current-2026-12-01; no new branch or duplicate implementation.
+- Added a RED/GREEN regression for malformed/unvalidated XRPL ledger headers under the public xrplcluster provider. RED reproduced the incorrect Chainstack-specific error text; GREEN changed the message to provider-neutral configured XRPL provider.
+- XRPL worker suite: 37 tests, PASS. Targeted Module 9 regression sweep: 477 tests, PASS across acceptance receipts, aggregation, Bitcoin/EVM/Solana/XRPL workers, ingestion, intelligence, providers, receipt config, runtime preflight, store protocols and XRPL normalization.
+- Full repository suite in isolated venv /tmp/binance-w2e-test-venv: 1,651 tests, 0 failures/errors, 91 skipped, exit code 0; runtime 119.087 seconds. The 91 skips include environment-gated tests; this local run does not replace hosted PostgreSQL acceptance.
+- The earlier apparent full-suite hang did not reproduce on the bounded rerun. The timed run completed successfully within 180 seconds. The previous process IDs were no longer present.
+- git diff --check passed after the provider-neutral message change. The public adapter remains opt-in and separate from Chainstack. No provider RPC, production DB, Render, Binance publishing, commit, push, merge or deployment occurred.
+- Production activation remains NO-GO: verified mappings/source authority, monitored account seeds and start-ledger positions, dedicated runtime/store composition, Module 9 signer custody/configuration, freshness/finality policy, request/time/concurrency/scratch budgets, scheduling/recovery/alert/retention policy remain required. Do not repurpose the CMS or media-recovery Cron.
