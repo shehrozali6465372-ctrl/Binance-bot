@@ -1968,3 +1968,11 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 
 - Follow-up `compare_database_schema` used the production branch at the exact requested historical timestamp `2026-12-02T15:30:00Z` as the base; the restored branch schema diff was empty. Thus schema-at-target-time comparison is PASS. Neon restore metadata still reports `parent_timestamp=14:53:16Z`; the exact data-time/RPO interpretation remains qualified until Neon confirms what that field represents.
 - The latest docs commit `1827cb27aeb373398c0f7504fe39a98b3715cba7` triggered all four expected hosted workflows; Module 9 Safe Validation, Phase 1 Safety Tests (push and PR), and Binance CMS Announcement Worker Tests all completed **SUCCESS**. For code commit `a1980c4`, the Phase 1 isolated PostgreSQL integration job also explicitly passed target guard and real PostgreSQL adapter/recovery steps.
+
+
+## Production backup policy blocker — 2 December 2026
+
+- Approved policy: daily database backup, 14-day retention.
+- Production Neon project is `free_v3`, with a 6-hour PITR history window. The production branch had no automatic snapshot schedule. The schedule API rejected the approved daily/14-day request because scheduled backups are not enabled for this project; the policy is not active.
+- Cloudflare R2 is not enabled on the connected account, so no secure off-site dump target is currently available. Do not send database dumps to public-repository GitHub Actions artifacts.
+- No plan upgrade, backup destination, credentials, production data, or schedule was changed. Keep the Module 9 runtime NO-GO until an approved backup path is configured and a restore is verified.

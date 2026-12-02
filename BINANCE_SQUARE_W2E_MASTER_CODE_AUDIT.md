@@ -9842,3 +9842,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 - Follow-up `compare_database_schema` used the production branch at the exact requested historical timestamp `2026-12-02T15:30:00Z` as the base; the restored branch schema diff was empty. Thus schema-at-target-time comparison is PASS. Neon restore metadata still reports `parent_timestamp=14:53:16Z`; the exact data-time/RPO interpretation remains qualified until Neon confirms what that field represents.
 - The latest docs commit `1827cb27aeb373398c0f7504fe39a98b3715cba7` triggered all four expected hosted workflows; Module 9 Safe Validation, Phase 1 Safety Tests (push and PR), and Binance CMS Announcement Worker Tests all completed **SUCCESS**. For code commit `a1980c4`, the Phase 1 isolated PostgreSQL integration job also explicitly passed target guard and real PostgreSQL adapter/recovery steps.
+
+
+## Section 458 — approved backup policy cannot be activated on current Neon plan (2 December 2026)
+
+- Operator-approved backup objective: daily snapshot with 14-day retention (`1,209,600` seconds).
+- Read-only project metadata confirms Neon `free_v3`, production branch history retention 6 hours, empty scheduled snapshot configuration, and only the existing manual PITR drill snapshot.
+- Attempted the exact schedule on production branch `br-dry-sun-azrjwevu`; Neon returned HTTP 404 `backup schedule creation is not enabled for this project`. Official Neon plan documentation states scheduled backups are unavailable on Free and available on paid plans. The actual schedule remains absent.
+- Evaluated off-site fallback prerequisites: Cloudflare R2 API returned HTTP 403 / 10042 instructing that R2 must first be enabled in the Cloudflare Dashboard. The GitHub repository is public; do not store database dump artifacts in its Actions artifact store.
+- No plan/billing change, R2 enablement, bucket creation, secret provisioning, workflow modification, production DB action, or backup schedule activation occurred. Next action requires owner choice to upgrade Neon to a paid plan for native daily snapshots or separately approve an off-site backup target and its credentials/retention configuration.
+- Backup acceptance remains OPEN: successful scheduled run, 14-day retention verification, and restore drill required. Overall Module 9 remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
