@@ -9,6 +9,7 @@ TEST_KEY = b"test-only-onchain-runtime-preflight-key-32-bytes"
 VALID_ENV = {
     "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES": "1048576",
     "ALCHEMY_API_KEY": "test_alchemy_key",
+    "XRPL_PROVIDER": "chainstack",
     "CHAINSTACK_XRPL_ENDPOINT": "https://xrpl-mainnet.core.chainstack.com/test-token",
     "ONCHAIN_RECEIPT_HMAC_KEYRING_JSON": json.dumps({"test-v1": TEST_KEY.hex()}),
     "ONCHAIN_RECEIPT_ACTIVE_KEY_ID": "test-v1",
@@ -37,7 +38,8 @@ class OnChainRuntimePreflightTests(unittest.TestCase):
             report = audit_onchain_runtime_config(VALID_ENV)
         self.assertEqual(report["status"], "CONFIGURED_BUT_NOT_ACTIVATED")
         self.assertEqual(report["missing_settings"], [])
-        self.assertTrue(all(value == "PASS" for value in report["checks"].values()))
+        self.assertTrue(all(value in {"PASS", "NOT_REQUIRED"} for value in report["checks"].values()))
+        self.assertEqual(report["checks"]["XRPL_PROVIDER"], "PASS")
         self.assertEqual(report["runtime_activation"], "NOT_VERIFIED")
         self.assertEqual(report["side_effects"]["provider_calls"], 0)
         self.assertEqual(report["side_effects"]["database_connections"], 0)
@@ -79,3 +81,33 @@ class OnChainRuntimePreflightTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PublicXrplRuntimePreflightTests(unittest.TestCase):
+    def test_explicit_public_provider_is_validated_without_requiring_chainstack_endpoint(self):
+        from layer1.onchain_providers import _max_provider_response_bytes_from_env
+        env = {
+            **VALID_ENV,
+            "XRPL_PROVIDER": "xrplcluster",
+            "XRPL_PUBLIC_ENDPOINT": "https://xrplcluster.com/",
+        }
+        env.pop("CHAINSTACK_XRPL_ENDPOINT")
+        report = audit_onchain_runtime_config(env)
+        self.assertEqual(report["status"], "CONFIGURED_BUT_NOT_ACTIVATED")
+        self.assertEqual(report["checks"]["XRPL_PROVIDER"], "PASS")
+        self.assertEqual(report["checks"]["XRPL_PUBLIC_ENDPOINT"], "PASS")
+        self.assertEqual(report["checks"]["CHAINSTACK_XRPL_ENDPOINT"], "NOT_REQUIRED")
+        self.assertEqual(report["side_effects"]["provider_calls"], 0)
+
+    def test_public_provider_rejects_unapproved_endpoint_and_never_echoes_it(self):
+        secret_endpoint = "https://user:secret@attacker.example/private"
+        env = {**VALID_ENV, "XRPL_PROVIDER": "xrplcluster", "XRPL_PUBLIC_ENDPOINT": secret_endpoint}
+        report = audit_onchain_runtime_config(env)
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["XRPL_PUBLIC_ENDPOINT"], "INVALID")
+        self.assertNotIn("user:secret@attacker.example/private", repr(report))
+        self.assertNotIn("attacker.example", repr(report))
+
+    def test_unknown_provider_fails_closed(self):
+        report = audit_onchain_runtime_config({**VALID_ENV, "XRPL_PROVIDER": "automatic"})
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["XRPL_PROVIDER"], "INVALID")

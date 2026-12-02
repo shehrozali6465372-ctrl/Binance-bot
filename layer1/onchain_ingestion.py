@@ -1499,6 +1499,7 @@ def normalize_xrpl_payment(
     block_time: str,
     observed_at: str,
     scope: str,
+    provider: str = "chainstack",
 ) -> Optional[NormalizedTransferEvent]:
     """Normalize one validated XRPL issued-currency Payment.
 
@@ -1509,6 +1510,8 @@ def normalize_xrpl_payment(
     """
     from .onchain_providers import XrplAccountTransaction, is_valid_xrpl_classic_address
 
+    if provider not in {"chainstack", "xrplcluster"}:
+        raise ValueError("XRPL payment provider identity is not approved")
     if not isinstance(record, XrplAccountTransaction):
         raise ValueError("record must be a validated XRPL account transaction")
     if not isinstance(record.raw, dict) or record.raw.get("validated") is not True:
@@ -1604,7 +1607,7 @@ def normalize_xrpl_payment(
         raise ValueError("XRPL TransactionIndex must be a non-negative integer")
     return NormalizedTransferEvent(
         event_id=record.transaction_hash.lower(), network_id="xrpl-mainnet",
-        provider="chainstack", scope=scope, asset_id=asset_id, mapping_id=mapping_id,
+        provider=provider, scope=scope, asset_id=asset_id, mapping_id=mapping_id,
         transaction_hash=record.transaction_hash.lower(), block_number=record.ledger_index,
         block_hash=canonical_ledger_hash.lower(), event_index=transaction_index,
         from_address=source, to_address=destination,

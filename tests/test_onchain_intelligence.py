@@ -512,7 +512,7 @@ class OnChainIntelligenceTests(unittest.TestCase):
         self.assertEqual(NETWORK_PROVIDERS["ethereum-mainnet"], frozenset({"alchemy"}))
         self.assertEqual(NETWORK_PROVIDERS["solana-mainnet"], frozenset({"alchemy"}))
         self.assertEqual(NETWORK_PROVIDERS["bnb-smart-chain-mainnet"], frozenset({"alchemy"}))
-        self.assertEqual(NETWORK_PROVIDERS["xrpl-mainnet"], frozenset({"chainstack"}))
+        self.assertEqual(NETWORK_PROVIDERS["xrpl-mainnet"], frozenset({"chainstack", "xrplcluster"}))
 
     def test_rejects_chain_id_that_does_not_match_configured_network(self):
         wrong_chain = OnChainAssetMapping(**{

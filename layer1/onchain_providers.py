@@ -93,8 +93,8 @@ def _approved_endpoint_id(provider: str, network_id: str) -> Optional[str]:
     """Stable, non-secret endpoint identity paired with the pinned provider/network origin."""
     if provider == "alchemy" and network_id in ALCHEMY_ENDPOINTS:
         return f"alchemy:{network_id}"
-    if provider == "chainstack" and network_id == "xrpl-mainnet":
-        return "chainstack:xrpl-mainnet"
+    if provider in {"chainstack", "xrplcluster"} and network_id == "xrpl-mainnet":
+        return f"{provider}:xrpl-mainnet"
     return None
 
 
@@ -107,6 +107,8 @@ def _approved_endpoint_profile_sha256(provider: str, network_id: str) -> Optiona
         endpoint = template.format(api_key="endpoint-profile-placeholder")
     elif provider == "chainstack" and network_id == "xrpl-mainnet":
         endpoint = "https://xrpl-mainnet.core.chainstack.com/endpoint-profile-placeholder"
+    elif provider == "xrplcluster" and network_id == "xrpl-mainnet":
+        endpoint = "https://xrplcluster.com/"
     else:
         return None
     return _endpoint_profile_sha256(endpoint)
@@ -1627,23 +1629,30 @@ class AlchemyReadOnlyAdapter:
 
 
 class ChainstackXrplReadOnlyAdapter:
-    """Read-only XRPL mainnet health probe through a Chainstack Global Node."""
+    """Read-only XRPL mainnet adapter for a Chainstack Global Node."""
+    provider_id = "chainstack"
+    approved_host = "xrpl-mainnet.core.chainstack.com"
+    endpoint_error = "Chainstack XRPL mainnet endpoint must match the approved HTTPS host/path profile"
 
     def __init__(self, endpoint: str, timeout_seconds: int = 10,
                  transport_factory: Optional[Callable[[str, int], ReadOnlyJsonRpcTransport]] = None,
                  max_response_bytes: Optional[int] = None):
         parsed = urlparse(endpoint)
-        expected_host = "xrpl-mainnet.core.chainstack.com"
+        expected_host = self.approved_host
         try:
             port = parsed.port
         except ValueError:
             raise ValueError("Chainstack XRPL endpoint authority is invalid") from None
+        valid_path = (
+            re.fullmatch(r"/[A-Za-z0-9_-]{1,256}", parsed.path) is not None
+            if self.provider_id == "chainstack" else parsed.path in {"", "/"}
+        )
         if (parsed.scheme != "https" or parsed.hostname != expected_host
                 or parsed.netloc not in {expected_host, f"{expected_host}:443"}
                 or port not in (None, 443) or parsed.username is not None
                 or parsed.password is not None or parsed.query or parsed.fragment
-                or re.fullmatch(r"/[A-Za-z0-9_-]{1,256}", parsed.path) is None):
-            raise ValueError("Chainstack XRPL mainnet endpoint must match the approved HTTPS host/path profile")
+                or not valid_path):
+            raise ValueError(self.endpoint_error)
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be a positive integer")
         self._endpoint = endpoint
@@ -1712,7 +1721,7 @@ class ChainstackXrplReadOnlyAdapter:
                     "provider response attestation does not match the approved endpoint profile",
                 )
             collector.append(ProviderResponseReceipt(
-                sequence=len(collector) + 1, provider="chainstack", network_id="xrpl-mainnet",
+                sequence=len(collector) + 1, provider=self.provider_id, network_id="xrpl-mainnet",
                 method="account_tx", request_sha256=attestation.get("request_sha256"),
                 response_sha256=attestation.get("response_sha256"),
                 endpoint_profile_sha256=attestation.get("endpoint_profile_sha256"),
@@ -1761,7 +1770,7 @@ class ChainstackXrplReadOnlyAdapter:
                 json.dumps(cursor, allow_nan=False)
             except (TypeError, ValueError):
                 raise ProviderTransportError("INVALID_PROVIDER_DATA", "XRPL pagination marker is not JSON-compatible") from None
-        return ProviderDataPage("chainstack", "xrpl-mainnet", account, tuple(records), cursor,
+        return ProviderDataPage(self.provider_id, "xrpl-mainnet", account, tuple(records), cursor,
                                 from_block=ledger_index_min, to_block=ledger_index_max,
                                 finality_reference="validated=true")
 
@@ -1788,7 +1797,7 @@ class ChainstackXrplReadOnlyAdapter:
                     "XRPL ledger-header response does not match the approved endpoint profile",
                 )
             collector.append(ProviderResponseReceipt(
-                sequence=len(collector) + 1, provider="chainstack",
+                sequence=len(collector) + 1, provider=self.provider_id,
                 network_id="xrpl-mainnet", method="ledger",
                 request_sha256=attestation.get("request_sha256"),
                 response_sha256=attestation.get("response_sha256"),
@@ -1848,7 +1857,7 @@ class ChainstackXrplReadOnlyAdapter:
                     "XRPL server_info response does not match the approved endpoint profile",
                 )
             collector.append(ProviderResponseReceipt(
-                sequence=len(collector) + 1, provider="chainstack",
+                sequence=len(collector) + 1, provider=self.provider_id,
                 network_id="xrpl-mainnet", method="server_info",
                 request_sha256=attestation.get("request_sha256"),
                 response_sha256=attestation.get("response_sha256"),
@@ -1861,19 +1870,59 @@ class ChainstackXrplReadOnlyAdapter:
         info = response.get("info") if isinstance(response, dict) else None
         ledger = info.get("validated_ledger") if isinstance(info, dict) else None
         if not isinstance(ledger, dict):
-            raise ProviderTransportError("XRPL_VALIDATED_LEDGER_UNAVAILABLE", "Chainstack did not return a validated XRPL ledger")
+            raise ProviderTransportError("XRPL_VALIDATED_LEDGER_UNAVAILABLE", "XRPL provider did not return a validated XRPL ledger")
         height, block_hash, age = ledger.get("seq"), ledger.get("hash"), ledger.get("age")
         history_range = info.get("complete_ledgers")
         if not isinstance(history_range, str) or not history_range.strip() or history_range == "empty":
-            raise ProviderTransportError("XRPL_HISTORY_WINDOW_UNAVAILABLE", "Chainstack did not report an available XRPL ledger-history window")
+            raise ProviderTransportError("XRPL_HISTORY_WINDOW_UNAVAILABLE", "XRPL provider did not report an available XRPL ledger-history window")
         if (isinstance(height, bool) or not isinstance(height, int)
                 or not 1 <= height <= 0xFFFFFFFF
                 or not isinstance(block_hash, str) or not block_hash
                 or isinstance(age, bool) or not isinstance(age, (int, float)) or age < 0):
             raise ProviderTransportError("INVALID_PROVIDER_DATA", "Chainstack validated-ledger metadata is invalid")
         return ProviderHealthResult(
-            "chainstack", "xrpl-mainnet", "AVAILABLE", datetime.now(timezone.utc).isoformat(),
+            self.provider_id, "xrpl-mainnet", "AVAILABLE", datetime.now(timezone.utc).isoformat(),
             height, block_hash, head_age_seconds=int(age), history_range=history_range,
             finality="FINALIZED", finality_reference="validated_ledger=true",
             reason_code="XRPL_VALIDATED_LEDGER_READ_ONLY",
         )
+
+
+class XrplClusterReadOnlyAdapter(ChainstackXrplReadOnlyAdapter):
+    """Opt-in XRPL public-cluster adapter with distinct provider lineage."""
+    provider_id = "xrplcluster"
+    approved_host = "xrplcluster.com"
+    endpoint_error = "XRPL public-cluster endpoint must match the approved HTTPS origin"
+
+    def __init__(self, endpoint: str, timeout_seconds: int = 10,
+                 transport_factory: Optional[Callable[[str, int], ReadOnlyJsonRpcTransport]] = None,
+                 max_response_bytes: Optional[int] = None):
+        parsed = urlparse(endpoint)
+        try:
+            port = parsed.port
+        except ValueError:
+            raise ValueError(self.endpoint_error) from None
+        if (parsed.scheme != "https" or parsed.hostname != self.approved_host
+                or parsed.netloc not in {self.approved_host, f"{self.approved_host}:443"}
+                or port not in (None, 443) or parsed.username is not None
+                or parsed.password is not None or parsed.path not in {"", "/"}
+                or parsed.query or parsed.fragment):
+            raise ValueError(self.endpoint_error)
+        super().__init__(endpoint, timeout_seconds, transport_factory, max_response_bytes)
+    @classmethod
+    def from_env(cls, environ=os.environ):
+        endpoint = environ.get("XRPL_PUBLIC_ENDPOINT", "")
+        if not endpoint:
+            raise ValueError("XRPL_PUBLIC_ENDPOINT is not configured")
+        max_response_bytes = _max_provider_response_bytes_from_env(environ)
+        return cls(endpoint, max_response_bytes=max_response_bytes)
+
+
+def xrpl_read_only_adapter_from_env(environ=os.environ):
+    """Build the explicitly selected XRPL adapter; never auto-fallback providers."""
+    provider = str(environ.get("XRPL_PROVIDER", "chainstack")).strip().lower() or "chainstack"
+    if provider == "chainstack":
+        return ChainstackXrplReadOnlyAdapter.from_env(environ)
+    if provider == "xrplcluster":
+        return XrplClusterReadOnlyAdapter.from_env(environ)
+    raise ValueError("XRPL_PROVIDER must be either chainstack or xrplcluster")

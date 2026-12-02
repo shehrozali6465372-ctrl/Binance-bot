@@ -9628,3 +9628,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Do not invent operational values. Await owner-approved per-chain/global request and duration budgets, concurrency, scratch/disk alert limits, backlog/recovery/retention/compaction policy. AUD-ONCHAIN-107 stays OPEN.
 
 - Exact-head CI for `80266551cccbd8f11118bbd51e59819bd9221690` is green: Module 9 Safe Validation `46761722643`, Phase 1 Safety `46761722713` + `46761741671` (both isolated PG acceptance jobs), CMS worker `46761741697`. PR #14 stays draft/open/unmerged.
+
+
+## Section 441 — opt-in public XRPL adapter regression and full local verification (2 December 2026)
+
+- Added a TDD regression proving malformed/unvalidated XRPL ledger-header diagnostics are provider-neutral when the worker uses the opt-in xrplcluster provider. RED reproduced the old Chainstack-specific message; GREEN changed it to configured XRPL provider returned a malformed or unvalidated XRPL ledger header.
+- XRPL worker module: 37 tests, 0 failures/errors. Targeted Module 9 sweep: 477 tests, 0 failures/errors across provider, ingestion, worker, preflight, aggregation, receipt and normalization modules.
+- Full repository suite in the isolated local venv: 1,651 tests, 0 failures/errors, 91 skipped; completed in 119.087 seconds, exit code 0. The earlier uninterruptible full-suite run did not reproduce on this bounded rerun.
+- git diff --check PASS. This is local verification only; the 91 skips include environment-gated tests, and hosted isolated PostgreSQL acceptance remains the authoritative database integration gate.
+- No live provider RPC, production/disposable DB write, migration, Render service/configuration/deployment, Binance publication, commit, push, PR merge or main-branch change occurred.
+- Public XRPL remains opt-in and distinct from Chainstack. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO pending source authority/authenticity, verified mappings, account seed/start-ledger approvals, signer custody, dedicated runtime composition, freshness/finality and operational budget/scheduling/recovery/alert/retention policy.

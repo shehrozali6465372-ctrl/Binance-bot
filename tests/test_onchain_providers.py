@@ -2080,3 +2080,85 @@ class OnChainProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class XrplClusterProviderProfileTests(unittest.TestCase):
+    def test_public_cluster_has_distinct_pinned_provider_profile(self):
+        from layer1.onchain_providers import XrplClusterReadOnlyAdapter
+        from layer1.onchain_providers import _approved_endpoint_id, _approved_endpoint_profile_sha256
+        self.assertEqual(_approved_endpoint_id("xrplcluster", "xrpl-mainnet"), "xrplcluster:xrpl-mainnet")
+        self.assertEqual(
+            _approved_endpoint_profile_sha256("xrplcluster", "xrpl-mainnet"),
+            _endpoint_profile_sha256("https://xrplcluster.com/"),
+        )
+        adapter = XrplClusterReadOnlyAdapter(
+            "https://xrplcluster.com/", max_response_bytes=1024,
+            transport_factory=lambda endpoint, timeout: None,
+        )
+        self.assertEqual(adapter.provider_id, "xrplcluster")
+
+    def test_public_cluster_probe_emits_its_own_provider_identity(self):
+        from layer1.onchain_providers import XrplClusterReadOnlyAdapter
+        adapter = XrplClusterReadOnlyAdapter(
+            "https://xrplcluster.com/",
+            transport_factory=lambda endpoint, timeout: FakeTransport([{
+                "info": {
+                    "validated_ledger": {"seq": 99000000, "hash": "d" * 64, "age": 3},
+                    "complete_ledgers": "1-99000000",
+                }
+            }], [], endpoint),
+        )
+        result = adapter.probe()
+        self.assertEqual(result.provider, "xrplcluster")
+        self.assertEqual(result.network_id, "xrpl-mainnet")
+        self.assertEqual(result.finality, "FINALIZED")
+
+    def test_public_cluster_rejects_nonapproved_authority_and_transport_options(self):
+        from layer1.onchain_providers import XrplClusterReadOnlyAdapter
+        for endpoint in (
+            "http://xrplcluster.com/", "https://evil.example/",
+            "https://xrplcluster.com:444/", "https://user@xrplcluster.com/",
+            "https://xrplcluster.com/path", "https://xrplcluster.com/?x=1",
+        ):
+            with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
+                XrplClusterReadOnlyAdapter(endpoint)
+
+class XrplProviderEnvironmentSelectionTests(unittest.TestCase):
+    def test_explicit_public_selection_builds_public_adapter_without_chainstack_secret(self):
+        from layer1.onchain_providers import XrplClusterReadOnlyAdapter, xrpl_read_only_adapter_from_env
+        adapter = xrpl_read_only_adapter_from_env({
+            "XRPL_PROVIDER": "xrplcluster",
+            "XRPL_PUBLIC_ENDPOINT": "https://xrplcluster.com/",
+            "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES": "1048576",
+        })
+        self.assertIsInstance(adapter, XrplClusterReadOnlyAdapter)
+        self.assertEqual(adapter.provider_id, "xrplcluster")
+
+    def test_default_selection_remains_chainstack_and_unknown_selection_fails_closed(self):
+        from layer1.onchain_providers import ChainstackXrplReadOnlyAdapter, xrpl_read_only_adapter_from_env
+        adapter = xrpl_read_only_adapter_from_env({
+            "CHAINSTACK_XRPL_ENDPOINT": "https://xrpl-mainnet.core.chainstack.com/opaque-token",
+            "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES": "1048576",
+        })
+        self.assertIsInstance(adapter, ChainstackXrplReadOnlyAdapter)
+        with self.assertRaises(ValueError):
+            xrpl_read_only_adapter_from_env({"XRPL_PROVIDER": "auto"})
+
+    def test_public_cluster_account_tx_receipt_uses_public_provider_identity(self):
+        from layer1.onchain_providers import XrplClusterReadOnlyAdapter
+        endpoint = "https://xrplcluster.com/"
+        adapter = XrplClusterReadOnlyAdapter(
+            endpoint,
+            transport_factory=lambda url, timeout: FakeTransport([{
+                "account": "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w", "validated": True,
+                "ledger_index_min": 100, "ledger_index_max": 100,
+                "transactions": [], "marker": None,
+            }], [], url),
+        )
+        page = adapter.fetch_account_transactions(
+            "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w", ledger_index_min=100,
+            ledger_index_max=100, limit=10,
+        )
+        self.assertEqual(page.provider, "xrplcluster")
+        self.assertEqual(page.response_receipts[0].provider, "xrplcluster")
+        self.assertEqual(page.response_receipts[0].endpoint_profile_sha256,
+                         _approved_endpoint_profile_sha256("xrplcluster", "xrpl-mainnet"))

@@ -17,6 +17,7 @@ if __package__ in (None, ""):
 from layer1.onchain_providers import (
     AlchemyReadOnlyAdapter,
     ChainstackXrplReadOnlyAdapter,
+    XrplClusterReadOnlyAdapter,
     _max_provider_response_bytes_from_env,
 )
 from layer1.onchain_receipt_config import load_onchain_receipt_config_from_env
@@ -26,6 +27,8 @@ _REQUIRED_SETTINGS = (
     "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES",
     "ALCHEMY_API_KEY",
     "CHAINSTACK_XRPL_ENDPOINT",
+    "XRPL_PROVIDER",
+    "XRPL_PUBLIC_ENDPOINT",
     "ONCHAIN_RECEIPT_HMAC_KEYRING_JSON",
     "ONCHAIN_RECEIPT_ACTIVE_KEY_ID",
     "ONCHAIN_RECEIPT_TRUSTED_KEY_IDS",
@@ -55,16 +58,43 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
             checks["ALCHEMY_API_KEY"] = "INVALID"
             errors["ALCHEMY_API_KEY"] = "INVALID_FORMAT"
 
-    try:
-        # Constructor-only validation; the endpoint/path is never included in output.
-        ChainstackXrplReadOnlyAdapter(
-            source.get("CHAINSTACK_XRPL_ENDPOINT", ""), max_response_bytes=1,
-        )
-        checks["CHAINSTACK_XRPL_ENDPOINT"] = "PASS"
-    except (TypeError, ValueError):
-        if str(source.get("CHAINSTACK_XRPL_ENDPOINT", "")).strip():
-            checks["CHAINSTACK_XRPL_ENDPOINT"] = "INVALID"
-            errors["CHAINSTACK_XRPL_ENDPOINT"] = "INVALID_APPROVED_ENDPOINT_PROFILE"
+    raw_provider = str(source.get("XRPL_PROVIDER", "")).strip()
+    selected_provider = raw_provider.lower() or "chainstack"
+    checks["XRPL_PROVIDER"] = (
+        "PASS" if selected_provider in {"chainstack", "xrplcluster"}
+        and (bool(raw_provider) or bool(str(source.get("CHAINSTACK_XRPL_ENDPOINT", "")).strip()))
+        else "INVALID" if raw_provider else "NOT_CONFIGURED"
+    )
+    if checks["XRPL_PROVIDER"] == "NOT_CONFIGURED":
+        checks["CHAINSTACK_XRPL_ENDPOINT"] = "NOT_CONFIGURED"
+        checks["XRPL_PUBLIC_ENDPOINT"] = "NOT_REQUIRED"
+    elif checks["XRPL_PROVIDER"] == "INVALID":
+        errors["XRPL_PROVIDER"] = "UNSUPPORTED_PROVIDER_SELECTION"
+        checks["CHAINSTACK_XRPL_ENDPOINT"] = "NOT_REQUIRED"
+        checks["XRPL_PUBLIC_ENDPOINT"] = "NOT_REQUIRED"
+    elif selected_provider == "chainstack":
+        checks["XRPL_PUBLIC_ENDPOINT"] = "NOT_REQUIRED"
+        try:
+            # Constructor-only validation; the endpoint/path is never included in output.
+            ChainstackXrplReadOnlyAdapter(
+                source.get("CHAINSTACK_XRPL_ENDPOINT", ""), max_response_bytes=1,
+            )
+            checks["CHAINSTACK_XRPL_ENDPOINT"] = "PASS"
+        except (TypeError, ValueError):
+            if str(source.get("CHAINSTACK_XRPL_ENDPOINT", "")).strip():
+                checks["CHAINSTACK_XRPL_ENDPOINT"] = "INVALID"
+                errors["CHAINSTACK_XRPL_ENDPOINT"] = "INVALID_APPROVED_ENDPOINT_PROFILE"
+    else:
+        checks["CHAINSTACK_XRPL_ENDPOINT"] = "NOT_REQUIRED"
+        try:
+            XrplClusterReadOnlyAdapter(
+                source.get("XRPL_PUBLIC_ENDPOINT", ""), max_response_bytes=1,
+            )
+            checks["XRPL_PUBLIC_ENDPOINT"] = "PASS"
+        except (TypeError, ValueError):
+            if str(source.get("XRPL_PUBLIC_ENDPOINT", "")).strip():
+                checks["XRPL_PUBLIC_ENDPOINT"] = "INVALID"
+                errors["XRPL_PUBLIC_ENDPOINT"] = "INVALID_APPROVED_ENDPOINT_PROFILE"
 
     key_settings = (
         "ONCHAIN_RECEIPT_HMAC_KEYRING_JSON",
@@ -90,7 +120,7 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
         )
 
     missing = [name for name, status in checks.items() if status == "NOT_CONFIGURED"]
-    blocking = [name for name, status in checks.items() if status != "PASS"]
+    blocking = [name for name, status in checks.items() if status not in {"PASS", "NOT_REQUIRED"}]
     return {
         "status": "BLOCKED" if blocking else "CONFIGURED_BUT_NOT_ACTIVATED",
         "checks": checks,

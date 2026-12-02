@@ -20,7 +20,9 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       ALCHEMY_API_KEY: ${{ secrets.ALCHEMY_API_KEY }}
+      XRPL_PROVIDER: ${{ vars.XRPL_PROVIDER || 'chainstack' }}
       CHAINSTACK_XRPL_ENDPOINT: ${{ secrets.CHAINSTACK_XRPL_ENDPOINT }}
+      XRPL_PUBLIC_ENDPOINT: ${{ vars.XRPL_PUBLIC_ENDPOINT || secrets.XRPL_PUBLIC_ENDPOINT }}
       ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES: "8388608" # Owner-approved 8 MiB cap; not a secret.
       ONCHAIN_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.ONCHAIN_RECEIPT_HMAC_KEYRING_JSON }}
       ONCHAIN_RECEIPT_ACTIVE_KEY_ID: ${{ vars.ONCHAIN_RECEIPT_ACTIVE_KEY_ID || secrets.ONCHAIN_RECEIPT_ACTIVE_KEY_ID }}
@@ -41,7 +43,9 @@ jobs:
       - name: Assert isolated preflight is fail-closed and side-effect-free
         run: |
           env -u ALCHEMY_API_KEY \
+              -u XRPL_PROVIDER \
               -u CHAINSTACK_XRPL_ENDPOINT \
+              -u XRPL_PUBLIC_ENDPOINT \
               -u ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES \
               -u ONCHAIN_RECEIPT_HMAC_KEYRING_JSON \
               -u ONCHAIN_RECEIPT_ACTIVE_KEY_ID \
@@ -51,7 +55,7 @@ jobs:
 
           report = audit_onchain_runtime_config({})
           assert report["status"] == "BLOCKED", report["status"]
-          assert all(value == "NOT_CONFIGURED" for value in report["checks"].values())
+          assert all(value in {"NOT_CONFIGURED", "NOT_REQUIRED"} for value in report["checks"].values())
           assert report["side_effects"] == {
               "provider_calls": 0,
               "database_connections": 0,

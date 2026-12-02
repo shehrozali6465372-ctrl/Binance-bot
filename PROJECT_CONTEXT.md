@@ -1,3 +1,16 @@
+# 2026-12-02 continuation — XRPL preflight provider-selection regression fixed
+
+- Confirmed the hosted mismatch was real: the prior committed branch version of `scripts/preflight_onchain_runtime.py` required `CHAINSTACK_XRPL_ENDPOINT` unconditionally and did not understand `XRPL_PROVIDER` / `XRPL_PUBLIC_ENDPOINT`; the hosted run therefore showed Chainstack missing even though the operator had selected the public cluster. The prior workflow also did not forward the provider selector/public endpoint into the job environment.
+- TDD RED was reproduced against the previous committed preflight implementation: all three new public-provider preflight regressions failed (valid `xrplcluster` was incorrectly BLOCKED; an unapproved endpoint was incorrectly treated as configured; unknown provider selection was incorrectly accepted).
+- GREEN implementation: preflight now validates the selected XRPL provider only. `chainstack` requires only `CHAINSTACK_XRPL_ENDPOINT`; `xrplcluster` requires only `XRPL_PUBLIC_ENDPOINT`; the unselected endpoint is `NOT_REQUIRED`; unknown selectors fail closed. `NOT_REQUIRED` is non-blocking, but missing/invalid selected-provider configuration remains blocking. Endpoint material remains redacted.
+- Updated `.github/workflows/module9-safe-validation.yml` to pass `XRPL_PROVIDER` and `XRPL_PUBLIC_ENDPOINT` from the repository variable/secret sources and unset both in the isolated empty-environment assertion. This preserves zero provider calls, DB connections and writes during preflight.
+- Targeted Module 9 sweep: **332 tests, PASS** across runtime preflight, provider adapters, XRPL worker, on-chain intelligence and ingestion. Full repository suite: **1,651 tests, 0 failures/errors, 91 skipped** (`python -m unittest discover -q`, isolated venv `/tmp/binance-w2e-test-venv`, 122.959s). `compileall` and `git diff --check` PASS.
+- The earlier hosted run `46786658438` is historical evidence only: it succeeded overall with 452 mocked tests, but its continue-on-error audit step remained BLOCKED due the old committed workflow/preflight wiring. A fresh hosted run against the updated code is required to verify the selected-provider audit output.
+- No live XRPL request, Alchemy request, production DB connection/write, migration, Render deployment, publisher activation, real Binance post, merge or deployment occurred. Public XRPL provider remains opt-in; provider authenticity/history completeness/rate capacity and operational policy remain unverified. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO.
+- Current implementation/workflow/test/doc changes are local and uncommitted at this checkpoint; preserve their full scope and push only to the existing `layer-1/module9-onchain-continuation` branch after final review. Keep the existing context-only commit `6f232ad3d0300e9e44a0d72f953f6bbc027ce1fe` intact.
+
+---
+
 # 2026-12-02 AUTHORITATIVE CONTINUATION UPDATE — receipt key configuration hosted verification
 
 This entry is the latest operational checkpoint and supersedes earlier statements in this file that the Module 9 receipt key/trust settings were unconfigured. Historical entries are retained for traceability.

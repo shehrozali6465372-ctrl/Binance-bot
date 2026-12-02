@@ -1720,3 +1720,21 @@ Render service metadata did not expose environment-variable names or values, so 
 - These are owner policy decisions, not safe defaults to invent. AUD-ONCHAIN-107 remains OPEN pending approved per-chain/global request and time budgets, maximum concurrent workers, scratch capacity/alert thresholds, backlog/recovery and retention/compaction policies.
 
 - Hosted verification for code commit `80266551cccbd8f11118bbd51e59819bd9221690`: Module 9 Safe Validation run `46761722643` SUCCESS; Phase 1 Safety runs `46761722713` and `46761741671` SUCCESS (isolated PostgreSQL integration acceptance included); CMS worker run `46761741697` SUCCESS. PR #14 remains open/draft/unmerged.
+
+
+## 2 December 2026 — opt-in XRPL public-cluster provider (local implementation)
+
+- Added `XrplClusterReadOnlyAdapter` for the exact approved HTTPS origin `https://xrplcluster.com/`. It rejects alternate hosts, ports, paths, userinfo, query strings, fragments and non-HTTPS transport. It reuses the bounded XRPL JSON-RPC transport, default CA/hostname TLS verification, direct-only proxy policy, redirect rejection, response-size cap and response-attestation checks.
+- Provider identity is `xrplcluster`, distinct from `chainstack`. Endpoint ID and endpoint-origin fingerprint are independently pinned. Network metadata, provider observations, receipts, cursor keys, canonical block journals, reorg reconciliation and normalized payment events retain the selected provider identity. No automatic fallback or identity aliasing is implemented.
+- `XRPL_PROVIDER=xrplcluster` explicitly selects the public adapter; `XRPL_PUBLIC_ENDPOINT=https://xrplcluster.com/` supplies its exact origin. `xrpl_read_only_adapter_from_env()` is the common environment factory. If `XRPL_PROVIDER` is absent, legacy Chainstack selection remains the default; there is no automatic fallback. The public adapter also requires the existing `ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES` ceiling. Runtime preflight validates only the selected provider and marks the other provider endpoint `NOT_REQUIRED`.
+- Local tests cover exact-origin rejection, endpoint fingerprint identity, public-cluster probe identity, environment-based provider selection, preflight selection/secret redaction, and a worker ingestion round-trip preserving `xrplcluster` cursor/event/block lineage. Focused provider/worker/intelligence/ingestion suite: 320 tests passed; subsequent provider-preflight selection tests also pass. `compileall` and `git diff --check` are required after final review.
+- This is a configured adapter capability, not evidence of live public-cluster uptime, history coverage, sustained rate capacity, upstream data authenticity, or production suitability. No live RPC request, external database, migration, secret store, deployment, commit, push, merge or publication was performed. `AUD-ONCHAIN-001` remains open because HTTPS/TLS transport attestation is not provider-signed upstream authenticity. Module 9 remains NOT ACTIVATED / NO-GO.
+
+
+## 2026-12-02 — public XRPL provider wording regression and repository verification
+
+- The XRPL worker's malformed/unvalidated ledger-header error now refers to the configured XRPL provider, not specifically Chainstack. This preserves correct diagnostics for both chainstack and opt-in xrplcluster adapters.
+- TDD: the public-provider regression failed against the old wording and passed after the minimal fix. XRPL worker module: 37 tests PASS.
+- Targeted Module 9 sweep: 477 tests PASS. Full repository suite: 1,651 tests, 0 failures/errors, 91 skipped in 119.087 seconds using the isolated test venv.
+- No live RPC, database, Render service, publishing, or deployment was exercised. Public XRPL remains opt-in; no automatic fallback to/from Chainstack.
+- Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO pending the previously recorded source-authority, signer, runtime-composition and operational-policy gates.

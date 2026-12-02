@@ -40,6 +40,8 @@ def record(ledger=501, value="3.25", requested="100", tx_hash=TX_HASH, source=AC
 
 
 class FakeXrplProvider:
+    provider_id = "chainstack"
+
     def __init__(self):
         self.head = 502
         self.changed_hashes = {}
@@ -49,7 +51,7 @@ class FakeXrplProvider:
         self.expire_marker_once = None
 
     def probe(self):
-        return ProviderHealthResult("chainstack", "xrpl-mainnet", "AVAILABLE", NOW.isoformat(),
+        return ProviderHealthResult(self.provider_id, "xrpl-mainnet", "AVAILABLE", NOW.isoformat(),
                                     self.head, BLOCK_HASH, finality="FINALIZED",
                                     finality_reference="validated_ledger=true")
 
@@ -68,7 +70,7 @@ class FakeXrplProvider:
             self.expire_marker_once = None
             raise ProviderTransportError("RPC_ERROR", "expired marker")
         records, next_marker = self.pages[marker]
-        return ProviderDataPage("chainstack", "xrpl-mainnet", account, records,
+        return ProviderDataPage(self.provider_id, "xrpl-mainnet", account, records,
                                 next_marker, from_block=ledger_index_min,
                                 to_block=ledger_index_max, finality_reference="validated=true")
 
@@ -96,6 +98,48 @@ class XrplIssuedCurrencyIngestionWorkerTests(unittest.TestCase):
             max_ledgers_per_run=3, page_size=10, max_pages_per_run=1,
             reorg_lookback_ledgers=3, retry_attempts=1, sleep=lambda _: None,
             clock=lambda: NOW)
+
+    def test_public_cluster_header_error_uses_provider_neutral_wording(self):
+        class PublicClusterFake(FakeXrplProvider):
+            provider_id = "xrplcluster"
+
+        public_provider = PublicClusterFake()
+        public_provider.fetch_ledger_header = lambda index: {
+            "number": index, "hash": BLOCK_HASH, "parent_hash": BLOCK_HASH,
+            "timestamp": int(NOW.timestamp()), "finality_reference": "unvalidated",
+        }
+        worker = XrplIssuedCurrencyIngestionWorker(
+            public_provider, self.mapping_store, self.ingestion_store,
+            monitored_accounts={MAPPING_ID: (ACCOUNT,)}, start_ledgers={MAPPING_ID: 500},
+            max_ledgers_per_run=3, page_size=10, max_pages_per_run=1,
+            reorg_lookback_ledgers=3, retry_attempts=1, sleep=lambda _: None,
+            clock=lambda: NOW)
+
+        with self.assertRaises(ProviderTransportError) as error:
+            worker._header(501)
+
+        self.assertEqual(error.exception.reason_code, "INVALID_PROVIDER_DATA")
+        self.assertIn("configured XRPL provider", str(error.exception))
+        self.assertNotIn("Chainstack", str(error.exception))
+
+    def test_public_cluster_worker_keeps_distinct_cursor_event_and_receipt_scope(self):
+        class PublicClusterFake(FakeXrplProvider):
+            provider_id = "xrplcluster"
+
+        public_provider = PublicClusterFake()
+        worker = XrplIssuedCurrencyIngestionWorker(
+            public_provider, self.mapping_store, self.ingestion_store,
+            monitored_accounts={MAPPING_ID: (ACCOUNT,)}, start_ledgers={MAPPING_ID: 500},
+            max_ledgers_per_run=3, page_size=10, max_pages_per_run=1,
+            reorg_lookback_ledgers=3, retry_attempts=1, sleep=lambda _: None,
+            clock=lambda: NOW)
+        summary = worker.run_once()
+        self.assertEqual(summary["events_inserted"], 1)
+        cursor_key = f"xrplcluster:xrpl-mainnet:{ACCOUNT}:mapping:{MAPPING_ID}"
+        self.assertIsNotNone(self.ingestion_store.get_checkpoint(cursor_key))
+        self.assertEqual(self.ingestion_store.list_events("xrpl-mainnet")[0].provider, "xrplcluster")
+        self.assertEqual(self.ingestion_store.get_block_hash(
+            "xrpl-mainnet", "xrplcluster", worker._scope(self.mapping, ACCOUNT), 501), BLOCK_HASH.lower())
 
     def tearDown(self):
         self.ingestion_store.close()

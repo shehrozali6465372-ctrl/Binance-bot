@@ -29,7 +29,7 @@ NETWORK_METADATA = {
     "ethereum-mainnet": {"family": "EVM", "chain_id": "1", "providers": frozenset({"alchemy"})},
     "solana-mainnet": {"family": "SOLANA", "chain_id": "mainnet-beta", "providers": frozenset({"alchemy"})},
     "bnb-smart-chain-mainnet": {"family": "EVM", "chain_id": "56", "providers": frozenset({"alchemy"})},
-    "xrpl-mainnet": {"family": "XRPL", "chain_id": "xrpl-mainnet", "providers": frozenset({"chainstack"})},
+    "xrpl-mainnet": {"family": "XRPL", "chain_id": "xrpl-mainnet", "providers": frozenset({"chainstack", "xrplcluster"})},
 }
 NETWORK_PROVIDERS = {key: value["providers"] for key, value in NETWORK_METADATA.items()}
 ALLOWED_MAPPING_SOURCES = frozenset({

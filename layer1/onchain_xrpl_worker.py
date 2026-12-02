@@ -68,6 +68,10 @@ class XrplIssuedCurrencyIngestionWorker:
             raise ValueError("reorg_lookback_ledgers must be between 0 and 1000")
         if isinstance(retry_attempts, bool) or not isinstance(retry_attempts, int) or not 1 <= retry_attempts <= 5:
             raise ValueError("retry_attempts must be between 1 and 5")
+        provider_id = getattr(provider, "provider_id", "chainstack")
+        if provider_id not in {"chainstack", "xrplcluster"}:
+            raise ValueError("XRPL worker provider must have an explicitly approved provider identity")
+        self.provider_id = provider_id
         self.provider, self.mapping_store, self.ingestion_store = provider, mapping_store, ingestion_store
         self.monitored_accounts = {key: tuple(value) for key, value in monitored_accounts.items()}
         self.start_ledgers = dict(start_ledgers)
@@ -96,9 +100,8 @@ class XrplIssuedCurrencyIngestionWorker:
     def _scope(mapping: OnChainAssetMapping, account: str) -> str:
         return f"account:{account}:mapping:{mapping.mapping_id}"
 
-    @staticmethod
-    def _cursor_key(account: str, mapping: OnChainAssetMapping) -> str:
-        return f"chainstack:xrpl-mainnet:{account}:mapping:{mapping.mapping_id}"
+    def _cursor_key(self, account: str, mapping: OnChainAssetMapping) -> str:
+        return f"{self.provider_id}:xrpl-mainnet:{account}:mapping:{mapping.mapping_id}"
 
     @staticmethod
     def _validate_mapping(mapping: OnChainAssetMapping):
@@ -124,7 +127,7 @@ class XrplIssuedCurrencyIngestionWorker:
                 or not isinstance(header.get("timestamp"), int)
                 or not 0 <= header["timestamp"] <= 946684800 + 0xFFFFFFFF
                 or header.get("finality_reference") != "validated=true"):
-            raise ProviderTransportError("INVALID_PROVIDER_DATA", "Chainstack returned a malformed or unvalidated XRPL ledger header")
+            raise ProviderTransportError("INVALID_PROVIDER_DATA", "configured XRPL provider returned a malformed or unvalidated XRPL ledger header")
         return header
 
     def _reconcile_recent(self, mapping, account, next_ledger, initial_ledger):
@@ -135,7 +138,7 @@ class XrplIssuedCurrencyIngestionWorker:
         changed_events = changed_ledgers = 0
         earliest = None
         for ledger_index in range(first, next_ledger):
-            stored_hash = self.ingestion_store.get_block_hash("xrpl-mainnet", "chainstack", scope, ledger_index)
+            stored_hash = self.ingestion_store.get_block_hash("xrpl-mainnet", self.provider_id, scope, ledger_index)
             if stored_hash is None:
                 continue
             header = self._header(ledger_index)
@@ -143,7 +146,7 @@ class XrplIssuedCurrencyIngestionWorker:
                 changed_ledgers += 1
                 changed_events += self.ingestion_store.reconcile_block(
                     "xrpl-mainnet", ledger_index, header["hash"].lower(),
-                    provider="chainstack", scope=scope, expected_stored_hash=stored_hash,
+                    provider=self.provider_id, scope=scope, expected_stored_hash=stored_hash,
                 )
                 if earliest is None:
                     earliest = ledger_index
@@ -167,7 +170,7 @@ class XrplIssuedCurrencyIngestionWorker:
             return summary
         head = self._retry(self.provider.probe)
         head_receipts = drain_provider_run_receipts()
-        if (getattr(head, "provider", None) != "chainstack"
+        if (getattr(head, "provider", None) != self.provider_id
                 or getattr(head, "network_id", None) != "xrpl-mainnet"
                 or getattr(head, "status", None) != "AVAILABLE"
                 or getattr(head, "finality", None) != "FINALIZED"
@@ -236,7 +239,7 @@ class XrplIssuedCurrencyIngestionWorker:
                                   "range_end": None, "marker": None, "seen_markers": []}
                     self.ingestion_store.commit_page(
                         cursor_key, checkpoint, (), expected_cursor=expected_checkpoint,
-                        scope_identity=("xrpl-mainnet", "chainstack", scope))
+                        scope_identity=("xrpl-mainnet", self.provider_id, scope))
                     expected_checkpoint = checkpoint
                 range_start = checkpoint.get("range_start")
                 range_end = checkpoint.get("range_end")
@@ -249,7 +252,7 @@ class XrplIssuedCurrencyIngestionWorker:
                                   "range_end": range_end, "marker": None, "seen_markers": []}
                     self.ingestion_store.commit_page(
                         cursor_key, checkpoint, (), expected_cursor=expected_checkpoint,
-                        scope_identity=("xrpl-mainnet", "chainstack", scope))
+                        scope_identity=("xrpl-mainnet", self.provider_id, scope))
                     expected_checkpoint = checkpoint
                 if (isinstance(range_start, bool) or not isinstance(range_start, int)
                         or isinstance(range_end, bool) or not isinstance(range_end, int)
@@ -290,11 +293,11 @@ class XrplIssuedCurrencyIngestionWorker:
                 # This catches a ledger-hash change between page commits and forces a full replay.
                 active_rewind = None
                 for index, header in headers.items():
-                    stored_hash = self.ingestion_store.get_block_hash("xrpl-mainnet", "chainstack", scope, index)
+                    stored_hash = self.ingestion_store.get_block_hash("xrpl-mainnet", self.provider_id, scope, index)
                     if stored_hash is not None and stored_hash.lower() != header["hash"].lower():
                         summary["reorg_ledgers_detected"] += 1
                         summary["reorg_events_tombstoned"] += self.ingestion_store.reconcile_block(
-                            "xrpl-mainnet", index, header["hash"].lower(), provider="chainstack", scope=scope,
+                            "xrpl-mainnet", index, header["hash"].lower(), provider=self.provider_id, scope=scope,
                             expected_stored_hash=stored_hash)
                         if active_rewind is None:
                             active_rewind = index
@@ -308,7 +311,7 @@ class XrplIssuedCurrencyIngestionWorker:
                                   "range_end": range_end, "marker": None, "seen_markers": []}
                     self.ingestion_store.commit_page(
                         cursor_key, checkpoint, (), expected_cursor=expected_checkpoint,
-                        scope_identity=("xrpl-mainnet", "chainstack", scope))
+                        scope_identity=("xrpl-mainnet", self.provider_id, scope))
                     expected_checkpoint = checkpoint
                 pages = 0
                 while pages < self.max_pages_per_run:
@@ -325,13 +328,13 @@ class XrplIssuedCurrencyIngestionWorker:
                                      "range_end": range_end, "marker": None, "seen_markers": []}
                             self.ingestion_store.commit_page(
                                 cursor_key, reset, (), expected_cursor=expected_checkpoint,
-                                scope_identity=("xrpl-mainnet", "chainstack", scope))
+                                scope_identity=("xrpl-mainnet", self.provider_id, scope))
                             expected_checkpoint = reset
                             summary["markers_reset"] += 1
                             break
                         raise
                     records = getattr(page, "records", None)
-                    if (not isinstance(records, tuple) or page.provider != "chainstack"
+                    if (not isinstance(records, tuple) or page.provider != self.provider_id
                             or page.network_id != "xrpl-mainnet" or page.scope != account
                             or page.from_block != range_start or page.to_block != range_end
                             or page.finality_reference != "validated=true"):
@@ -384,7 +387,7 @@ class XrplIssuedCurrencyIngestionWorker:
                             mapping_id=mapping.mapping_id, issuer_address=mapping.issuer_address,
                             issued_currency=mapping.issued_currency, decimals=mapping.decimals,
                             canonical_ledger_hash=header["hash"], block_time=block_time,
-                            observed_at=observed_at, scope=scope,
+                            observed_at=observed_at, scope=scope, provider=self.provider_id,
                         )
                         if event is not None:
                             events.append(replace(
@@ -421,7 +424,7 @@ class XrplIssuedCurrencyIngestionWorker:
                         "finality_reference": page.finality_reference,
                     })
                     canonical_blocks = tuple({
-                        "network_id": "xrpl-mainnet", "provider": "chainstack", "scope": scope,
+                        "network_id": "xrpl-mainnet", "provider": self.provider_id, "scope": scope,
                         "block_number": index, "block_hash": header["hash"].lower(),
                         "block_time": datetime.fromtimestamp(header["timestamp"], timezone.utc).isoformat(),
                     } for index, header in headers.items())
@@ -429,7 +432,7 @@ class XrplIssuedCurrencyIngestionWorker:
                         cursor_key, next_checkpoint, events, allow_recanonicalized=True,
                         canonical_blocks=canonical_blocks,
                         expected_cursor=expected_checkpoint,
-                        scope_identity=("xrpl-mainnet", "chainstack", scope),
+                        scope_identity=("xrpl-mainnet", self.provider_id, scope),
                         provider_receipts=drain_provider_run_receipts(),
                     )
                     expected_checkpoint = next_checkpoint
