@@ -841,7 +841,7 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
         store.advance_checkpoint = advance_checkpoint
         original_reconcile = store.reconcile_block
         def reconcile_block(network_id, block_number, canonical_hash, provider=None, scope=None, **kwargs):
-            if kwargs.get("worker_lease") is None:
+            if kwargs.get("worker_lease") is None and isinstance(provider, str) and provider.strip() and isinstance(scope, str) and scope.strip():
                 kwargs["worker_lease"] = self._lease_for_scope((network_id, provider, scope))
             return original_reconcile(
                 network_id, block_number, canonical_hash, provider=provider, scope=scope, **kwargs,
