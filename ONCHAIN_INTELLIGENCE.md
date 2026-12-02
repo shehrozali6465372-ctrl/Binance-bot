@@ -1976,3 +1976,9 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 - Production Neon project is `free_v3`, with a 6-hour PITR history window. The production branch had no automatic snapshot schedule. The schedule API rejected the approved daily/14-day request because scheduled backups are not enabled for this project; the policy is not active.
 - Cloudflare R2 is not enabled on the connected account, so no secure off-site dump target is currently available. Do not send database dumps to public-repository GitHub Actions artifacts.
 - No plan upgrade, backup destination, credentials, production data, or schedule was changed. Keep the Module 9 runtime NO-GO until an approved backup path is configured and a restore is verified.
+
+## 3 December 2026 — free backup destination feasibility
+
+- Read-only Neon production-branch Object Storage probe returned enabled, Singapore region; bucket inventory is empty. Neon documents 5 GB Object Storage and 5 GB egress per project on Free, and Singapore is a supported region. No bucket or credential was created.
+- This is not an independent off-site backup: objects are branch-scoped inside the same Neon project/account/region and inherit/branch with database state. Lifecycle expiry and versioning are not enforced, so the approved 14-day retention cannot rely on bucket lifecycle rules; it would require a separately tested cleanup workflow.
+- Paid plans are not approved. Cloudflare R2 remains disabled. Neon Object Storage may be evaluated only as an additional logical dump copy within the 5 GB free allowance, not as the sole disaster-recovery target. An independent free backup destination and restore path remain unresolved.

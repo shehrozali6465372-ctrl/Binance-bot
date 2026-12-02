@@ -9852,3 +9852,11 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Evaluated off-site fallback prerequisites: Cloudflare R2 API returned HTTP 403 / 10042 instructing that R2 must first be enabled in the Cloudflare Dashboard. The GitHub repository is public; do not store database dump artifacts in its Actions artifact store.
 - No plan/billing change, R2 enablement, bucket creation, secret provisioning, workflow modification, production DB action, or backup schedule activation occurred. Next action requires owner choice to upgrade Neon to a paid plan for native daily snapshots or separately approve an off-site backup target and its credentials/retention configuration.
 - Backup acceptance remains OPEN: successful scheduled run, 14-day retention verification, and restore drill required. Overall Module 9 remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## Section 459 — Neon Object Storage is a free in-project option, not off-site backup (3 December 2026)
+
+- Read-only production branch check (br-dry-sun-azrjwevu, project withered-cherry-74978567) returned Object Storage enabled in ap-southeast-1; bucket list was empty. No resource or credential was created.
+- Official Neon docs/pricing currently list 5 GB Object Storage and 5 GB egress per project on Free; Singapore is a supported region. This may support an additional encrypted logical dump copy within the allowance, but usage must be monitored and overage avoided.
+- The destination remains inside the same Neon project/account/region, so it is not independent off-site disaster recovery. Neon documents that lifecycle expiration and versioning configuration are not enforced. The approved 14-day retention would require explicit tested cleanup logic; do not configure a lifecycle rule and assume deletion occurs.
+- Decision: do not use this as the sole backup target. Paid plans remain explicitly disallowed; Cloudflare R2 remains unenabled. No bucket, scoped credential, object, workflow, secret, plan/billing, database, or deployment change occurred. Independent free off-site backup remains OPEN.
+- References: https://neon.com/docs/storage/overview ; https://neon.com/docs/storage/buckets ; https://neon.com/docs/storage/s3-compatibility ; https://neon.com/docs/storage/troubleshooting ; https://neon.com/pricing.
