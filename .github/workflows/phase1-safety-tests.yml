@@ -87,3 +87,5 @@ jobs:
           tests.test_opportunity_registry_resolution
           tests.test_onchain_worker_leases_postgres
           tests.test_onchain_quarantine_keyset_postgres
+          tests.test_onchain_provider_quota_postgres
+          tests.test_onchain_provider_request_rate_postgres

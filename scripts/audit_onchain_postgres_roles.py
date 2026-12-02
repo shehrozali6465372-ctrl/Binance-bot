@@ -26,6 +26,8 @@ ONCHAIN_MUTABLE_TABLES = (
     "layer1_onchain_ingestion_blocks",
     "layer1_onchain_solana_slot_journal",
     "layer1_onchain_solana_quarantine",
+    "layer1_onchain_provider_quota_buckets",
+    "layer1_onchain_provider_request_buckets",
 )
 WORKER_LEASE_TABLES = ("layer1_onchain_worker_leases",)
 PUBLICATION_TABLES = (

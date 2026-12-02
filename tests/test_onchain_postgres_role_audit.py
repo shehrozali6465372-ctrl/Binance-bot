@@ -86,7 +86,8 @@ class FakeConnection:
                 "layer1_onchain_ingestion_checkpoints", "layer1_onchain_ingestion_pages",
                 "layer1_onchain_transfer_events",
                 "layer1_onchain_ingestion_blocks", "layer1_onchain_solana_slot_journal",
-                "layer1_onchain_solana_quarantine", "publication_attempts",
+                "layer1_onchain_solana_quarantine", "layer1_onchain_provider_quota_buckets",
+                "layer1_onchain_provider_request_buckets", "publication_attempts",
                              "publication_quota_reservations", "publication_media_upload_intents",
                              "post_analytics", "layer1_runs"}
             delete_tables = {"layer1_run_lease"}
@@ -127,6 +128,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             "layer1_onchain_ingestion_blocks", "layer1_onchain_solana_slot_journal",
             "layer1_onchain_ingestion_pages", "layer1_onchain_ingestion_page_acceptances",
             "layer1_onchain_ingestion_page_acceptance_lifecycle", "layer1_onchain_solana_quarantine",
+            "layer1_onchain_provider_quota_buckets", "layer1_onchain_provider_request_buckets",
             "layer1_runs",
         }
         self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
@@ -134,6 +136,8 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
     def test_onchain_ingestion_privileges_match_append_only_and_mutable_paths(self):
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_asset_mappings"], {"SELECT", "INSERT"})
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_observations"], {"SELECT", "INSERT"})
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_provider_quota_buckets"], {"SELECT", "INSERT", "UPDATE"})
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_provider_request_buckets"], {"SELECT", "INSERT", "UPDATE"})
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_ingestion_checkpoints"], {"SELECT", "INSERT", "UPDATE"})
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_ingestion_pages"], {"SELECT", "INSERT", "UPDATE"})
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_ingestion_page_acceptances"], {"SELECT", "INSERT"})

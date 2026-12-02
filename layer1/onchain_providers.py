@@ -870,7 +870,11 @@ class AlchemyReadOnlyAdapter:
 
     def __init__(self, api_key: str, timeout_seconds: int = 10,
                  transport_factory: Optional[Callable[[str, int], ReadOnlyJsonRpcTransport]] = None,
-                 max_response_bytes: Optional[int] = None):
+                 max_response_bytes: Optional[int] = None, *, quota_limiter=None,
+                 quota_bucket_id: Optional[str] = None, quota_cu_per_second: Optional[float] = None,
+                 quota_method_costs: Optional[dict[str, float]] = None,
+                 quota_config_fingerprint: Optional[str] = None,
+                 request_budget_callback: Optional[Callable[[], None]] = None):
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("Alchemy API key is required")
         if re.fullmatch(r"[A-Za-z0-9_-]{1,256}", api_key.strip()) is None:
@@ -889,14 +893,61 @@ class AlchemyReadOnlyAdapter:
                 endpoint, timeout, max_response_bytes=max_response_bytes,
             )
         )
+        self._quota_limiter = quota_limiter
+        self._quota_bucket_id = quota_bucket_id
+        self._quota_cu_per_second = quota_cu_per_second
+        self._quota_method_costs = dict(quota_method_costs or {})
+        self._quota_config_fingerprint = quota_config_fingerprint
+        self.request_budget_callback = request_budget_callback
+        if request_budget_callback is not None and not callable(request_budget_callback):
+            raise ValueError("request_budget_callback must be callable")
+        if quota_limiter is not None:
+            if (not isinstance(quota_bucket_id, str) or not quota_bucket_id.strip()
+                    or isinstance(quota_cu_per_second, bool)
+                    or not isinstance(quota_cu_per_second, (int, float))
+                    or not math.isfinite(quota_cu_per_second) or quota_cu_per_second <= 0
+                    or not self._quota_method_costs
+                    or not isinstance(quota_config_fingerprint, str)
+                    or re.fullmatch(r"[a-f0-9]{64}", quota_config_fingerprint) is None):
+                raise ValueError("an explicit Alchemy quota bucket, CU/s rate and method-cost map are required")
+
+    def _before_provider_request(self) -> None:
+        if self.request_budget_callback is not None:
+            self.request_budget_callback()
+
+    def _reserve_quota(self, method: str) -> None:
+        if self._quota_limiter is None:
+            return
+        cost = self._quota_method_costs.get(method)
+        if (isinstance(cost, bool) or not isinstance(cost, (int, float))
+                or not math.isfinite(cost) or cost <= 0):
+            raise ValueError(
+                f"no verified throughput-CU cost is configured for Alchemy method {method}"
+            )
+        from .onchain_provider_quota import ProviderQuotaUnavailable
+        decision = self._quota_limiter.reserve(
+            self._quota_bucket_id, self._quota_cu_per_second, float(cost),
+            config_fingerprint=self._quota_config_fingerprint,
+        )
+        if not decision.granted:
+            raise ProviderQuotaUnavailable(decision.wait_seconds)
 
     @classmethod
-    def from_env(cls, environ=os.environ):
+    def from_env(cls, environ=os.environ, *, quota_limiter=None,
+                 quota_bucket_id=None, quota_cu_per_second=None, quota_method_costs=None,
+                 quota_config_fingerprint=None, request_budget_callback=None):
         api_key = environ.get("ALCHEMY_API_KEY", "")
         if not api_key:
             raise ValueError("ALCHEMY_API_KEY is not configured")
         max_response_bytes = _max_provider_response_bytes_from_env(environ)
-        return cls(api_key, max_response_bytes=max_response_bytes)
+        return cls(
+            api_key, max_response_bytes=max_response_bytes,
+            quota_limiter=quota_limiter, quota_bucket_id=quota_bucket_id,
+            quota_cu_per_second=quota_cu_per_second,
+            quota_method_costs=quota_method_costs,
+            quota_config_fingerprint=quota_config_fingerprint,
+            request_budget_callback=request_budget_callback,
+        )
 
     def _call(self, network_id: str, method: str, params: Optional[list] = None):
         allowed = self._READ_METHODS.get(network_id)
@@ -904,6 +955,8 @@ class AlchemyReadOnlyAdapter:
             raise ValueError("network is not supported by the Alchemy adapter")
         if method not in allowed:
             raise ValueError("RPC method is not allowed by the read-only Alchemy adapter")
+        self._before_provider_request()
+        self._reserve_quota(method)
         endpoint = _alchemy_endpoint(network_id, self._api_key)
         transport = self._transport_factory(endpoint, self._timeout_seconds)
         result = transport.call(method, params)
@@ -981,6 +1034,8 @@ class AlchemyReadOnlyAdapter:
         """Fetch full UTXO input/output details for one exact transaction ID."""
         if not isinstance(txid, str) or re.fullmatch(r"[0-9a-fA-F]{64}", txid) is None:
             raise ValueError("Bitcoin transaction ID must be exactly 32-byte hex")
+        self._before_provider_request()
+        self._reserve_quota("GET api/v2/tx")
         endpoint = _alchemy_endpoint("bitcoin-mainnet", self._api_key)
         transport = self._transport_factory(endpoint, self._timeout_seconds)
         result = transport.get_json(
@@ -1042,6 +1097,8 @@ class AlchemyReadOnlyAdapter:
             raise ValueError("to_height must be a non-negative integer")
         if from_height is not None and to_height is not None and from_height > to_height:
             raise ValueError("from_height must not exceed to_height")
+        self._before_provider_request()
+        self._reserve_quota("GET api/v2/address")
         endpoint = _alchemy_endpoint("bitcoin-mainnet", self._api_key)
         transport = self._transport_factory(endpoint, self._timeout_seconds)
         query = {"page": page, "pageSize": page_size, "details": "txs"}
@@ -1636,7 +1693,12 @@ class ChainstackXrplReadOnlyAdapter:
 
     def __init__(self, endpoint: str, timeout_seconds: int = 10,
                  transport_factory: Optional[Callable[[str, int], ReadOnlyJsonRpcTransport]] = None,
-                 max_response_bytes: Optional[int] = None):
+                 max_response_bytes: Optional[int] = None, *, request_limiter=None,
+                 request_bucket_id: Optional[str] = None,
+                 requests_per_second: Optional[float] = None,
+                 burst_requests: Optional[int] = None,
+                 request_config_fingerprint: Optional[str] = None,
+                 request_budget_callback: Optional[Callable[[], None]] = None):
         parsed = urlparse(endpoint)
         expected_host = self.approved_host
         try:
@@ -1668,14 +1730,54 @@ class ChainstackXrplReadOnlyAdapter:
                 url, timeout, request_style="xrpl", max_response_bytes=max_response_bytes,
             )
         )
+        self._request_limiter = request_limiter
+        self._request_bucket_id = request_bucket_id
+        self._requests_per_second = requests_per_second
+        self._burst_requests = burst_requests
+        self._request_config_fingerprint = request_config_fingerprint
+        self.request_budget_callback = request_budget_callback
+        if request_budget_callback is not None and not callable(request_budget_callback):
+            raise ValueError("request_budget_callback must be callable")
+        if request_limiter is not None:
+            if (not isinstance(request_bucket_id, str) or not request_bucket_id.strip()
+                    or isinstance(requests_per_second, bool)
+                    or not isinstance(requests_per_second, (int, float))
+                    or not math.isfinite(requests_per_second) or requests_per_second <= 0
+                    or isinstance(burst_requests, bool) or not isinstance(burst_requests, int)
+                    or burst_requests < 1
+                    or not isinstance(request_config_fingerprint, str)
+                    or re.fullmatch(r"[a-f0-9]{64}", request_config_fingerprint) is None):
+                raise ValueError("explicit XRPL request-rate bucket, rate, burst and fingerprint are required")
+
+    def _reserve_request(self) -> None:
+        if self.request_budget_callback is not None:
+            self.request_budget_callback()
+        if self._request_limiter is None:
+            return
+        from .onchain_provider_request_rate import ProviderRequestRateUnavailable
+        decision = self._request_limiter.reserve(
+            self._request_bucket_id, self._requests_per_second, self._burst_requests,
+            config_fingerprint=self._request_config_fingerprint,
+        )
+        if not decision.granted:
+            raise ProviderRequestRateUnavailable(decision.wait_seconds)
 
     @classmethod
-    def from_env(cls, environ=os.environ):
+    def from_env(cls, environ=os.environ, *, request_limiter=None,
+                 request_bucket_id=None, requests_per_second=None,
+                 burst_requests=None, request_config_fingerprint=None,
+                 request_budget_callback=None):
         endpoint = environ.get("CHAINSTACK_XRPL_ENDPOINT", "")
         if not endpoint:
             raise ValueError("CHAINSTACK_XRPL_ENDPOINT is not configured")
         max_response_bytes = _max_provider_response_bytes_from_env(environ)
-        return cls(endpoint, max_response_bytes=max_response_bytes)
+        return cls(
+            endpoint, max_response_bytes=max_response_bytes,
+            request_limiter=request_limiter, request_bucket_id=request_bucket_id,
+            requests_per_second=requests_per_second, burst_requests=burst_requests,
+            request_config_fingerprint=request_config_fingerprint,
+            request_budget_callback=request_budget_callback,
+        )
 
     @_capture_provider_page_receipts
     def fetch_account_transactions(self, account: str,
@@ -1694,6 +1796,7 @@ class ChainstackXrplReadOnlyAdapter:
                 json.dumps(marker, allow_nan=False)
             except (TypeError, ValueError):
                 raise ValueError("XRPL marker must be a JSON-compatible opaque cursor") from None
+        self._reserve_request()
         transport = self._transport_factory(self._endpoint, self._timeout_seconds)
         params = {
             "account": account, "ledger_index_min": ledger_index_min,
@@ -1779,6 +1882,7 @@ class ChainstackXrplReadOnlyAdapter:
         if (isinstance(ledger_index, bool) or not isinstance(ledger_index, int)
                 or not 1 <= ledger_index <= 0xFFFFFFFF):
             raise ValueError("XRPL ledger index must be a positive UInt32 integer")
+        self._reserve_request()
         transport = self._transport_factory(self._endpoint, self._timeout_seconds)
         result = transport.call("ledger", [{
             "ledger_index": ledger_index, "transactions": False, "expand": False,
@@ -1841,6 +1945,7 @@ class ChainstackXrplReadOnlyAdapter:
         }
 
     def probe(self) -> ProviderHealthResult:
+        self._reserve_request()
         transport = self._transport_factory(self._endpoint, self._timeout_seconds)
         response = transport.call("server_info", [{}])
         collector = _ACTIVE_PAGE_RECEIPTS.get()
@@ -1896,7 +2001,12 @@ class XrplClusterReadOnlyAdapter(ChainstackXrplReadOnlyAdapter):
 
     def __init__(self, endpoint: str, timeout_seconds: int = 10,
                  transport_factory: Optional[Callable[[str, int], ReadOnlyJsonRpcTransport]] = None,
-                 max_response_bytes: Optional[int] = None):
+                 max_response_bytes: Optional[int] = None, *, request_limiter=None,
+                 request_bucket_id: Optional[str] = None,
+                 requests_per_second: Optional[float] = None,
+                 burst_requests: Optional[int] = None,
+                 request_config_fingerprint: Optional[str] = None,
+                 request_budget_callback: Optional[Callable[[], None]] = None):
         parsed = urlparse(endpoint)
         try:
             port = parsed.port
@@ -1908,21 +2018,45 @@ class XrplClusterReadOnlyAdapter(ChainstackXrplReadOnlyAdapter):
                 or parsed.password is not None or parsed.path not in {"", "/"}
                 or parsed.query or parsed.fragment):
             raise ValueError(self.endpoint_error)
-        super().__init__(endpoint, timeout_seconds, transport_factory, max_response_bytes)
+        super().__init__(
+            endpoint, timeout_seconds, transport_factory, max_response_bytes,
+            request_limiter=request_limiter, request_bucket_id=request_bucket_id,
+            requests_per_second=requests_per_second, burst_requests=burst_requests,
+            request_config_fingerprint=request_config_fingerprint,
+            request_budget_callback=request_budget_callback,
+        )
     @classmethod
-    def from_env(cls, environ=os.environ):
+    def from_env(cls, environ=os.environ, *, request_limiter=None,
+                 request_bucket_id=None, requests_per_second=None,
+                 burst_requests=None, request_config_fingerprint=None,
+                 request_budget_callback=None):
         endpoint = environ.get("XRPL_PUBLIC_ENDPOINT", "")
         if not endpoint:
             raise ValueError("XRPL_PUBLIC_ENDPOINT is not configured")
         max_response_bytes = _max_provider_response_bytes_from_env(environ)
-        return cls(endpoint, max_response_bytes=max_response_bytes)
+        return cls(
+            endpoint, max_response_bytes=max_response_bytes,
+            request_limiter=request_limiter, request_bucket_id=request_bucket_id,
+            requests_per_second=requests_per_second, burst_requests=burst_requests,
+            request_config_fingerprint=request_config_fingerprint,
+            request_budget_callback=request_budget_callback,
+        )
 
 
-def xrpl_read_only_adapter_from_env(environ=os.environ):
+def xrpl_read_only_adapter_from_env(environ=os.environ, *, request_limiter=None,
+                                    request_bucket_id=None, requests_per_second=None,
+                                    burst_requests=None, request_config_fingerprint=None,
+                                    request_budget_callback=None):
     """Build the explicitly selected XRPL adapter; never auto-fallback providers."""
     provider = str(environ.get("XRPL_PROVIDER", "chainstack")).strip().lower() or "chainstack"
+    quota = dict(
+        request_limiter=request_limiter, request_bucket_id=request_bucket_id,
+        requests_per_second=requests_per_second, burst_requests=burst_requests,
+        request_config_fingerprint=request_config_fingerprint,
+        request_budget_callback=request_budget_callback,
+    )
     if provider == "chainstack":
-        return ChainstackXrplReadOnlyAdapter.from_env(environ)
+        return ChainstackXrplReadOnlyAdapter.from_env(environ, **quota)
     if provider == "xrplcluster":
-        return XrplClusterReadOnlyAdapter.from_env(environ)
+        return XrplClusterReadOnlyAdapter.from_env(environ, **quota)
     raise ValueError("XRPL_PROVIDER must be either chainstack or xrplcluster")

@@ -54,6 +54,8 @@ The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_on
 | `layer1_runs` | SELECT, INSERT, UPDATE | Run state lifecycle |
 | `layer1_schema_migrations` | SELECT | Runtime migration verification only |
 | `layer1_onchain_worker_leases` | SELECT, INSERT, UPDATE | Scoped Module 9 provider-read lease acquire/renew/release and transaction-time fencing; DELETE is not used (release clears ownership conditionally) |
+| `layer1_onchain_provider_quota_buckets` | SELECT, INSERT, UPDATE | Shared account-wide Alchemy throughput-CU token bucket; atomic reservations consume tokens before provider requests |
+| `layer1_onchain_provider_request_buckets` | SELECT, INSERT, UPDATE | Operator-configured shared provider request-rate bucket (XRPL egress); no DELETE |
 
 ## Sequence and schema privileges
 

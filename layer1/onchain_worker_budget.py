@@ -37,6 +37,11 @@ class OnChainWorkerBudgetMixin:
         self._worker_run_started_at = time.monotonic()
         self._provider_requests_used = 0
         self._worker_scopes_seen: set[tuple[str, str, str]] = set()
+        self._provider_request_budget_in_adapter = bool(
+            hasattr(getattr(self, "provider", None), "request_budget_callback")
+        )
+        if self._provider_request_budget_in_adapter:
+            self.provider.request_budget_callback = self._consume_provider_request_budget
         if hasattr(self, "_active_scope_identity"):
             self._active_scope_identity = None
 
@@ -44,6 +49,13 @@ class OnChainWorkerBudgetMixin:
         if (self.max_runtime_seconds is not None
                 and time.monotonic() - self._worker_run_started_at >= self.max_runtime_seconds):
             raise OnChainWorkerBudgetExceeded("Module 9 worker runtime budget exhausted")
+
+    def _consume_provider_request_budget(self) -> None:
+        self._check_worker_runtime_budget()
+        if (self.max_provider_requests_per_run is not None
+                and self._provider_requests_used >= self.max_provider_requests_per_run):
+            raise OnChainWorkerBudgetExceeded("Module 9 provider-request budget exhausted")
+        self._provider_requests_used += 1
 
     def _ensure_worker_scope_lease(self, scope_identity, *, monitored_scope: bool = True):
         identity = tuple(scope_identity)
@@ -60,10 +72,8 @@ class OnChainWorkerBudgetMixin:
             self._check_worker_runtime_budget()
             if self._active_scope_identity is not None:
                 self.ingestion_store.ensure_scope_lease(self._active_scope_identity)
-            if (self.max_provider_requests_per_run is not None
-                    and self._provider_requests_used >= self.max_provider_requests_per_run):
-                raise OnChainWorkerBudgetExceeded("Module 9 provider-request budget exhausted")
-            self._provider_requests_used += 1
+            if not getattr(self, "_provider_request_budget_in_adapter", False):
+                self._consume_provider_request_budget()
             result = operation()
             if self._active_scope_identity is not None:
                 # A slow call that outlives its lease must not feed a later commit.
@@ -76,7 +86,7 @@ class OnChainWorkerBudgetMixin:
         )
 
     def _finish_worker_summary(self, result: dict) -> dict:
-        result["provider_requests_used"] = self._provider_requests_used
+        result["provider_attempts_used"] = self._provider_requests_used
         result["scopes_processed"] = len(self._worker_scopes_seen)
         result["runtime_seconds"] = round(time.monotonic() - self._worker_run_started_at, 3)
         return result

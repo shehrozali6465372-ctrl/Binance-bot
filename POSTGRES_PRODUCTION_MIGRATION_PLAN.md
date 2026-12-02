@@ -15,12 +15,13 @@
 
 Read-only audit target: Neon project `Binance-bot-production`, non-default branch `module9-pg-lease-fencing-disposable`, database `binance_onchain_test`.
 
-- Checked-in source migrations: 19 total (9 on-chain, 10 publication).
-- Ledger rows: 19 total.
+- Historical audit snapshot: 19 source migrations (9 on-chain, 10 publication) and 19 ledger rows at the time of that read-only inspection. This is not the current source count.
+- Current checked-in source migrations (2 December 2026): 25 total (15 on-chain, 10 publication). Migrations 0013–0015 are new additive forward migrations; they are not yet production-applied.
 - Exact source/ledger matches: 18; checksum mismatches: 0.
 - Source migration missing from ledger: `0008_project_domain_association_events.sql`.
 - Orphan ledger entry with no checked-in source file: `0002_onchain_worker_leases.sql` (historical checksum remains in ledger; do not reconstruct or rewrite it from guesswork).
-- The corresponding legacy table `layer1_onchain_worker_leases` still exists on the disposable branch, but current checked-in source code does not reference it. Treat it as legacy and retain it until a separately approved decommission plan exists.
+- Read-only schema inspection on 2 December 2026 confirmed the corresponding legacy table `layer1_onchain_worker_leases` exists on the archived disposable branch with `network_id`, `provider`, `scope`, `worker_id`, `fencing_token`, `expires_at`, `updated_at`, a `(network_id, provider, scope)` primary key and the historical checks/index. It has no `owner_token` column.
+- New forward migration `0013_onchain_worker_leases.sql` now adopts that exact legacy shape with `CREATE TABLE IF NOT EXISTS`, adds `owner_token`, invalidates legacy active owners while preserving their fencing generation, adds the owner-token invariant and creates the expiry index idempotently. It does not reconstruct or rewrite the orphaned historical `0002_onchain_worker_leases.sql` source. Production schema remains unverified.
 - Publication migrations `0001_publication_storage.sql` and `0002`–`0010` are present in the ledger with matching source checksums. On-chain `0009_solana_quarantine_keyset_index.sql` is present; on-chain `0008` is not.
 - This branch is not a production clone. These results must not be represented as production schema acceptance.
 
@@ -38,6 +39,9 @@ Read-only audit target: Neon project `Binance-bot-production`, non-default branc
 | On-chain `0007` | Creates project-domain association registry and index | Verify source/ledger checksum and existing object names. |
 | On-chain `0008` | Creates append-only association event table/index and revokes UPDATE/DELETE from PUBLIC | Currently source-only on the disposable branch. Requires separate explicit migration approval and postflight role verification. |
 | On-chain `0009` | Drops old pending-quarantine index and creates keyset index | Index replacement is not `CONCURRENTLY`; assess table size, write load, disk headroom and lock duration. |
+| On-chain `0013` | Adopts/creates scoped worker leases, adds random owner token, invalidates legacy owner rows while preserving fencing generation, adds owner-token check and expiry index | On a legacy target, verify exact table shape and constraints first. The checked-in migration is idempotent for the observed legacy table shape; confirm lock and row-update impact on the production-derived clone. |
+| On-chain `0014` | Creates shared account-wide Alchemy throughput-CU token bucket table with method-cost configuration fingerprint | New table only; verify application role SELECT/INSERT/UPDATE grants and test concurrent reservations on the production-derived clone. |
+| On-chain `0015` | Creates shared operator-configured provider request-rate bucket table (currently XRPL egress) | New table only; verify application role SELECT/INSERT/UPDATE grants and test cross-process contention. The safe requests/second and burst remain owner-provided. |
 
 ## 4. Required preflight before production execution
 

@@ -1840,7 +1840,7 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 
 ## 2 December 2026 — complete on-chain PostgreSQL role audit coverage
 
-- Expanded `scripts/audit_onchain_postgres_roles.py` beyond the prior association/lease subset to cover every Module 9 PostgreSQL persistence table created by migrations 0001–0013: asset mappings, observations, checkpoints, transfer events, block/slot journals, ingestion pages, signed page acceptances/lifecycle, Solana quarantine, project-domain association/events and scoped worker leases.
+- Expanded `scripts/audit_onchain_postgres_roles.py` beyond the prior association/lease subset to cover every Module 9 PostgreSQL persistence table created by migrations 0001–0015: asset mappings, observations, checkpoints, transfer events, block/slot journals, ingestion pages, signed page acceptances/lifecycle, Solana quarantine, project-domain association/events and scoped worker leases.
 - Required grants are source-derived: append-only tables SELECT/INSERT; mutable checkpoint/event/block/slot/page/quarantine tables SELECT/INSERT/UPDATE; worker lease SELECT/INSERT/UPDATE; no on-chain DELETE/TRUNCATE/REFERENCES/TRIGGER. The privilege matrix now reflects the actual SQL mutation paths. Runtime startup's role audit therefore fails closed on missing core ingestion privileges as well as missing lease grants.
 - Added role-audit regression proving a missing worker-lease UPDATE grant fails. No production grants or role changes were applied.
 
@@ -1850,3 +1850,59 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 - Full repository regression: **1,695 tests, 0 failures/errors, 96 skipped**; exit code 0. `compileall` for `main.py`, `image_engine.py`, `layer1`, `scripts` and `tests` passed; `git diff --check` passed.
 - The skipped set includes real-PostgreSQL integration acceptance because `TEST_POSTGRES_DSN` is not configured on this workstation. The new lease concurrency/expiry/stale-commit/checkpoint tests and existing real PostgreSQL worker tests are wired into the Phase 1 isolated PostgreSQL CI job; hosted acceptance is still required.
 - This checkpoint verifies local behavior only. It is not production readiness and no production DB, role grant, provider, Render service or publisher was activated.
+
+
+## 2 December 2026 — shared account-wide Alchemy throughput quota
+
+- Added migration `0014_onchain_provider_quota_buckets.sql` and `PostgresOnChainProviderQuotaStore`, a DB-clock token bucket shared across all chain workers that use the same stable Alchemy `bucket_id`. Capacity is derived from the explicitly configured account throughput allowance (CU/s × the documented 10-second bucket window); each request reserves its configured method cost atomically before transport. Insufficient tokens or missing method cost fails closed before any provider HTTP/RPC request. Reservations are not refunded on network errors, conservatively accounting attempted usage.
+- The runtime now requires explicit `alchemy_quota.bucket_id`, verified account `cu_per_second`, and an upper-bound throughput-CU cost for every Alchemy method used by the selected chain. No plan quota or method cost is hard-coded. All chain workers sharing one Alchemy account must use the same bucket ID and CU/s setting; PostgreSQL rejects inconsistent configuration.
+- Added SQLite concurrency/refill tests, adapter tests proving quota reservation precedes transport and denial sends no request, plus real PostgreSQL cross-connection contention tests wired into Phase 1 CI. Role audit and privilege matrix include the quota bucket table (SELECT/INSERT/UPDATE only).
+- Official platform basis: Alchemy throughput is account-wide and uses a rolling 10-second token bucket; the account's actual CU/s allowance and method cost upper bounds remain deployment inputs, not inferred from a generic/free tier. This closes the cross-chain shared-account limiter implementation gap, not the account-plan/configuration gate.
+
+
+## 2 December 2026 — shared Alchemy quota configuration consistency
+
+- Tightened the shared quota bucket contract: every EVM/Bitcoin/Solana deployment must supply the complete same account-wide method-cost map, not only the selected chain's subset. Runtime canonicalizes the map and stores its SHA-256 fingerprint with the bucket row. Workers sharing a bucket must match both CU/s and method-cost fingerprint; configuration drift fails closed instead of silently undercounting usage.
+- Per-method values are deployment-supplied conservative throughput-CU upper bounds. A single stable bucket ID and identical full cost map must be used by every chain process for the same Alchemy account.
+
+
+## Alchemy account read-only verification — 2 December 2026
+
+- The selected `AI Agent` app's current metadata reports `bitcoin-mainnet`, `bnb-mainnet`, `ethereum-mainnet` and `solana-mainnet` enabled. This resolves the earlier network-enable uncertainty for those four networks.
+- Latest authenticated usage summary: billing period 2026-12-01 through 2027-01-01 UTC; month-to-date 0 CU/$0; last 7 days 0 CU/$0; last 30 days 10 CU/$0; data through 2026-12-02 14:28 UTC. The usage response did not expose an account CU/s throughput limit or plan tier. Do not infer a Free/PAYG CU/s value from marketing pages; `alchemy_quota.cu_per_second` remains an explicit deployment input.
+- No API key value was retrieved or disclosed. No network, allowlist, billing, app, secret or account setting was changed.
+
+
+## 2 December 2026 — legacy lease-table schema adoption verified
+
+- Read-only Neon inspection of the archived disposable branch `module9-pg-lease-fencing-disposable` / database `binance_onchain_test` confirmed the historical `layer1_onchain_worker_leases` shape: `network_id`, `provider`, `scope`, `worker_id`, `fencing_token`, `expires_at`, `updated_at`, composite primary key and the existing expiry index; `owner_token` was absent.
+- Migration `0013_onchain_worker_leases.sql` was adjusted to adopt this exact legacy shape with `CREATE TABLE IF NOT EXISTS`, additive `owner_token`, safe invalidation of legacy active owner rows while preserving fencing generation, a new owner-token check and `CREATE INDEX IF NOT EXISTS`. A real-PostgreSQL integration test now constructs this legacy schema in an isolated temporary schema and applies 0013 to prove adoption.
+- The Neon branch was inspected read-only; no migration was run on it. Production schema remains unverified.
+
+
+## 2 December 2026 — XRPL shared egress request-rate gate
+
+- Added migration `0015_onchain_provider_request_buckets.sql` and SQLite/PostgreSQL request-rate token buckets. The XRPL adapter reserves one request token before `server_info`, `ledger` or `account_tx` transport. A denied reservation raises with the calculated minimum wait and sends no network request.
+- Runtime requires explicit `xrpl_quota.bucket_id`, `requests_per_second` and `burst_requests`; the full config is fingerprinted and shared across processes by the same bucket ID. No numeric XRPL public-cluster rate is invented because the official docs publish IP-based throttling behavior but no universal safe numeric quota.
+- Added adapter no-network-on-denial tests, refill/config-drift tests and isolated PostgreSQL concurrency tests wired into CI. Role audit requires SELECT/INSERT/UPDATE on the request bucket table.
+
+
+## 2 December 2026 — count actual outbound provider requests
+
+- Tightened `max_provider_requests_per_run`: production Alchemy and XRPL adapters now invoke the worker budget callback at each actual outbound HTTP/JSON-RPC request, before consuming quota tokens or opening the transport. A single high-level fetch that performs multiple RPC calls can no longer undercount the run budget.
+- Mock/test providers without the production adapter callback retain the worker-operation fallback counter. Successful worker summaries now count actual outbound attempts for the production adapters. Budget exhaustion blocks the next transport request before network I/O.
+- Added adapter tests proving per-request counting for both Alchemy and XRPL and a runtime resource-close test covering both shared quota stores.
+
+
+## Alchemy method-cost basis — official documentation recheck (2 December 2026)
+
+- Official Alchemy documentation confirms throughput is account-level across all Alchemy apps and uses a 10-second rolling token bucket; the configured account CU/s value is not exposed by the connected app's usage endpoint. See `https://www.alchemy.com/docs/reference/throughput`.
+- Official method-cost table distinguishes CU from Throughput CU. Current published values for methods used by this adapter: EVM `eth_chainId` throughput CU 5; `eth_getBlockByNumber` CU 20; `eth_getFinalizedHeader` CU 20; `eth_getLogs` CU 60; `alchemy_getAssetTransfers` CU 120. Solana: `getGenesisHash` CU 10, `getSlot` CU 20, `getBlock` CU 40, `getBlocks` CU 10, `getTransactionsForAddress` CU 100. Bitcoin: `getblockcount`, `getblockhash`, `getblockheader` CU 10 each; UTXO REST `/api/v2/address/{address}` and `/api/v2/tx/{txid}` CU 20 each. See `https://www.alchemy.com/docs/reference/compute-unit-costs` and the endpoint pages for [address](https://www.alchemy.com/docs/chains/bitcoin/utxo-api-endpoints/utxo-api-endpoints/get-address) and [transaction](https://www.alchemy.com/docs/chains/bitcoin/utxo-api-endpoints/utxo-api-endpoints/get-transaction).
+- Values are current documentation evidence, not permanent guarantees. Runtime intentionally still requires an explicit complete method-cost map and account CU/s configuration; an operator must refresh these inputs when Alchemy revises published costs or the account plan changes. For methods with a separate Throughput CU value, configure that throughput weight; otherwise use the documented CU cost as the default throughput weight, per Alchemy's method-cost documentation.
+
+
+## Local verification checkpoint — 2 December 2026 (lease + shared provider quotas)
+
+- Full repository suite after provider transport-level budget accounting: **1,723 tests, 0 failures/errors, 104 skipped**; exit code 0. `compileall` across application, Layer 1, scripts and tests passed; `git diff --check` passed.
+- The 104 skipped tests include disposable PostgreSQL integration cases because this workstation has no `TEST_POSTGRES_DSN`. The new PostgreSQL worker-lease, Alchemy quota and XRPL request-rate concurrency/migration tests are included in the Phase 1 GitHub Actions isolated PostgreSQL job. Hosted CI is the required acceptance gate before treating the PostgreSQL migrations as validated.
+- No production database was modified, no role grants applied, no provider RPC was sent, no Render service deployed, and publisher remains inactive.

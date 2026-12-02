@@ -42,6 +42,45 @@ class PostgresWorkerLeaseIntegrationTests(unittest.TestCase):
     def tearDown(self):
         self.leases.close()
 
+    def test_forward_migration_adopts_legacy_lease_table_and_fences_old_owner(self):
+        import pathlib
+        import psycopg
+        from psycopg import sql
+        schema = "lease_migration_" + uuid4().hex
+        connection = psycopg.connect(TEST_DSN, autocommit=True)
+        try:
+            connection.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            connection.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
+            connection.execute("""CREATE TABLE layer1_onchain_worker_leases (
+                network_id TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL,
+                worker_id TEXT, fencing_token BIGINT NOT NULL DEFAULT 0 CHECK (fencing_token >= 0),
+                expires_at TIMESTAMPTZ NOT NULL DEFAULT '-infinity'::timestamptz,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                PRIMARY KEY (network_id, provider, scope),
+                CHECK (length(btrim(network_id)) > 0),
+                CHECK (length(btrim(provider)) > 0),
+                CHECK (length(btrim(scope)) > 0),
+                CHECK (worker_id IS NULL OR length(btrim(worker_id)) > 0)
+            )""")
+            connection.execute("CREATE INDEX idx_layer1_onchain_worker_lease_expiry ON layer1_onchain_worker_leases(expires_at) WHERE worker_id IS NOT NULL")
+            connection.execute(
+                "INSERT INTO layer1_onchain_worker_leases(network_id,provider,scope,worker_id,fencing_token,expires_at) VALUES (%s,%s,%s,%s,%s,clock_timestamp()+interval '1 hour')",
+                ("ethereum-mainnet", "alchemy", "contract:legacy", "legacy-owner", 7),
+            )
+            migration = pathlib.Path("layer1/migrations/postgresql/0013_onchain_worker_leases.sql").read_text()
+            connection.execute(migration)
+            row = connection.execute(
+                "SELECT worker_id, owner_token, fencing_token, expires_at <= clock_timestamp() FROM layer1_onchain_worker_leases WHERE scope='contract:legacy'"
+            ).fetchone()
+            self.assertEqual(row, (None, None, 7, True))
+            constraint = connection.execute(
+                "SELECT 1 FROM pg_constraint WHERE conname='layer1_onchain_worker_leases_owner_token_check' AND conrelid='layer1_onchain_worker_leases'::regclass"
+            ).fetchone()
+            self.assertIsNotNone(constraint)
+        finally:
+            connection.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+            connection.close()
+
     def test_acquire_compete_renew_release_and_scope_isolation(self):
         from layer1.onchain_worker_leases import WorkerLeaseLost, WorkerLeaseUnavailable
         first = self.leases.acquire(*self.identity, "worker-a", lease_seconds=30)

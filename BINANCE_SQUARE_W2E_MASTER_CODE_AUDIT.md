@@ -9723,3 +9723,52 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 - Full repository local regression: **1,695 tests / 96 skipped / 0 failures**. Compileall and diff-check PASS. Real PostgreSQL integration tests are skipped locally without `TEST_POSTGRES_DSN`; isolated hosted PostgreSQL acceptance is pending.
 - This is not production acceptance; no production database, role grants, live provider, Render deployment, publisher activation or Binance post occurred.
+
+
+## Section 453 — shared Alchemy account throughput quota bucket (2 December 2026)
+
+- Added PostgreSQL-backed account-wide throughput-CU token bucket in migration 0014. Every Alchemy JSON-RPC and Bitcoin REST request reserves a method-specific cost before network transport; denied reservations send no request. A single stable bucket ID shares tokens across EVM, Bitcoin and Solana worker processes. DB row locking and database time make reservations atomic across processes; configuration mismatch fails closed.
+- Runtime requires operator-supplied actual account CU/s and conservative per-method throughput-CU upper bounds. No generic/free-tier quota or method cost is assumed. SQLite parity tests, adapter denial tests and isolated PostgreSQL concurrency tests were added; role audit now requires SELECT/INSERT/UPDATE on the bucket table.
+- Official Alchemy throughput reference: `https://www.alchemy.com/docs/reference/throughput`. The 10-second bucket/account-level behavior is a platform constraint; actual plan allowance and method cost configuration remain unverified. Module 9 remains NO-GO pending these and other trust/runtime gates.
+
+
+## Section 454 — Alchemy quota method-cost configuration fingerprint
+
+- Shared quota rows now persist a SHA-256 fingerprint of the complete canonical method-cost map. Every chain runtime requires the full cross-chain method map and the same stable bucket ID/rate. Mismatched cost maps or account rates fail closed at reservation time, preventing one chain process from undercounting another's throughput consumption.
+
+
+## Section 455 — Alchemy app/network and usage verification (2 December 2026)
+
+- Read-only app metadata confirms Bitcoin Mainnet, BNB Mainnet, Ethereum Mainnet and Solana Mainnet enabled on the selected AI Agent app. Usage summary reports MTD 0 CU, last 7 days 0 CU, last 30 days 10 CU, data through 14:28 UTC on 2 Dec 2026. The response does not provide the actual account CU/s throughput limit or plan tier.
+- Runtime therefore requires owner-provided verified `cu_per_second` and method-cost upper bounds; no generic/free-tier quota is assumed. No API key was read, and no Alchemy settings or billing were changed.
+
+
+## Section 456 — legacy lease-table forward adoption (2 December 2026)
+
+- Read-only Neon schema inspection confirmed the archived disposable branch's legacy worker-lease table has the exact historical columns and expiry index but no `owner_token`. Migration 0013 now safely adopts that shape, preserves fencing generations, clears legacy active owners, adds owner-token validation and creates the expiry index without colliding with the pre-existing table/index.
+- Added a real PostgreSQL test that creates the observed legacy shape in an isolated temporary schema and runs migration 0013 against it. No Neon branch or production schema was modified.
+
+
+## Section 457 — XRPL shared request-rate bucket (2 December 2026)
+
+- Added PostgreSQL-backed shared request-rate token bucket for XRPL egress. Every XRPL `server_info`, `ledger` and `account_tx` request reserves a token before transport; exhausted budget fails closed without a provider call. The bucket is shared across XRPL worker processes using the same egress bucket ID and DB time.
+- Runtime requires operator-supplied requests/second and burst; config drift is rejected. Official XRPL rate-limit docs do not state a universal numeric quota, so no rate is hard-coded. Migration 0015, role-audit coverage and isolated PostgreSQL concurrency tests added.
+
+
+## Section 453 — exact outbound request budget accounting (2 December 2026)
+
+- The worker request budget is now consumed at the production provider adapter transport boundary for every Alchemy JSON-RPC/REST call and XRPL JSON-RPC call. This closes the prior ambiguity where one high-level provider operation could perform several transport requests. Budget check happens before shared quota reservation and transport; no network call occurs once the configured budget is exhausted.
+- Test doubles retain operation-level accounting; production adapters use transport-level accounting. Added adapter regressions for per-request callback invocation and runtime cleanup of both provider limiter stores.
+
+
+## Section 454 — official Alchemy account throughput and method-cost verification (2 December 2026)
+
+- Rechecked official Alchemy docs: account-level throughput is shared across all apps and token-bucket evaluated over a 10-second rolling window. The selected app's usage API still does not expose this account's configured CU/s limit.
+- Published method weights currently include: EVM `eth_chainId` throughput CU 5, `eth_getBlockByNumber` 20 CU, `eth_getFinalizedHeader` 20 CU, `eth_getLogs` 60 CU, `alchemy_getAssetTransfers` 120 CU; Solana `getGenesisHash` 10, `getSlot` 20, `getBlock` 40, `getBlocks` 10, `getTransactionsForAddress` 100 CU; Bitcoin standard header methods 10 CU and UTXO REST address/transaction 20 CU each.
+- The worker keeps account CU/s and complete method weights explicit, not hard-coded, so plan-specific throughput and future method-price changes require operator-supplied values. `CU` and `Throughput CU` are distinct fields; when no separate Throughput CU is published, Alchemy documents CU as the default throughput weight.
+
+
+## Section 455 — full local regression after shared provider quota gates (2 December 2026)
+
+- Full repository suite: **1,723 tests / 104 skipped / 0 failures**. Compileall and diff-check PASS. Skips include PostgreSQL acceptance without a local disposable test DSN; hosted Phase 1 isolated PostgreSQL CI is mandatory for migrations 0013–0015 and lease/quota concurrency.
+- No production DB, production grants, provider RPC, Render deployment or publisher activation occurred.

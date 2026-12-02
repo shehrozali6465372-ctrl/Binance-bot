@@ -9155,3 +9155,32 @@ This entry supersedes earlier statements that the new keyset migration had not y
 
 - Full repository regression: **1,695 tests, 0 failures/errors, 96 skipped**. Compileall and diff-check passed. PostgreSQL integration cases require the hosted isolated PostgreSQL CI job because no local test DSN is configured.
 - Module 9 remains NOT PRODUCTION-READY / NO-GO.
+
+
+## Continuation update — shared Alchemy account quota
+
+- Added shared PostgreSQL token bucket for Alchemy throughput CU, shared across EVM/Bitcoin/Solana workers by one stable account bucket ID. Runtime requires explicit verified account CU/s and method-specific conservative CU costs; denied quota reservations stop before network transport. No generic plan quota or method costs are assumed.
+- Migration 0014 and role audit coverage added; SQLite concurrency tests and PostgreSQL integration tests are wired into CI. Actual account allowance/cost configuration remains a human deployment input.
+
+
+## Continuation update — legacy PostgreSQL lease-table adoption
+
+- The archived disposable Neon branch was inspected read-only: the old worker lease table exists without owner_token. Migration 0013 now adopts that schema rather than failing on CREATE TABLE/index collisions; it preserves fencing tokens and invalidates old active owner rows. A real PostgreSQL legacy-schema migration test is wired into Phase 1 CI.
+- No Neon migration or production database change was made.
+
+
+## Continuation update — XRPL egress rate coordination
+
+- XRPL adapter now uses a PostgreSQL-shared request token bucket across workers; every `server_info`, `ledger`, and `account_tx` request reserves before network I/O. Runtime requires an operator-defined safe requests/second and burst; no undocumented numeric rate is assumed.
+- Migration 0015 and role-audit coverage added; SQLite tests and isolated PostgreSQL concurrency tests are wired into CI.
+
+
+## Continuation update — outbound request budget accounting
+
+- `max_provider_requests_per_run` now counts each actual production Alchemy/XRPL transport attempt at the adapter boundary, before quota reservation and network I/O. This avoids undercounting multi-RPC fetch operations.
+
+
+## Latest local verification — 2 December 2026 (provider quotas)
+
+- Full repository suite after shared Alchemy/XRPL rate controls and transport-level request budgeting: **1,723 passed, 104 skipped, 0 failures**. Compileall and diff-check passed. PostgreSQL integration acceptance awaits hosted isolated CI.
+- Module 9 remains NOT PRODUCTION-READY / NO-GO pending hosted CI, runtime secrets/policy, mapping/source trust, resource/retention policy and dedicated runtime/deployment verification.

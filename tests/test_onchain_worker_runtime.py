@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts.run_onchain_worker import (
-    load_worker_config, validate_runtime_dsn, validate_runtime_role_boundary,
+    load_worker_config, main, validate_runtime_dsn, validate_runtime_role_boundary,
 )
 
 
@@ -25,7 +25,20 @@ def valid_config(chain="evm"):
                  "page_size": 10, "max_pages_per_run": 2,
                  "reorg_lookback_ledgers": 2, "retry_attempts": 2},
     }
+    alchemy_methods = {
+        "evm": ("eth_chainId", "eth_getBlockByNumber", "alchemy_getAssetTransfers", "eth_getLogs", "eth_getFinalizedHeader"),
+        "bitcoin": ("getblockcount", "getblockhash", "getblockheader", "GET api/v2/tx", "GET api/v2/address"),
+        "solana": ("getGenesisHash", "getSlot", "getBlock", "getBlocks", "getTransactionsForAddress"),
+    }
     return {
+        "alchemy_quota": ({
+            "bucket_id": "test-alchemy-account", "cu_per_second": 100,
+            "method_costs": {method: 1 for method in set(sum((list(v) for v in alchemy_methods.values()), []))},
+        } if chain != "xrpl" else None),
+        "xrpl_quota": ({
+            "bucket_id": "test-xrpl-egress", "requests_per_second": 2,
+            "burst_requests": 3,
+        } if chain == "xrpl" else None),
         "lease_seconds": 30,
         "max_scopes_per_run": 4,
         "max_provider_requests_per_run": 40,
@@ -69,6 +82,28 @@ class OnChainWorkerRuntimeConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "above the provider's 10-second"):
             load_worker_config(self.env(config), "evm")
 
+    def test_requires_explicit_xrpl_request_rate_and_burst(self):
+        config = valid_config("xrpl"); del config["xrpl_quota"]
+        with self.assertRaisesRegex(ValueError, "xrpl_quota"):
+            load_worker_config(self.env(config), "xrpl")
+        config = valid_config("xrpl"); config["xrpl_quota"]["requests_per_second"] = 0
+        with self.assertRaisesRegex(ValueError, "requests_per_second"):
+            load_worker_config(self.env(config), "xrpl")
+        config = valid_config("xrpl"); config["xrpl_quota"]["burst_requests"] = 0
+        with self.assertRaisesRegex(ValueError, "burst_requests"):
+            load_worker_config(self.env(config), "xrpl")
+
+    def test_requires_shared_alchemy_quota_and_every_selected_method_cost(self):
+        config = valid_config("evm"); del config["alchemy_quota"]
+        with self.assertRaisesRegex(ValueError, "alchemy_quota"):
+            load_worker_config(self.env(config), "evm")
+        config = valid_config("bitcoin"); del config["alchemy_quota"]["method_costs"]["GET api/v2/address"]
+        with self.assertRaisesRegex(ValueError, "GET api/v2/address"):
+            load_worker_config(self.env(config), "bitcoin")
+        config = valid_config("solana"); config["alchemy_quota"]["cu_per_second"] = 0
+        with self.assertRaisesRegex(ValueError, "cu_per_second"):
+            load_worker_config(self.env(config), "solana")
+
     def test_requires_explicit_provider_scope_and_runtime_budgets(self):
         config = valid_config(); config["max_scopes_per_run"] = 0
         with self.assertRaisesRegex(ValueError, "max_scopes_per_run"):
@@ -102,6 +137,21 @@ class OnChainWorkerRuntimeConfigTests(unittest.TestCase):
     def test_rejects_unknown_chain(self):
         with self.assertRaisesRegex(ValueError, "chain must be one of"):
             load_worker_config(self.env(valid_config()), "polygon")
+
+    def test_main_closes_both_provider_quota_stores_after_worker_run(self):
+        config = valid_config("xrpl")
+        class Worker:
+            def run_once(self): return {"status": "ok"}
+        class Store:
+            def __init__(self): self.closed = False
+            def close(self): self.closed = True
+        stores = [Store() for _ in range(5)]
+        env = self.env(config)
+        with patch("scripts.run_onchain_worker.os.environ", env), \
+             patch("scripts.run_onchain_worker.load_worker_config", return_value=config), \
+             patch("scripts.run_onchain_worker.build_worker", return_value=(Worker(), tuple(stores))):
+            self.assertEqual(main(["--chain", "xrpl"]), 0)
+        self.assertTrue(all(store.closed for store in stores))
 
     def test_runtime_requires_dsn_identity_and_role_audit_to_pass(self):
         class Connection:

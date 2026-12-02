@@ -86,3 +86,5 @@ jobs:
           tests.test_onchain_chain_store_adapters
           tests.test_onchain_worker_runtime
           tests.test_onchain_worker_budget
+          tests.test_onchain_provider_quota
+          tests.test_onchain_provider_request_rate
