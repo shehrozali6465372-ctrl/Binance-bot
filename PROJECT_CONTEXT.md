@@ -1,3 +1,14 @@
+# 2026-12-02 hosted acceptance — XRPL selected-provider preflight fixed
+
+- Exact updated code SHA: `6c0dfc12a8d4495339dc07477628d80e04213fc5`; remote branch verified equal. Commit `6c0dfc1` contains the 12-file public XRPL provider/preflight implementation and its regression coverage plus the refreshed project/audit documentation.
+- Module 9 Safe Validation run `46787546532`: SUCCESS. Hosted audit output now explicitly shows `XRPL_PROVIDER=PASS`, `XRPL_PUBLIC_ENDPOINT=PASS`, `CHAINSTACK_XRPL_ENDPOINT=NOT_REQUIRED`, all three on-chain receipt configuration checks PASS, `blocking_settings=[]`, and status `CONFIGURED_BUT_NOT_ACTIVATED`. Mocked Module 9 tests: **463 passed**. No live XRPL or Alchemy request was made.
+- Exact SHA Phase 1 Safety run `46787553955`: SUCCESS; both mocked-safety and isolated PostgreSQL integration jobs passed. Duplicate push-triggered Phase 1 run `46787546665`: SUCCESS; both jobs passed. CMS worker workflow `46787553867`: SUCCESS. The Phase 1 PostgreSQL job verifies its isolated database target before migrations and passed the integration test step; this is not production DB acceptance.
+- Local targeted Module 9 sweep: **332 tests passed**. Full local repository suite: **1,651 tests, 0 failures/errors, 91 skipped**. `compileall` and `git diff --check` passed.
+- Runtime status remains `CONFIGURED_BUT_NOT_ACTIVATED`; the hosted audit is configuration-only and side-effect-free. It does not prove deployed runtime composition, network reachability, source authority/authenticity, monitored-address policy, key custody, budgets, schedule/recovery, freshness/finality or operator acceptance. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO. No Render deployment, production DB operation, migration, live provider call, publication or merge occurred.
+- Next work: resume the existing Module 9 production-readiness gap register, prioritizing evidence-backed source/account mapping and approved operational budgets/runtime composition. Do not activate or deploy based solely on this preflight pass.
+
+---
+
 # 2026-12-02 continuation — XRPL preflight provider-selection regression fixed
 
 - Confirmed the hosted mismatch was real: the prior committed branch version of `scripts/preflight_onchain_runtime.py` required `CHAINSTACK_XRPL_ENDPOINT` unconditionally and did not understand `XRPL_PROVIDER` / `XRPL_PUBLIC_ENDPOINT`; the hosted run therefore showed Chainstack missing even though the operator had selected the public cluster. The prior workflow also did not forward the provider selector/public endpoint into the job environment.
