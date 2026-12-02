@@ -9772,3 +9772,12 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 - Full repository suite: **1,723 tests / 104 skipped / 0 failures**. Compileall and diff-check PASS. Skips include PostgreSQL acceptance without a local disposable test DSN; hosted Phase 1 isolated PostgreSQL CI is mandatory for migrations 0013–0015 and lease/quota concurrency.
 - No production DB, production grants, provider RPC, Render deployment or publisher activation occurred.
+
+
+## Section 456 — production database schema/role mismatch confirmed read-only (2 December 2026)
+
+- Neon production target identified without mutation: project `Binance-bot-publisher-production`, branch `production`, database `binance_publisher_production`, PostgreSQL 16.
+- Production migration ledger has only `0001_onchain_storage.sql` from the on-chain directory; current on-chain migrations `0002`–`0015` are absent. Current worker startup's read-only migration verifier will therefore fail closed.
+- Production schema has only six legacy on-chain tables. It lacks ingestion page/acceptance lifecycle, quarantine, project-domain association, scoped worker lease, Alchemy quota and request-rate bucket tables.
+- Production `binance_publisher_app` has DELETE on all six existing on-chain tables and UPDATE on append-only mappings/observations, contrary to the current role matrix. No Module 9 lease/quota table grants exist.
+- No production SQL, migrations, grants, role changes, data or environment variables were changed. Production stays NO-GO; exact clone/PITR rehearsal and separate migration approval remain mandatory.

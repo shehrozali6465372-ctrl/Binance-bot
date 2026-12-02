@@ -9184,3 +9184,11 @@ This entry supersedes earlier statements that the new keyset migration had not y
 
 - Full repository suite after shared Alchemy/XRPL rate controls and transport-level request budgeting: **1,723 passed, 104 skipped, 0 failures**. Compileall and diff-check passed. PostgreSQL integration acceptance awaits hosted isolated CI.
 - Module 9 remains NOT PRODUCTION-READY / NO-GO pending hosted CI, runtime secrets/policy, mapping/source trust, resource/retention policy and dedicated runtime/deployment verification.
+
+
+## Production-readiness audit — 2 December 2026
+
+- Direct read-only Neon inspection confirms production DB `binance_publisher_production` is behind the current Module 9 migration set: only base `0001_onchain_storage.sql` is present from the on-chain directory; current `0002`–`0015` are absent. Required page acceptance, quarantine, project association, worker lease, provider quota and rate-limit tables are absent.
+- Production application role has DELETE on existing on-chain tables and UPDATE on append-only mapping/observation tables, conflicting with least-privilege policy. The worker startup migration/role gates therefore cannot pass against this production DB today.
+- Render workspace read-only inventory has no dedicated Module 9 service and no Render Postgres instance; current CMS and media recovery services are not Module 9 runtimes. No production DB/schema/role/env/deployment change was made.
+- Module 9 remains NOT PRODUCTION-READY / NO-GO. Next: production-derived disposable clone, exact forward migrations + role grants rehearsal, backup/PITR restore drill, then separately approved production change window.
