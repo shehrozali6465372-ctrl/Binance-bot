@@ -2430,3 +2430,59 @@ class PostgresMappingProjectionIntegrityTests(unittest.TestCase):
         store.conn = Connection()
         store.engine = Engine()
         self.assertEqual(store.list_verified_mappings("ethereum-mainnet"), [])
+
+
+class PostgresMigrationRunnerRoleTests(unittest.TestCase):
+    def test_migration_runner_sets_local_migration_role_before_creating_schema_objects(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        from layer1.onchain_postgres import apply_postgres_migrations
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "0001_example.sql").write_text(
+                "CREATE TABLE migration_role_probe (id INTEGER);\n", encoding="utf-8",
+            )
+            psycopg = MagicMock()
+            connection = MagicMock()
+            connection.__enter__.return_value = connection
+            connection.transaction.return_value.__enter__.return_value = None
+            psycopg.connect.return_value = connection
+            connection.execute.return_value.fetchone.return_value = None
+            with patch("layer1.onchain_postgres._driver", return_value=(psycopg, None)):
+                applied = apply_postgres_migrations(
+                    "postgresql://migrator:secret@example.invalid/db",
+                    migrations_dir=tmp,
+                    migration_role="binance_publisher_migrator",
+                )
+
+        sql_calls = [call.args[0] for call in connection.execute.call_args_list]
+        role_index = sql_calls.index('SET LOCAL ROLE "binance_publisher_migrator"')
+        ledger_create_index = next(
+            i for i, sql in enumerate(sql_calls)
+            if "CREATE TABLE IF NOT EXISTS layer1_schema_migrations" in sql
+        )
+        migration_ddl_index = next(i for i, sql in enumerate(sql_calls) if "CREATE TABLE migration_role_probe" in sql)
+        self.assertEqual(applied, ("0001_example.sql",))
+        self.assertLess(role_index, ledger_create_index)
+        self.assertLess(ledger_create_index, migration_ddl_index)
+
+    def test_migration_runner_rejects_unsafe_migration_role_identifier_before_connecting(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        from layer1.onchain_postgres import apply_postgres_migrations
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "0001_example.sql").write_text("SELECT 1;", encoding="utf-8")
+            psycopg = MagicMock()
+            with patch("layer1.onchain_postgres._driver", return_value=(psycopg, None)):
+                with self.assertRaisesRegex(
+                    ValueError, "migration_role must be a PostgreSQL role identifier",
+                ):
+                    apply_postgres_migrations(
+                        "postgresql://migrator:secret@example.invalid/db",
+                        migrations_dir=tmp,
+                        migration_role='migrator; DROP TABLE posts',
+                    )
+            psycopg.connect.assert_not_called()

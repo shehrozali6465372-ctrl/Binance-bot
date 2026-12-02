@@ -3582,3 +3582,23 @@ class PublicationPostgresReceiptRuntimeIntegrationTests(unittest.TestCase):
                     )
             finally:
                 store.close()
+
+
+class PublicationMigrationRoleForwardingTests(unittest.TestCase):
+    def test_publication_migration_runner_forwards_the_dedicated_migration_role(self):
+        from unittest.mock import ANY, patch
+        from layer1.publication_postgres import apply_publication_postgres_migrations
+
+        dsn = "postgresql://migration-user:secret@example.invalid/db"
+        with patch(
+            "layer1.onchain_postgres.apply_postgres_migrations",
+            return_value=("0005_example.sql",),
+        ) as apply:
+            result = apply_publication_postgres_migrations(
+                dsn, migration_role="binance_publisher_migrator",
+            )
+
+        self.assertEqual(result, ("0005_example.sql",))
+        apply.assert_called_once_with(
+            dsn, migrations_dir=ANY, migration_role="binance_publisher_migrator",
+        )

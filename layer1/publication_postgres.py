@@ -149,14 +149,18 @@ def verify_publication_postgres_migrations(dsn: str) -> tuple[str, ...]:
     return verify_postgres_migrations(dsn, migrations_dir=str(directory))
 
 
-def apply_publication_postgres_migrations(dsn: str) -> tuple[str, ...]:
+def apply_publication_postgres_migrations(
+    dsn: str, migration_role: Optional[str] = None,
+) -> tuple[str, ...]:
     """Apply the isolated Module 21 migration set using the shared checksum runner."""
     if not isinstance(dsn, str) or not dsn.strip():
         raise ValueError("an explicit PostgreSQL DSN is required")
     from .onchain_postgres import apply_postgres_migrations
 
     directory = Path(__file__).resolve().parent / "migrations" / "publication_postgresql"
-    return apply_postgres_migrations(dsn, migrations_dir=str(directory))
+    return apply_postgres_migrations(
+        dsn, migrations_dir=str(directory), migration_role=migration_role,
+    )
 
 
 class PostgresPublicationStore:

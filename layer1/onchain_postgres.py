@@ -192,10 +192,23 @@ def _split_sql_statements(source: str) -> tuple[str, ...]:
     return tuple(statements)
 
 
-def apply_postgres_migrations(dsn: str, migrations_dir: Optional[str] = None) -> tuple[str, ...]:
-    """Apply checked-in SQL migrations atomically under a database advisory lock."""
+def apply_postgres_migrations(
+    dsn: str, migrations_dir: Optional[str] = None,
+    migration_role: Optional[str] = None,
+) -> tuple[str, ...]:
+    """Apply checked-in SQL migrations atomically under a database advisory lock.
+
+    When supplied, ``migration_role`` is assumed locally for this transaction so
+    newly created schema objects are owned by the dedicated no-login migrator.
+    The connecting role must already be allowed to SET ROLE to that identifier.
+    """
     if not isinstance(dsn, str) or not dsn.strip():
         raise ValueError("an explicit PostgreSQL DSN is required")
+    if migration_role is not None and (
+        not isinstance(migration_role, str)
+        or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]{0,62}", migration_role) is None
+    ):
+        raise ValueError("migration_role must be a PostgreSQL role identifier")
     psycopg, _ = _driver()
     directory = Path(migrations_dir) if migrations_dir else (
         Path(__file__).resolve().parent / "migrations" / "postgresql"
@@ -207,6 +220,8 @@ def apply_postgres_migrations(dsn: str, migrations_dir: Optional[str] = None) ->
     with psycopg.connect(dsn, autocommit=True) as conn:
         with conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (_MIGRATION_LOCK_ID,))
+            if migration_role is not None:
+                conn.execute(f'SET LOCAL ROLE "{migration_role}"')
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS layer1_schema_migrations (
                     version TEXT PRIMARY KEY,
