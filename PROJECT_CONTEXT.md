@@ -1,3 +1,11 @@
+# 2026-12-02 continuation — documentation reconciliation for XRPL public-provider selection
+
+- Updated `ONCHAIN_INTELLIGENCE.md` provider matrix to show the explicitly selected opt-in `xrplcluster` public endpoint rather than stale Chainstack-only selection. Chainstack remains a separate explicitly selected alternative, not a fallback.
+- Added exact hosted preflight evidence from run `46787546532` and updated master audit Section 442 with the TDD RED/GREEN, hosted run IDs, exact SHA and limitations.
+- No runtime, schema, secret, deployment, provider or publication behavior changed in this documentation-only reconciliation. Module 9 remains NO-GO pending the independent trust, mapping, key custody, operational-budget and runtime-composition gates.
+
+---
+
 # 2026-12-02 hosted acceptance — XRPL selected-provider preflight fixed
 
 - Exact updated code SHA: `6c0dfc12a8d4495339dc07477628d80e04213fc5`; remote branch verified equal. Commit `6c0dfc1` contains the 12-file public XRPL provider/preflight implementation and its regression coverage plus the refreshed project/audit documentation.

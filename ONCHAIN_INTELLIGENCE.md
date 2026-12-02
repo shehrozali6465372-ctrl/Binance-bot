@@ -1,3 +1,10 @@
+## 2026-12-02 — public XRPL provider selection and hosted preflight acceptance
+
+- The explicitly selected XRPL read provider for this continuation is `xrplcluster` at `https://xrplcluster.com/`. It is opt-in and has a distinct provider identity, endpoint profile, receipts and worker scope; it is not an alias or fallback for Chainstack. Chainstack remains an alternative only when explicitly selected and configured.
+- Hosted Module 9 Safe Validation run `46787546532` on code SHA `6c0dfc12a8d4495339dc07477628d80e04213fc5` reports `XRPL_PROVIDER=PASS`, `XRPL_PUBLIC_ENDPOINT=PASS`, `CHAINSTACK_XRPL_ENDPOINT=NOT_REQUIRED`, receipt HMAC keyring/active/trusted IDs PASS, `blocking_settings=[]`, and `CONFIGURED_BUT_NOT_ACTIVATED`. The same run passed **463 mocked Module 9 tests**.
+- This validates environment propagation and constructor-only endpoint profile validation. It does not call the public endpoint or establish its current availability, historical completeness, rate capacity, SLA, authenticity or plan/quota. No live RPC was made.
+- No production runtime activation or deployment is authorized by this configuration result. Verified asset mappings, source authority/freshness, monitored-account seeds/start-ledger approvals, signer custody/rotation, bounded operational budgets, PostgreSQL runtime composition, scheduling/recovery/alert/retention and operator acceptance remain open. Module 9 remains NO-GO.
+
 # Module 9 — Blockchain & On-chain Intelligence
 
 ## Provider decision
@@ -10,7 +17,7 @@ Status: **User-selected providers; implementation remains draft. Live connectivi
 | Ethereum mainnet | Alchemy | Free | eth_getLogs for mapped ERC-20 Transfer events; alchemy_getAssetTransfers remains a scoped summary API | Free-tier eth_getLogs range is at most 10 blocks per request; worker verifies finalized head and canonical headers |
 | Solana mainnet | Alchemy | Free | `getTransactionsForAddress` | Address/token-account scoped; full transaction pages up to 100 |
 | BNB Smart Chain mainnet | Alchemy | Free | `eth_getLogs` + BNB JSON-RPC | Free-tier `eth_getLogs` range is at most 10 blocks per request |
-| XRP Ledger mainnet | Chainstack | Developer Free | XRPL JSON-RPC `account_tx` + exact `ledger` header reads | Account-scoped; fixed validated-ledger ranges; history limited by provider's currently available ledger range |
+| XRP Ledger mainnet | xrplcluster public cluster (opt-in) | Public endpoint; plan/quota not established | XRPL JSON-RPC `account_tx` + exact `ledger` header reads | Account-scoped; fixed validated-ledger ranges; history limited by provider's currently available ledger range; no provider SLA/history completeness guarantee established |
 
 Official provider facts checked on 2026-11-11:
 
