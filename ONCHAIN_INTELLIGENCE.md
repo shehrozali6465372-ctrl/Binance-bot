@@ -1924,3 +1924,11 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 - GitHub PR #14 was re-read: OPEN / DRAFT / UNMERGED, head `c289f4886342551901ac798f592ccdeae924aa3f`. Combined commit status lookup returned no status entries for that SHA; hosted CI is therefore not evidenced by that query.
 - Next safe work: obtain an explicitly approved production-derived disposable Neon branch and exact migration/role rehearsal target; run hosted isolated PostgreSQL acceptance against that disposable target; separately establish owner-approved scratch-disk/backlog/recovery/retention/alert budgets. Do not invent numeric budgets or apply migrations/grants to production.
 - Overall Module 9 status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production DB, schema, role, grant, secret, Render deployment, provider activation, or publication setting was changed.
+
+
+## Hosted acceptance follow-up — 2 December 2026
+
+- After documentation commit `d099366a0ac7f7656e696c16ed4efddd26f966fb`, GitHub Actions completed successfully: Module 9 Safe Validation run **46916181390** and Phase 1 Safety Tests run **46916181460**. The Module 9 mocked job passed compile, fail-closed preflight, runtime configuration audit and the complete mocked provider/worker/receipt/ingestion test set. Phase 1 also passed its isolated ephemeral PostgreSQL target guard and real PostgreSQL adapter/recovery integration step, plus mocked publication safety tests.
+- Additional local role-audit and migration-ledger unit suites: **17 passed, 0 failures**. Combined with the 522 Module 9 workflow tests: **539 local focused tests passed**.
+- These hosted isolated PostgreSQL tests are CI ephemeral-database acceptance only. They do not migrate or accept either Neon production or the older `binance_onchain_test` branch, and do not close the production-derived clone/PITR/role gates.
+- PR #14 remains OPEN / DRAFT / UNMERGED. Production database, schema, role, grants, secrets, Render runtime, provider activation and publication state remain unchanged. Module 9 remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
