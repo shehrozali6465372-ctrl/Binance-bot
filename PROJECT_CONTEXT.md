@@ -9305,3 +9305,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Focused regression suite: 87 passed, 0 failures. Full repository suite: 1,770 passed, 104 skipped, 0 failures using /tmp/binance-w2e-test-venv. compileall and git diff --check passed.
 - Production remains blocked by verified live facts from this checkpoint: production has only the base Module 9 migration in its ledger, zero verified mappings, excess application-role privileges and no dedicated migrator role. Thus this new factory would correctly refuse to construct against the current production database. No ONCHAIN_AGGREGATION_ENABLED=true setting was added anywhere.
 - No production database changes, secret/config changes, Render service/deploy changes, provider calls, worker activation or publisher activation occurred. Overall Module 9 remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## 3 December 2026 — hosted CI acceptance for opt-in aggregation runtime
+
+- Latest application code commit 402d11c4971f56c0b620ef3c85f728c9ac7186e2 is pushed to integration/main-reconciliation-2026-12-03.
+- Hosted push workflow run 47140572112 (Binance CMS Announcement Worker Tests) completed SUCCESS: full mocked Python suite, mocked announcement/SDK contract tests, and isolated PostgreSQL 16 TLS/security integration all passed.
+- Hosted push workflow run 47140572309 (Phase 1 Safety Tests) completed SUCCESS: mocked publication safety tests and isolated PostgreSQL integration acceptance passed.
+- Hosted push workflow run 47140572743 (Module 9 Safe Validation) completed SUCCESS: source compile, fail-closed side-effect-free preflight, settings audit, and mocked provider/worker/receipt/ingestion tests passed. No live provider calls were made by this workflow.
+- These hosted checks supplement the local full-suite result of 1,770 passed, 104 skipped, 0 failures. They do not prove live production Neon schema/roles, Render runtime deployment, provider ingestion or publishing acceptance.
+- PR #27 remains OPEN / DRAFT / UNMERGED. No production deployment, migration, role/secret change, worker activation, or publication was performed.
