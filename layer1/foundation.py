@@ -22,6 +22,14 @@ from urllib.parse import urlparse
 
 
 LAYER1_VERSION = "1.1.0"
+CONTENT_HASH_KINDS = frozenset({
+    "UNSPECIFIED",
+    "CANONICAL_NORMALIZED_PAYLOAD_SHA256",
+    "CANONICAL_SELECTED_PROJECTION_SHA256",
+    "CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+    "LOCAL_ASSERTION_FINGERPRINT_SHA256",
+    "CANONICAL_AGGREGATE_FINGERPRINT_SHA256",
+})
 SCORE_VERSION = "layer1-relevance-v1"
 OFFICIAL_BINANCE_HOSTS = {"binance.com", "www.binance.com", "developers.binance.com"}
 BINANCE_ANNOUNCEMENT_LANDING_URL = "https://www.binance.com/en/support/announcement"
@@ -158,6 +166,69 @@ class RunLease:
             "status": str(row[3] or "MISSING_RUN_RECORD"),
             "config_hash": str(row[4] or ""),
         }
+
+    def recover_interrupted(
+        self, expected_run_id: str, *, process_termination_confirmed: bool,
+        evidence: str, recovered_by: str,
+    ) -> bool:
+        """Manually release a crashed-run lease after an operator confirms process death.
+
+        This never runs automatically and never replays the interrupted pipeline.
+        The exact run ID is required to avoid releasing a newer owner's lease.
+        """
+        if process_termination_confirmed is not True:
+            raise ValueError("process termination confirmation is required")
+        if not isinstance(expected_run_id, str) or not expected_run_id.strip():
+            raise ValueError("expected run ID is required")
+        if not isinstance(evidence, str) or len(evidence.strip()) < 12:
+            raise ValueError("operator recovery evidence must be specific")
+        if not isinstance(recovered_by, str) or not recovered_by.strip():
+            raise ValueError("operator identity is required")
+        if self.run_id == expected_run_id:
+            raise RuntimeError("current process cannot recover its own active run lease")
+
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            lease = self.conn.execute(
+                "SELECT run_id FROM layer1_run_lease WHERE lease_name='agent'"
+            ).fetchone()
+            if lease is None:
+                self.conn.commit()
+                return False
+            if lease[0] != expected_run_id:
+                raise ValueError("active lease does not match the expected run ID")
+            run = self.conn.execute(
+                "SELECT status, summary_json FROM layer1_runs WHERE run_id=?",
+                (expected_run_id,),
+            ).fetchone()
+            if run is None or run[0] != "RUNNING":
+                raise RuntimeError("run record is missing or not RUNNING; refusing recovery")
+            summary = json.loads(run[1]) if run[1] else {}
+            if not isinstance(summary, dict):
+                raise RuntimeError("existing run summary is invalid; refusing recovery")
+            summary["operator_recovery"] = {
+                "recovered_by": recovered_by.strip(),
+                "evidence": evidence.strip(),
+                "process_termination_confirmed": True,
+            }
+            cursor = self.conn.execute(
+                "UPDATE layer1_runs SET finished_at=?, status='INTERRUPTED', summary_json=? "
+                "WHERE run_id=? AND status='RUNNING'",
+                (utc_now(), json.dumps(summary, sort_keys=True, allow_nan=False), expected_run_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError("run state changed during operator recovery")
+            deleted = self.conn.execute(
+                "DELETE FROM layer1_run_lease WHERE lease_name='agent' AND run_id=?",
+                (expected_run_id,),
+            )
+            if deleted.rowcount != 1:
+                raise RuntimeError("run lease ownership changed during operator recovery")
+            self.conn.commit()
+            return True
+        except Exception:
+            self.conn.rollback()
+            raise
 
     def acquire(self, context: RunContext) -> None:
         self.conn.execute("BEGIN IMMEDIATE")
@@ -571,6 +642,9 @@ class ProviderResponse:
     payload: Any
     status_code: int = 200
     headers: Mapping[str, str] = field(default_factory=dict)
+    response_sha256: str = ""
+    retrieved_at: str = ""
+    endpoint: str = ""
 
 
 class ProviderRequestError(RuntimeError):
@@ -612,6 +686,9 @@ class MarketObservation:
     freshness_by_field: Mapping[str, str] = field(default_factory=dict)
     provider_metadata: Mapping[str, Any] = field(default_factory=dict)
     cache_hit: bool = False
+    data_hash_kind: str = "UNSPECIFIED"
+    source_receipt: Optional[Mapping[str, Any]] = None
+    source_receipt_payload: Optional[Mapping[str, Any]] = None
 
     def validate(self) -> None:
         if not all(isinstance(value, str) and value.strip() for value in
@@ -625,6 +702,24 @@ class MarketObservation:
             raise ValueError("market observation metadata fields must be mappings")
         if not isinstance(self.data_hash, str) or not isinstance(self.cache_hit, bool):
             raise ValueError("market observation hash/cache metadata is invalid")
+        if (self.source_receipt is None) != (self.source_receipt_payload is None):
+            raise ValueError("market source receipt and signed payload must be stored together")
+        if self.source_receipt is not None:
+            if not isinstance(self.source_receipt, Mapping) or not isinstance(self.source_receipt_payload, Mapping):
+                raise ValueError("market source receipt fields must be mappings")
+            try:
+                encoded_receipt = json.dumps(dict(self.source_receipt), sort_keys=True, separators=(",", ":"))
+                encoded_payload = json.dumps(dict(self.source_receipt_payload), sort_keys=True, separators=(",", ":"))
+            except (TypeError, ValueError):
+                raise ValueError("market source receipt fields must be JSON-safe") from None
+            if len(encoded_receipt) > 8192 or len(encoded_payload) > 16384:
+                raise ValueError("market source receipt exceeds the persisted size bound")
+        if self.data_hash and not re.fullmatch(r"[0-9a-f]{64}", self.data_hash):
+            raise ValueError("market observation data_hash must be a lowercase SHA-256 digest")
+        if not isinstance(self.data_hash_kind, str) or self.data_hash_kind not in CONTENT_HASH_KINDS:
+            raise ValueError("market observation data_hash_kind is invalid")
+        if not self.data_hash and self.data_hash_kind != "UNSPECIFIED":
+            raise ValueError("market observation hash semantics requires data_hash")
         _parse_time(self.observed_at)
         for timestamp_name in ("published_at", "source_timestamp"):
             timestamp = getattr(self, timestamp_name)
@@ -730,15 +825,18 @@ class MarketAnalysisResult:
 
 class MarketAnalysisEngine:
     """Derive bounded market facts only from comparable, timestamped observations."""
-    ANALYSIS_VERSION = "market-analysis-v1"
+    ANALYSIS_VERSION = "market-analysis-v5"
     WINDOW_TOLERANCE_SECONDS = {"1h": 15 * 60, "24h": 60 * 60}
+    MAX_COMPARISON_SKEW_SECONDS = 5 * 60
+
+    @staticmethod
+    def _fresh_field(item: "MarketObservation", field_name: str) -> bool:
+        return (getattr(item, field_name, None) is not None
+                and item.freshness_by_field.get(field_name) == "FRESH")
 
     @staticmethod
     def _fresh_price(item: "MarketObservation") -> bool:
-        freshness = item.freshness_by_field.get("price")
-        if freshness in {"STALE", "UNKNOWN", "UNAVAILABLE"}:
-            return False
-        return item.price is not None
+        return MarketAnalysisEngine._fresh_field(item, "price")
 
     @staticmethod
     def _return(current: "MarketObservation", history: Sequence["MarketObservation"],
@@ -749,8 +847,7 @@ class MarketAnalysisEngine:
         comparable = []
         for item in history:
             if (item.asset_id != current.asset_id or item.provider != current.provider
-                    or item.currency != current.currency or item.price is None
-                    or item.freshness_by_field.get("price") in {"STALE", "UNKNOWN", "UNAVAILABLE"}):
+                    or item.currency != current.currency or not MarketAnalysisEngine._fresh_price(item)):
                 continue
             item_time = _parse_time(item.source_timestamp or item.published_at or item.observed_at)
             distance = abs((item_time - target).total_seconds())
@@ -794,43 +891,55 @@ class MarketAnalysisEngine:
         else:
             facts.append(f"Calculated 24h price return: {return_24h:.6f}%")
 
-        reported_change = current.change_24h
+        reported_change = current.change_24h if self._fresh_field(current, "change_24h") else None
         if reported_change is not None:
             facts.append(f"provider-reported 24h price change: {float(reported_change):.6f}% (not independently recalculated)")
         else:
-            unknowns.append("Provider-reported 24h price change unavailable")
+            unknowns.append("Provider-reported 24h price change unavailable or not fresh")
         turnover = None
-        if current.volume_24h is not None and current.market_cap is not None and current.market_cap > 0:
+        if (self._fresh_field(current, "volume_24h") and self._fresh_field(current, "market_cap")
+                and current.market_cap > 0):
             turnover = float(current.volume_24h) / float(current.market_cap) * 100.0
             facts.append(f"24h volume-to-market-cap ratio: {turnover:.6f}% (turnover proxy, not relative volume)")
         else:
-            unknowns.append("Volume-to-market-cap ratio unavailable because volume or market cap is missing")
+            unknowns.append("Volume-to-market-cap ratio unavailable because volume or market cap is missing or not fresh")
 
         benchmark_return = None
         relative_return = None
         benchmark_asset_id = None
+        current_quote_time = _parse_time(current.source_timestamp or current.published_at or current.observed_at)
         if benchmark_current is not None:
             if (benchmark_current.asset_id == current.asset_id or benchmark_current.provider != current.provider
                     or benchmark_current.currency != current.currency or not self._fresh_price(benchmark_current)):
                 unknowns.append("Benchmark is not a fresh, distinct asset from the same provider and currency")
             else:
-                benchmark_asset_id = benchmark_current.asset_id
-                benchmark_return = self._return(benchmark_current, benchmark_history, 24)
-                if return_24h is not None and benchmark_return is not None:
-                    relative_return = return_24h - benchmark_return
-                    facts.append(f"24h return relative to {benchmark_asset_id}: {relative_return:.6f} percentage points")
+                benchmark_quote_time = _parse_time(
+                    benchmark_current.source_timestamp or benchmark_current.published_at
+                    or benchmark_current.observed_at
+                )
+                quote_skew = abs((benchmark_quote_time - current_quote_time).total_seconds())
+                if quote_skew > self.MAX_COMPARISON_SKEW_SECONDS:
+                    unknowns.append(
+                        "Benchmark quote timestamp is not aligned with the current asset quote "
+                        f"(maximum skew {self.MAX_COMPARISON_SKEW_SECONDS} seconds)"
+                    )
                 else:
-                    unknowns.append("Comparable 24h asset or benchmark baseline unavailable for relative return")
+                    benchmark_asset_id = benchmark_current.asset_id
+                    benchmark_return = self._return(benchmark_current, benchmark_history, 24)
+                    if return_24h is not None and benchmark_return is not None:
+                        relative_return = return_24h - benchmark_return
+                        facts.append(f"24h return relative to {benchmark_asset_id}: {relative_return:.6f} percentage points")
+                    else:
+                        unknowns.append("Comparable 24h asset or benchmark baseline unavailable for relative return")
         else:
             unknowns.append("No comparable broad-market benchmark observation supplied")
 
-        current_quote_time = _parse_time(current.source_timestamp or current.published_at or current.observed_at)
         comparable_peers = []
         for item in peer_observations:
             peer_time = _parse_time(item.source_timestamp or item.published_at or item.observed_at)
             if (item.asset_id == current.asset_id and item.provider != current.provider
                     and item.currency == current.currency and self._fresh_price(item)
-                    and abs((peer_time - current_quote_time).total_seconds()) <= 300):
+                    and abs((peer_time - current_quote_time).total_seconds()) <= self.MAX_COMPARISON_SKEW_SECONDS):
                 comparable_peers.append(item)
         conflict_inputs = [current, *comparable_peers]
         conflicts = MarketDataIntelligenceEngine.compare_observations(conflict_inputs)
@@ -862,12 +971,21 @@ class MarketAnalysisEngine:
         if current.price is not None:
             facts.append(f"Observed {current.asset_id} price: {float(current.price):.12g} {current.currency}")
         status = "ANALYZED" if not unknowns and not flags else "PARTIAL"
+        # Evidence references are useful lineage labels, but they are optional and
+        # may be absent on otherwise valid observations. Include the complete,
+        # canonicalized input snapshots so distinct analyses can never collide
+        # merely because source hashes were omitted or accidentally repeated.
+        analysis_inputs = [
+            json.dumps(dict(item.__dict__), sort_keys=True, separators=(",", ":"), allow_nan=False)
+            for item in evidence_items
+        ]
         fingerprint = json.dumps({
             "version": self.ANALYSIS_VERSION, "asset_id": current.asset_id,
             "provider": current.provider, "currency": current.currency,
             "observed_at": current.observed_at, "evidence_refs": evidence_refs,
             "benchmark_asset_id": benchmark_asset_id,
-        }, sort_keys=True, separators=(",", ":"))
+            "analysis_inputs": sorted(analysis_inputs),
+        }, sort_keys=True, separators=(",", ":"), allow_nan=False)
         result = MarketAnalysisResult(
             analysis_id=hashlib.sha256(fingerprint.encode()).hexdigest(),
             asset_id=current.asset_id, provider=current.provider, currency=current.currency,
@@ -1042,7 +1160,8 @@ class MarketDataIntelligenceEngine:
             asset_id=identity.asset_id, provider="binance_spot", endpoint=url,
             observed_at=observed_at, price=values["price"], currency=identity.quote_asset,
             change_24h=values["change_24h"], volume_24h=values["volume_24h"],
-            data_hash=data_hash, source_timestamp=source_timestamp,
+            data_hash=data_hash, data_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+            source_timestamp=source_timestamp,
             field_availability=availability, field_provenance=provenance,
             freshness_by_field=freshness, provider_metadata=provider_metadata,
         )
@@ -1053,7 +1172,9 @@ class MarketDataIntelligenceEngine:
 
     def normalize_coingecko_market(self, identity: AssetIdentity, item: Mapping[str, Any],
                                    observed_at: Optional[str] = None, currency: str = "USD",
-                                   provider_metadata: Optional[Mapping[str, Any]] = None) -> MarketObservation:
+                                   provider_metadata: Optional[Mapping[str, Any]] = None,
+                                   source_receipt: Optional[Mapping[str, Any]] = None,
+                                   source_receipt_payload: Optional[Mapping[str, Any]] = None) -> MarketObservation:
         if not isinstance(identity, AssetIdentity) or not identity.asset_id.startswith("coingecko:"):
             raise ValueError("a CoinGecko canonical asset identity is required")
         if not isinstance(item, Mapping) or item.get("id") != identity.asset_id.split(":", 1)[1]:
@@ -1092,19 +1213,23 @@ class MarketDataIntelligenceEngine:
                                     availability, retrieval_time)
         data_hash = hashlib.sha256(json.dumps(item, sort_keys=True, separators=(",", ":"),
                                               allow_nan=False).encode()).hexdigest()
+        endpoint = (provider_metadata or {}).get("response_endpoint", self.COINGECKO_MARKETS_ENDPOINT)
         observation = MarketObservation(
             asset_id=identity.asset_id, provider="coingecko_markets",
-            endpoint=self.COINGECKO_MARKETS_ENDPOINT, observed_at=retrieval_time,
+            endpoint=endpoint, observed_at=retrieval_time,
             price=values["price"], currency=currency, change_24h=values["change_24h"],
             volume_24h=values["volume_24h"], market_cap=values["market_cap"],
             history=history, published_at=source_timestamp, source_timestamp=source_timestamp,
-            data_hash=data_hash, field_availability=availability,
+            data_hash=data_hash, data_hash_kind="CANONICAL_PARSED_PROVIDER_JSON_SHA256",
+            field_availability=availability,
             field_provenance=provenance, freshness_by_field=freshness,
             provider_metadata={
                 **dict(provider_metadata or {}),
                 "history_refresh_interval_seconds": 21600,
                 "history_source_timestamp_available": False,
             },
+            source_receipt=dict(source_receipt) if source_receipt is not None else None,
+            source_receipt_payload=dict(source_receipt_payload) if source_receipt_payload is not None else None,
         )
         observation.validate()
         return observation
@@ -1162,6 +1287,7 @@ class AnnouncementEvidence:
     raw_evidence_ref: str = ""
     revision_correlation_status: str = "STABLE_PROVIDER_ID"
     revision_match_reason: str = "Provider-stable source ID is available for revision ordering."
+    body: str = ""
 
     def __post_init__(self) -> None:
         # The CMS worker's source_id is a local SHA-256 fingerprint of
@@ -1198,6 +1324,8 @@ class AnnouncementEvidence:
             raise ValueError("announcement identity/publisher/title/source URL missing")
         if self.publisher.strip().casefold() != "binance":
             raise ValueError("announcement publisher does not match the approved Binance source")
+        if not isinstance(self.body, str):
+            raise ValueError("announcement body must be text")
         parsed_url = urlparse(self.source_url)
         host = (parsed_url.hostname or "").lower()
         if (
@@ -1324,6 +1452,10 @@ class TrendSignal:
     asset_ids: tuple[str, ...] = ()
     source_item_id: str = ""
     content_hash: str = ""
+    content_hash_kind: str = "UNSPECIFIED"
+    source_endpoint: str = ""
+    source_receipt: Optional[Mapping[str, Any]] = None
+    source_receipt_payload: Optional[Mapping[str, Any]] = None
 
     def validate(self) -> None:
         if not isinstance(self.topic, str) or not self.topic.strip() or not isinstance(self.source, str) or not self.source.strip():
@@ -1346,6 +1478,24 @@ class TrendSignal:
             or not re.fullmatch(r"[0-9a-f]{64}", self.content_hash)
         ):
             raise ValueError("trend content_hash must be a lowercase SHA-256 hex digest")
+        if not isinstance(self.content_hash_kind, str) or self.content_hash_kind not in CONTENT_HASH_KINDS:
+            raise ValueError("trend content_hash_kind is invalid")
+        if not isinstance(self.source_endpoint, str):
+            raise ValueError("trend source endpoint must be text")
+        if not self.content_hash and self.content_hash_kind != "UNSPECIFIED":
+            raise ValueError("trend hash semantics requires content_hash")
+        if (self.source_receipt is None) != (self.source_receipt_payload is None):
+            raise ValueError("trend source receipt and signed payload must be stored together")
+        if self.source_receipt is not None:
+            if not isinstance(self.source_receipt, Mapping) or not isinstance(self.source_receipt_payload, Mapping):
+                raise ValueError("trend source receipt fields must be mappings")
+            try:
+                encoded_receipt = json.dumps(dict(self.source_receipt), sort_keys=True, separators=(",", ":"))
+                encoded_payload = json.dumps(dict(self.source_receipt_payload), sort_keys=True, separators=(",", ":"))
+            except (TypeError, ValueError):
+                raise ValueError("trend source receipt fields must be JSON-safe") from None
+            if len(encoded_receipt) > 8192 or len(encoded_payload) > 16384:
+                raise ValueError("trend source receipt exceeds the persisted size bound")
 
 
 @dataclass(frozen=True)
@@ -1820,6 +1970,50 @@ class Layer1Store:
             if currency is None or observation.currency == currency:
                 observations.append(observation)
         return observations
+
+    def iter_announcement_revisions(self) -> tuple[AnnouncementEvidence, ...]:
+        """Return every persisted source revision in deterministic lineage order."""
+        rows = self.conn.execute(
+            "SELECT payload_json FROM layer1_announcement_revisions "
+            "ORDER BY source_id, first_seen_at, revision_key"
+        ).fetchall()
+        records = []
+        for (payload,) in rows:
+            decoded = json.loads(payload)
+            decoded["asset_ids"] = tuple(decoded.get("asset_ids") or ())
+            record = AnnouncementEvidence(**decoded)
+            record.validate()
+            records.append(record)
+        return tuple(records)
+
+    def iter_market_observations(self) -> tuple[MarketObservation, ...]:
+        """Return persisted market observations in stable chronological order."""
+        rows = self.conn.execute(
+            "SELECT payload_json FROM layer1_market_observations "
+            "ORDER BY observed_at, provider, observation_key"
+        ).fetchall()
+        records = []
+        for (payload,) in rows:
+            decoded = json.loads(payload)
+            decoded["history"] = tuple(decoded.get("history") or ())
+            record = MarketObservation(**decoded)
+            record.validate()
+            records.append(record)
+        return tuple(records)
+
+    def iter_trend_signals(self) -> tuple[TrendSignal, ...]:
+        """Return persisted trend signals in stable chronological order."""
+        rows = self.conn.execute(
+            "SELECT payload_json FROM layer1_trend_signals ORDER BY observed_at, signal_key"
+        ).fetchall()
+        records = []
+        for (payload,) in rows:
+            decoded = json.loads(payload)
+            decoded["asset_ids"] = tuple(decoded.get("asset_ids") or ())
+            record = TrendSignal(**decoded)
+            record.validate()
+            records.append(record)
+        return tuple(records)
 
     def save_market_analysis(self, result: MarketAnalysisResult) -> None:
         result.validate()

@@ -63,6 +63,24 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertTrue(any("provider-reported" in fact for fact in result.facts))
         self.assertEqual(result.hypotheses, ())
 
+    def test_current_price_requires_explicit_freshness_attestation(self):
+        current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 110)
+        unclassified = MarketObservation(**{**current.__dict__, "freshness_by_field": {}})
+        with self.assertRaisesRegex(ValueError, "not fresh"):
+            self.engine.analyze(unclassified, [])
+
+    def test_missing_freshness_history_is_not_used_as_a_return_baseline(self):
+        current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 110)
+        baseline = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", self.now - timedelta(hours=24), 100,
+        )
+        unknown_baseline = MarketObservation(**{
+            **baseline.__dict__, "freshness_by_field": {},
+        })
+        result = self.engine.analyze(current, [unknown_baseline])
+        self.assertIsNone(result.return_24h_pct)
+        self.assertIn("HISTORY_BASELINE_24H_UNAVAILABLE", result.quality_flags)
+
     def test_untimestamped_sparkline_is_not_used_as_historical_price_series(self):
         current = market_observation(
             "coingecko:bitcoin", "coingecko_markets", self.now, 110,
@@ -73,6 +91,32 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertIsNone(result.return_24h_pct)
         self.assertIn("HISTORY_BASELINE_24H_UNAVAILABLE", result.quality_flags)
         self.assertTrue(any("timestamped" in item for item in result.unknowns))
+
+    def test_stale_change_and_volume_fields_are_not_reported_as_current_facts(self):
+        current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 110)
+        stale_fields = MarketObservation(**{
+            **current.__dict__,
+            "freshness_by_field": {
+                **current.freshness_by_field,
+                "change_24h": "STALE",
+                "volume_24h": "UNKNOWN",
+            },
+        })
+        result = self.engine.analyze(stale_fields, [])
+        self.assertIsNone(result.provider_reported_change_24h_pct)
+        self.assertIsNone(result.volume_to_market_cap_ratio_pct)
+        self.assertTrue(any("change" in item.lower() and "fresh" in item.lower() for item in result.unknowns))
+        self.assertTrue(any("volume" in item.lower() and "fresh" in item.lower() for item in result.unknowns))
+
+    def test_stale_market_cap_is_not_used_in_turnover_proxy(self):
+        current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 110)
+        stale_cap = MarketObservation(**{
+            **current.__dict__,
+            "freshness_by_field": {**current.freshness_by_field, "market_cap": "STALE"},
+        })
+        result = self.engine.analyze(stale_cap, [])
+        self.assertIsNone(result.volume_to_market_cap_ratio_pct)
+        self.assertTrue(any("market cap" in item.lower() and "fresh" in item.lower() for item in result.unknowns))
 
     def test_benchmark_relative_change_uses_same_provider_currency_and_window(self):
         current = market_observation("coingecko:ethereum", "coingecko_markets", self.now, 110)
@@ -90,6 +134,27 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertAlmostEqual(result.benchmark_return_24h_pct, 5.0)
         self.assertAlmostEqual(result.benchmark_relative_24h_pct, 5.0)
         self.assertEqual(result.benchmark_asset_id, "coingecko:bitcoin")
+
+    def test_benchmark_relative_return_rejects_misaligned_quote_timestamps(self):
+        current = market_observation("coingecko:ethereum", "coingecko_markets", self.now, 110)
+        asset_baseline = market_observation(
+            "coingecko:ethereum", "coingecko_markets", self.now - timedelta(hours=24), 100,
+        )
+        benchmark_time = self.now - timedelta(hours=1)
+        benchmark_current = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", benchmark_time, 105,
+        )
+        benchmark_baseline = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", benchmark_time - timedelta(hours=24), 100,
+        )
+        result = self.engine.analyze(
+            current, [asset_baseline, current], benchmark_current=benchmark_current,
+            benchmark_history=[benchmark_baseline, benchmark_current],
+        )
+        self.assertIsNone(result.benchmark_return_24h_pct)
+        self.assertIsNone(result.benchmark_relative_24h_pct)
+        self.assertIsNone(result.benchmark_asset_id)
+        self.assertTrue(any("timestamp" in item.lower() for item in result.unknowns))
 
     def test_provider_conflict_is_detected_only_for_same_asset_and_currency(self):
         current = market_observation("coingecko:bitcoin", "coingecko_markets", self.now, 100)
@@ -134,6 +199,18 @@ class MarketAnalysisTests(unittest.TestCase):
         self.assertIsNone(result.benchmark_relative_24h_pct)
         self.assertEqual(result.hypotheses, ())
         self.assertEqual(result.status, "PARTIAL")
+
+    def test_analysis_id_changes_when_market_values_change_without_source_hashes(self):
+        first = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", self.now, 100.0, data_hash="",
+        )
+        second = market_observation(
+            "coingecko:bitcoin", "coingecko_markets", self.now, 125.0, data_hash="",
+        )
+        first_result = self.engine.analyze(first, [])
+        second_result = self.engine.analyze(second, [])
+        self.assertNotEqual(first_result.analysis_id, second_result.analysis_id)
+        self.assertNotEqual(first_result.facts, second_result.facts)
 
     def test_store_round_trips_timestamped_history_and_analysis(self):
         store = Layer1Store(":memory:")

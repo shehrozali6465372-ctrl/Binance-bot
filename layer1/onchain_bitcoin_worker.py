@@ -7,21 +7,33 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Callable
 
-from .onchain import OnChainAssetMapping, OnChainStore
-from .onchain_ingestion import OnChainIngestionStore, normalize_bitcoin_transaction_outputs
-from .onchain_providers import BitcoinAddressTransaction, ProviderTransportError, retry_provider_operation
+from .onchain import OnChainAssetMapping
+from .onchain_ingestion import OnChainFinalitySnapshot, normalize_bitcoin_transaction_outputs
+from .onchain_providers import (
+    BitcoinAddressTransaction, ProviderTransportError, retry_provider_operation,
+    _is_valid_bitcoin_mainnet_address,
+    _capture_provider_run_receipts, drain_provider_run_receipts,
+    include_provider_receipts_in_current_scope,
+)
+from .onchain_evm_store import OnChainIngestionStoreAdapter, OnChainMappingStoreAdapter
+from .onchain_worker_budget import OnChainWorkerBudgetMixin
+from .onchain_protocols import (
+    OnChainIngestionStoreProtocol, OnChainMappingStoreProtocol,
+    require_ingestion_store, require_mapping_store,
+)
 
 
 _RETRYABLE = {"TIMEOUT", "NETWORK_ERROR", "RATE_LIMITED"}
 
 
-class BitcoinAddressIngestionWorker:
+class BitcoinAddressIngestionWorker(OnChainWorkerBudgetMixin):
     def __init__(
-        self, provider, mapping_store: OnChainStore,
-        ingestion_store: OnChainIngestionStore, *,
+        self, provider, mapping_store: OnChainMappingStoreProtocol,
+        ingestion_store: OnChainIngestionStoreProtocol, *,
         monitored_addresses: dict[str, tuple[str, ...]],
         start_blocks: dict[str, int],
         minimum_confirmations: int,
@@ -29,11 +41,16 @@ class BitcoinAddressIngestionWorker:
         page_size: int,
         reorg_lookback_blocks: int,
         retry_attempts: int = 3,
+        worker_lease_store=None, worker_id: str | None = None,
+        lease_seconds: float | None = None,
+        max_scopes_per_run: int | None = None,
+        max_provider_requests_per_run: int | None = None,
+        max_runtime_seconds: float | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
-        if not isinstance(mapping_store, OnChainStore) or not isinstance(ingestion_store, OnChainIngestionStore):
-            raise ValueError("worker requires the existing mapping and ingestion stores")
+        require_mapping_store(mapping_store)
+        require_ingestion_store(ingestion_store)
         if not isinstance(monitored_addresses, dict) or not monitored_addresses:
             raise ValueError("explicit monitored address seeds are required")
         if not isinstance(start_blocks, dict) or not start_blocks:
@@ -51,15 +68,27 @@ class BitcoinAddressIngestionWorker:
         for mapping_id, addresses in monitored_addresses.items():
             if (not isinstance(mapping_id, str) or not mapping_id.strip()
                     or not isinstance(addresses, (tuple, list)) or not addresses
-                    or any(not isinstance(a, str) or not a.strip() or any(c.isspace() for c in a) for a in addresses)
+                    or any(not _is_valid_bitcoin_mainnet_address(a) for a in addresses)
                     or len(set(addresses)) != len(addresses)):
-                raise ValueError("each mapping requires unique, explicit non-empty monitored address seeds")
+                raise ValueError("each mapping requires unique, checksum-valid Bitcoin mainnet address seeds")
         for mapping_id, height in start_blocks.items():
             if not isinstance(mapping_id, str) or not mapping_id.strip() or isinstance(height, bool) or not isinstance(height, int) or height < 0:
                 raise ValueError("start block mapping IDs and heights are invalid")
         if set(monitored_addresses) != set(start_blocks):
             raise ValueError("monitored address seeds and explicit start blocks must cover the same mapping IDs")
-        self.provider, self.mapping_store, self.ingestion_store = provider, mapping_store, ingestion_store
+        self.provider = provider
+        self.mapping_store = OnChainMappingStoreAdapter(mapping_store)
+        self.ingestion_store = OnChainIngestionStoreAdapter(
+            ingestion_store, lease_store=worker_lease_store,
+            worker_id=worker_id, lease_seconds=lease_seconds,
+        )
+        self._active_scope_identity = None
+        self._configure_worker_budgets(
+            max_scopes_per_run=max_scopes_per_run,
+            max_provider_requests_per_run=max_provider_requests_per_run,
+            max_runtime_seconds=max_runtime_seconds,
+        )
+        self.ingestion_store.before_mutation = self._check_worker_runtime_budget
         self.monitored_addresses = {key: tuple(value) for key, value in monitored_addresses.items()}
         self.start_blocks = dict(start_blocks)
         self.minimum_confirmations = minimum_confirmations
@@ -68,9 +97,7 @@ class BitcoinAddressIngestionWorker:
         self.sleep, self.clock = sleep, clock
 
     def _retry(self, operation):
-        return retry_provider_operation(
-            operation, attempts=self.retry_attempts, sleep=self.sleep,
-        )
+        return self._retry_with_worker_budget(operation)
 
     @staticmethod
     def _validate_mapping(mapping: OnChainAssetMapping):
@@ -90,8 +117,12 @@ class BitcoinAddressIngestionWorker:
                 or header.get("number") != height
                 or not isinstance(header.get("hash"), str)
                 or re.fullmatch(r"[0-9a-fA-F]{64}", header["hash"]) is None
+                or (height == 0 and header.get("previous_block_hash") is not None)
+                or (height > 0 and (not isinstance(header.get("previous_block_hash"), str)
+                    or re.fullmatch(r"[0-9a-f]{64}", header["previous_block_hash"]) is None))
                 or isinstance(header.get("timestamp"), bool)
-                or not isinstance(header.get("timestamp"), int) or header["timestamp"] <= 0):
+                or not isinstance(header.get("timestamp"), int)
+                or not 1 <= header["timestamp"] <= 0xFFFFFFFF):
             raise ProviderTransportError("INVALID_PROVIDER_DATA", "Bitcoin provider returned a malformed canonical block header")
         return header
 
@@ -110,30 +141,60 @@ class BitcoinAddressIngestionWorker:
             if stored.lower() != header["hash"].lower():
                 detected += 1
                 tombstoned += self.ingestion_store.reconcile_block(
-                    "bitcoin-mainnet", height, header["hash"].lower(), provider="alchemy", scope=scope)
+                    "bitcoin-mainnet", height, header["hash"].lower(), provider="alchemy", scope=scope,
+                    expected_stored_hash=stored)
                 if earliest is None:
                     earliest = height
         return tombstoned, earliest, detected
 
+    def _finalize_page_acceptances(self, summary: dict) -> None:
+        self._check_worker_runtime_budget()
+        result = self.mapping_store.engine.sign_pending_ingestion_pages(self.ingestion_store.raw_store)
+        summary["page_acceptances_signed"] = result["signed"]
+        summary["page_acceptances_pending"] = result["pending"]
+        summary["page_acceptances_rejected"] = result["rejected"]
+
+    @_capture_provider_run_receipts
     def run_once(self) -> dict:
-        mappings = self.mapping_store.list_verified_mappings("bitcoin-mainnet")
+        self._begin_worker_run()
+        try:
+            return self._finish_worker_summary(self._run_once())
+        finally:
+            self.ingestion_store.release_leases()
+
+    def _run_once(self) -> dict:
+        mappings = self.mapping_store.iter_verified_mappings("bitcoin-mainnet")
         summary = {"mappings": 0, "addresses": 0, "blocks_scanned": 0,
-                   "events_inserted": 0, "duplicates": 0, "tombstoned": 0,
+                   "events_inserted": 0, "transactions_skipped_orphaned": 0,
+                   "duplicates": 0, "tombstoned": 0,
                    "reorg_blocks_detected": 0, "reorg_events_tombstoned": 0,
                    "pages_committed": 0, "checkpoints_advanced": 0}
+        summary.update({"page_acceptances_signed": 0, "page_acceptances_pending": 0,
+                        "page_acceptances_rejected": 0})
         for mapping in mappings:
+            drain_provider_run_receipts()  # discard any uncommitted evidence from a prior mapping
             self._validate_mapping(mapping)
             if mapping.mapping_id not in self.start_blocks or mapping.mapping_id not in self.monitored_addresses:
                 raise ValueError(f"verified Bitcoin mapping {mapping.mapping_id} has no explicit seed/start block")
             summary["mappings"] += 1
+            discovery_scope = ("bitcoin-mainnet", "alchemy", "network:discovery:tip")
+            self._active_scope_identity = discovery_scope
+            self._ensure_worker_scope_lease(discovery_scope, monitored_scope=False)
             tip = self._retry(self.provider.fetch_bitcoin_tip_height)
+            tip_receipts = drain_provider_run_receipts()
             if isinstance(tip, bool) or not isinstance(tip, int) or tip <= 0:
                 raise ProviderTransportError("INVALID_PROVIDER_DATA", "Bitcoin tip height is invalid")
             # A transaction at height H has tip-H+1 confirmations.
             safe_height = tip - self.minimum_confirmations + 1
+            self.ingestion_store.release_scope_lease(discovery_scope)
+            self._active_scope_identity = None
             for address in self.monitored_addresses[mapping.mapping_id]:
+                drain_provider_run_receipts()  # isolate the next address scope
+                include_provider_receipts_in_current_scope(tip_receipts)
                 summary["addresses"] += 1
                 cursor_key, scope = self._cursor_key(address), f"address:{address}"
+                self._active_scope_identity = ("bitcoin-mainnet", "alchemy", scope)
+                self._ensure_worker_scope_lease(self._active_scope_identity)
                 initial = self.start_blocks[mapping.mapping_id]
                 cursor = self.ingestion_store.get_checkpoint(cursor_key)
                 if cursor is None:
@@ -141,16 +202,41 @@ class BitcoinAddressIngestionWorker:
                     page_number = 1
                     range_start = range_end = None
                 else:
-                    if not isinstance(cursor, dict) or isinstance(cursor.get("next_block"), bool) or not isinstance(cursor.get("next_block"), int):
+                    if (not isinstance(cursor, dict)
+                            or cursor.get("mapping_id") != mapping.mapping_id
+                            or cursor.get("network_id") != "bitcoin-mainnet"
+                            or cursor.get("address") != address
+                            or isinstance(cursor.get("minimum_confirmations"), bool)
+                            or not isinstance(cursor.get("minimum_confirmations"), int)
+                            or cursor.get("minimum_confirmations") != self.minimum_confirmations
+                            or isinstance(cursor.get("next_block"), bool)
+                            or not isinstance(cursor.get("next_block"), int)
+                            or cursor.get("next_block") < initial
+                            or isinstance(cursor.get("observed_tip_height"), bool)
+                            or not isinstance(cursor.get("observed_tip_height"), int)
+                            or cursor.get("observed_tip_height") <= 0
+                            or isinstance(cursor.get("total_pages"), bool)
+                            or not isinstance(cursor.get("total_pages"), int)
+                            or cursor.get("total_pages") < 0):
                         raise ValueError("stored Bitcoin checkpoint is malformed")
                     next_block = cursor["next_block"]
                     range_start, range_end = cursor.get("from_block"), cursor.get("to_block")
                     page_number = cursor.get("page", 1)
-                    if range_start is not None and (
+                    total_pages = cursor.get("total_pages")
+                    if range_start is None:
+                        if (range_end is not None or page_number != 1
+                                or isinstance(page_number, bool)
+                                or not isinstance(page_number, int)):
+                            raise ValueError("stored Bitcoin page checkpoint is malformed")
+                    elif (
                         isinstance(range_start, bool) or not isinstance(range_start, int)
                         or isinstance(range_end, bool) or not isinstance(range_end, int)
-                        or not range_start <= range_end or isinstance(page_number, bool)
-                        or not isinstance(page_number, int) or page_number < 1
+                        or not initial <= range_start <= next_block <= range_end
+                        or range_end - range_start + 1 > self.max_blocks_per_run
+                        or isinstance(page_number, bool) or not isinstance(page_number, int)
+                        or page_number < 2
+                        or isinstance(total_pages, bool) or not isinstance(total_pages, int)
+                        or total_pages < page_number
                     ):
                         raise ValueError("stored Bitcoin page checkpoint is malformed")
                 reorg_tombstones, rewind, reorg_blocks = self._reconcile(address, next_block, initial)
@@ -158,7 +244,13 @@ class BitcoinAddressIngestionWorker:
                 summary["reorg_blocks_detected"] += reorg_blocks
                 if rewind is not None:
                     next_block, range_start, range_end, page_number = rewind, None, None, 1
-                    rewind_cursor = {"next_block": rewind, "reorg_rewind": True}
+                    rewind_cursor = {
+                        "mapping_id": mapping.mapping_id, "network_id": "bitcoin-mainnet",
+                        "address": address, "next_block": rewind,
+                        "minimum_confirmations": self.minimum_confirmations,
+                        "observed_tip_height": tip, "total_pages": 0,
+                        "reorg_rewind": True,
+                    }
                     self.ingestion_store.commit_page(
                         cursor_key, rewind_cursor, (), expected_cursor=cursor,
                         scope_identity=("bitcoin-mainnet", "alchemy", scope))
@@ -169,7 +261,27 @@ class BitcoinAddressIngestionWorker:
                     range_start = next_block
                     range_end = min(safe_height, range_start + self.max_blocks_per_run - 1)
                     page_number = 1
+                # A resumed fixed range may have been selected under an older,
+                # higher tip. Do not continue its page offset or persist headers
+                # until the current tip again satisfies the confirmation policy.
+                if range_end > safe_height:
+                    continue
                 headers = {height: self._header(height) for height in range(range_start, range_end + 1)}
+                previous_header_hash = None
+                if range_start > 0:
+                    # The configured scan start is not itself a canonical trust
+                    # anchor: bind its parent to the independently fetched prior
+                    # header on first ingestion as well as on resumed ranges.
+                    previous_header_hash = self._header(range_start - 1)["hash"].lower()
+                for height in range(range_start, range_end + 1):
+                    header = headers[height]
+                    if (previous_header_hash is not None
+                            and header["previous_block_hash"] != previous_header_hash):
+                        raise ProviderTransportError(
+                            "BITCOIN_PARENT_HASH_MISMATCH",
+                            "Bitcoin block previousblockhash does not match the preceding fetched block hash",
+                        )
+                    previous_header_hash = header["hash"].lower()
                 # A page-level restart may resume inside a range that itself was
                 # reorganized. Reconcile its already-journaled headers before
                 # trusting the saved page number; if any changed, replay page 1.
@@ -181,7 +293,7 @@ class BitcoinAddressIngestionWorker:
                         summary["reorg_blocks_detected"] += 1
                         summary["reorg_events_tombstoned"] += self.ingestion_store.reconcile_block(
                             "bitcoin-mainnet", height, header["hash"].lower(),
-                            provider="alchemy", scope=scope)
+                            provider="alchemy", scope=scope, expected_stored_hash=prior_hash)
                         active_range_changed = True
                 if active_range_changed:
                     page_number = 1
@@ -207,9 +319,15 @@ class BitcoinAddressIngestionWorker:
                         or getattr(page, "page_number", None) != page_number
                         or isinstance(total_pages, bool) or not isinstance(total_pages, int)
                         or total_pages < 0 or page_number > max(total_pages, 1)
+                        or (total_pages == 0 and bool(records))
                         or (getattr(page, "next_cursor", None) is not None) != (page_number < total_pages)
                         or (page_number < total_pages and getattr(page, "next_cursor", None) != page_number + 1)):
                     raise ProviderTransportError("INVALID_PROVIDER_DATA", "Bitcoin address-history page is malformed or outside the requested address/page scope")
+                if len(records) > self.page_size:
+                    raise ProviderTransportError(
+                        "PAGE_LIMIT_EXCEEDED",
+                        "Bitcoin provider returned more transactions than the configured page size",
+                    )
                 normalized = []
                 observed = self.clock()
                 if observed.tzinfo is None or observed.utcoffset() is None:
@@ -218,17 +336,55 @@ class BitcoinAddressIngestionWorker:
                 for record in records:
                     if not isinstance(record, BitcoinAddressTransaction):
                         raise ProviderTransportError("INVALID_PROVIDER_DATA", "Bitcoin address-history page contains a malformed transaction")
-                    if (record.block_height is None or not range_start <= record.block_height <= range_end
+                    if record.finality == "ORPHANED":
+                        summary["transactions_skipped_orphaned"] += 1
+                        continue
+                    if (
+                        record.finality != "CONFIRMED"
+                        or not isinstance(record.txid, str)
+                        or re.fullmatch(r"[0-9a-fA-F]{64}", record.txid) is None
+                        or isinstance(record.block_height, bool)
+                        or not isinstance(record.block_height, int)
+                        or record.block_height <= 0
+                        or not isinstance(record.block_hash, str)
+                        or re.fullmatch(r"[0-9a-fA-F]{64}", record.block_hash) is None
+                        or isinstance(record.block_time, bool)
+                        or not isinstance(record.block_time, int)
+                        or record.block_time <= 0
+                        or isinstance(record.confirmations, bool)
+                        or not isinstance(record.confirmations, int)
+                    ):
+                        raise ProviderTransportError(
+                            "INVALID_PROVIDER_DATA",
+                            "confirmed Bitcoin address-history record has malformed transaction/block identity",
+                        )
+                    if (not range_start <= record.block_height <= range_end
                             or record.confirmations < self.minimum_confirmations):
                         raise ProviderTransportError("BITCOIN_CONFIRMATIONS_INSUFFICIENT", "Bitcoin page contains a transaction outside the fixed range or below the configured confirmation threshold")
                     header = headers[record.block_height]
+                    if record.block_hash.lower() != header["hash"].lower():
+                        raise ProviderTransportError(
+                            "BITCOIN_BLOCK_HASH_MISMATCH",
+                            "Bitcoin address-history blockHash does not match the independently fetched canonical header",
+                        )
+                    if record.block_time != header["timestamp"]:
+                        raise ProviderTransportError(
+                            "BITCOIN_BLOCK_TIME_MISMATCH",
+                            "Bitcoin address-history blockTime does not match the independently fetched canonical header",
+                        )
                     detail = self._retry(lambda txid=record.txid: self.provider.fetch_bitcoin_transaction(txid))
                     block_time = datetime.fromtimestamp(header["timestamp"], timezone.utc).isoformat()
-                    normalized.extend(normalize_bitcoin_transaction_outputs(
-                        record, detail, asset_id=mapping.asset_id, mapping_id=mapping.mapping_id,
-                        monitored_address=address, canonical_block_hash=header["hash"],
-                        block_time=block_time, observed_at=observed_at,
-                        minimum_confirmations=self.minimum_confirmations))
+                    normalized.extend(
+                        replace(event, finality_snapshot=OnChainFinalitySnapshot(
+                            version=1, network_id="bitcoin-mainnet", status="CONFIRMED",
+                            reference=f"confirmations-policy:min={self.minimum_confirmations}",
+                        ))
+                        for event in normalize_bitcoin_transaction_outputs(
+                            record, detail, asset_id=mapping.asset_id, mapping_id=mapping.mapping_id,
+                            monitored_address=address, canonical_block_hash=header["hash"],
+                            block_time=block_time, observed_at=observed_at,
+                            minimum_confirmations=self.minimum_confirmations)
+                    )
                 has_more = page_number < total_pages
                 next_cursor = {
                     "mapping_id": mapping.mapping_id, "network_id": "bitcoin-mainnet",
@@ -238,6 +394,7 @@ class BitcoinAddressIngestionWorker:
                     "page": page_number + 1 if has_more else 1,
                     "total_pages": total_pages, "next_block": range_start if has_more else range_end + 1,
                     "minimum_confirmations": self.minimum_confirmations,
+                    "observed_tip_height": tip,
                 }
                 blocks = tuple({
                     "network_id": "bitcoin-mainnet", "provider": "alchemy", "scope": scope,
@@ -247,7 +404,8 @@ class BitcoinAddressIngestionWorker:
                 committed = self.ingestion_store.commit_page(
                     cursor_key, next_cursor, normalized, allow_recanonicalized=True,
                     canonical_blocks=blocks, expected_cursor=cursor,
-                    scope_identity=("bitcoin-mainnet", "alchemy", scope))
+                    scope_identity=("bitcoin-mainnet", "alchemy", scope),
+                    provider_receipts=drain_provider_run_receipts())
                 cursor = next_cursor
                 summary["events_inserted"] += committed["inserted"]
                 summary["duplicates"] += committed["duplicates"]
@@ -255,4 +413,5 @@ class BitcoinAddressIngestionWorker:
                 summary["blocks_scanned"] += len(headers)
                 summary["pages_committed"] += 1
                 summary["checkpoints_advanced"] += 1
+        self._finalize_page_acceptances(summary)
         return summary

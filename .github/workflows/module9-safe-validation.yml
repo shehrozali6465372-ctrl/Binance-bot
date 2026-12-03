@@ -1,0 +1,90 @@
+name: Module 9 Safe Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["layer-1/module9-onchain-continuation"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: module9-safe-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mocked-module9-validation:
+    name: Mocked Module 9 validation (no live providers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      ALCHEMY_API_KEY: ${{ secrets.ALCHEMY_API_KEY }}
+      XRPL_PROVIDER: ${{ vars.XRPL_PROVIDER || 'chainstack' }}
+      CHAINSTACK_XRPL_ENDPOINT: ${{ secrets.CHAINSTACK_XRPL_ENDPOINT }}
+      XRPL_PUBLIC_ENDPOINT: ${{ vars.XRPL_PUBLIC_ENDPOINT || secrets.XRPL_PUBLIC_ENDPOINT }}
+      ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES: "8388608" # Owner-approved 8 MiB cap; not a secret.
+      ONCHAIN_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.ONCHAIN_RECEIPT_HMAC_KEYRING_JSON }}
+      ONCHAIN_RECEIPT_ACTIVE_KEY_ID: ${{ vars.ONCHAIN_RECEIPT_ACTIVE_KEY_ID || secrets.ONCHAIN_RECEIPT_ACTIVE_KEY_ID }}
+      ONCHAIN_RECEIPT_TRUSTED_KEY_IDS: ${{ vars.ONCHAIN_RECEIPT_TRUSTED_KEY_IDS || secrets.ONCHAIN_RECEIPT_TRUSTED_KEY_IDS }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: |
+          python -m pip install --disable-pip-version-check Pillow
+          python -m pip install --disable-pip-version-check -r requirements-onchain-postgres.txt
+      - name: Compile Module 9 sources
+        run: python -m compileall -q layer1 scripts/preflight_onchain_runtime.py scripts/run_onchain_worker.py
+      - name: Assert isolated preflight is fail-closed and side-effect-free
+        run: |
+          env -u ALCHEMY_API_KEY \
+              -u XRPL_PROVIDER \
+              -u CHAINSTACK_XRPL_ENDPOINT \
+              -u XRPL_PUBLIC_ENDPOINT \
+              -u ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES \
+              -u ONCHAIN_RECEIPT_HMAC_KEYRING_JSON \
+              -u ONCHAIN_RECEIPT_ACTIVE_KEY_ID \
+              -u ONCHAIN_RECEIPT_TRUSTED_KEY_IDS \
+              python - <<'PY'
+          from scripts.preflight_onchain_runtime import audit_onchain_runtime_config
+
+          report = audit_onchain_runtime_config({})
+          assert report["status"] == "BLOCKED", report["status"]
+          assert all(value in {"NOT_CONFIGURED", "NOT_REQUIRED"} for value in report["checks"].values())
+          assert report["side_effects"] == {
+              "provider_calls": 0,
+              "database_connections": 0,
+              "writes": 0,
+          }
+          assert report["runtime_activation"] == "NOT_VERIFIED"
+          print("Fail-closed preflight: PASS (zero provider calls, DB connections, writes)")
+          PY
+      - name: Audit configured GitHub Actions runtime settings (values never printed)
+        continue-on-error: true
+        run: python scripts/preflight_onchain_runtime.py
+      - name: Run mocked Module 9 provider, worker, receipt and ingestion tests
+        run: >-
+          python -m unittest -v
+          tests.test_onchain_runtime_preflight
+          tests.test_onchain_providers
+          tests.test_onchain_bitcoin_worker
+          tests.test_onchain_evm_worker
+          tests.test_onchain_solana_worker
+          tests.test_onchain_xrpl_worker
+          tests.test_onchain_ingestion
+          tests.test_onchain_aggregation
+          tests.test_onchain_postgres.PostgresAdapterContractTests
+          tests.test_onchain_acceptance_receipts
+          tests.test_onchain_receipt_config
+          tests.test_onchain_store_protocols
+          tests.test_onchain_worker_leases
+          tests.test_onchain_chain_store_adapters
+          tests.test_onchain_worker_runtime
+          tests.test_onchain_worker_budget
+          tests.test_onchain_provider_quota
+          tests.test_onchain_provider_request_rate
