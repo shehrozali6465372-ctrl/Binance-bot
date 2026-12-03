@@ -2019,6 +2019,11 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 - Production `aggregate_store()` now shares one `AggregationScratchBudget` between its signed-page event-key index and event spool. The two SQLite databases share one temporary root; the budget counts all files there and recalculates SQLite `max_page_count` before writes based on remaining combined capacity. Exhaustion fails closed.
 - Production opt-in runtime requires `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES`, an owner-selected positive integer parsed before DSN/database/migration/role setup. No default or numeric cap is invented.
 - Fingerprint generation no longer creates a third tempfile; it streams canonical JSON bytes into SHA-256 and preserves existing summary IDs. SQLite temp-store is memory-backed to avoid untracked temp files outside the scratch root.
-- Tests cover cap parsing, shared SQLite limits, growth exhaustion, cleanup and a signed-page end-to-end aggregation run. Focused aggregation/runtime suite: **46 passed**; full repository suite: **1,790 passed, 104 skipped, 0 failures/errors**; `compileall` and `git diff --check`: PASS.
+- Tests cover cap parsing, shared SQLite limits, growth exhaustion, cleanup and a signed-page end-to-end aggregation run. Focused aggregation/runtime suite: **46 passed**; full repository suite: **1,792 passed, 104 skipped, 0 failures/errors**; `compileall` and `git diff --check`: PASS.
 - The cap is per run and only covers files in the managed scratch directory; it is not a host-wide multi-process disk quota and does not cap SQLite temp-store memory. Cross-process concurrency and host low-disk alerts still need operational acceptance.
 - No production configuration was changed. Module 9 remains disabled and NO-GO.
+
+
+### Section 2000 follow-up — preflight validates the same scratch cap (3 December 2026)
+
+- The non-mutating runtime preflight now validates `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES` whenever aggregation is enabled by calling the same strict parser as runtime construction. It reports only PASS / NOT_CONFIGURED / INVALID and never echoes the value.

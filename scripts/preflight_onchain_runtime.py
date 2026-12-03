@@ -117,6 +117,19 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
     if aggregation_flag == "true":
         checks["ONCHAIN_AGGREGATION_ENABLED"] = "PASS"
         threshold_name = "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON"
+        scratch_name = "ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES"
+        try:
+            from layer1.onchain_aggregation_runtime import (
+                load_max_scratch_bytes, load_minimum_amount_by_mapping,
+            )
+            load_max_scratch_bytes(source)
+        except (TypeError, ValueError):
+            raw_scratch = str(source.get(scratch_name, "")).strip()
+            checks[scratch_name] = "NOT_CONFIGURED" if not raw_scratch else "INVALID"
+            if raw_scratch:
+                errors[scratch_name] = "INVALID_AGGREGATION_SCRATCH_BYTE_LIMIT"
+        else:
+            checks[scratch_name] = "PASS"
         try:
             from layer1.onchain_aggregation_runtime import load_minimum_amount_by_mapping
             thresholds = load_minimum_amount_by_mapping(source)
@@ -184,6 +197,7 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
             "Does not load .env files or print secret values, endpoint paths, or key IDs.",
             "Does not prove production runtime composition, network egress, key custody, or owner policy approval.",
             "Does not compare aggregation thresholds with the live verified-mapping inventory; exact coverage is enforced by runtime construction.",
+            "The aggregation scratch-byte limit is per run and does not establish a host-wide concurrent-process disk quota or low-disk alert.",
             "Does not contact providers or databases and does not activate Module 9.",
         ],
     }

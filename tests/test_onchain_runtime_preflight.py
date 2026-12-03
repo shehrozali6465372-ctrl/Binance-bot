@@ -83,7 +83,10 @@ class OnChainRuntimePreflightTests(unittest.TestCase):
         self.assertNotIn("private-token", repr(report))
 
     def test_enabled_aggregation_requires_explicit_mapping_threshold_configuration(self):
-        report = audit_onchain_runtime_config({**VALID_ENV, "ONCHAIN_AGGREGATION_ENABLED": "true"})
+        report = audit_onchain_runtime_config({
+            **VALID_ENV, "ONCHAIN_AGGREGATION_ENABLED": "true",
+            "ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "1048576",
+        })
         self.assertEqual(report["status"], "BLOCKED")
         self.assertEqual(report["checks"]["ONCHAIN_AGGREGATION_ENABLED"], "PASS")
         self.assertEqual(
@@ -97,6 +100,7 @@ class OnChainRuntimePreflightTests(unittest.TestCase):
             **VALID_ENV,
             "ONCHAIN_AGGREGATION_ENABLED": "true",
             "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON": '{"btc-native-v1":"0.25"}',
+            "ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "1048576",
         }
         report = audit_onchain_runtime_config(env)
         self.assertEqual(report["status"], "CONFIGURED_BUT_NOT_ACTIVATED")
@@ -112,9 +116,32 @@ class OnChainRuntimePreflightTests(unittest.TestCase):
                 report = audit_onchain_runtime_config({
                     **VALID_ENV, "ONCHAIN_AGGREGATION_ENABLED": "true",
                     "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON": raw,
+                    "ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "1048576",
                 })
                 self.assertEqual(report["status"], "BLOCKED")
                 self.assertEqual(report["checks"]["ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON"], "INVALID")
+
+    def test_enabled_aggregation_requires_explicit_scratch_byte_limit(self):
+        report = audit_onchain_runtime_config({
+            **VALID_ENV,
+            "ONCHAIN_AGGREGATION_ENABLED": "true",
+            "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON": '{"btc-native-v1":"1"}',
+        })
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES"], "NOT_CONFIGURED")
+        self.assertIn("ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES", report["missing_settings"])
+
+    def test_enabled_aggregation_rejects_invalid_scratch_byte_limit_without_echoing_value(self):
+        report = audit_onchain_runtime_config({
+            **VALID_ENV,
+            "ONCHAIN_AGGREGATION_ENABLED": "true",
+            "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON": '{"btc-native-v1":"1"}',
+            "ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "-2048",
+        })
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES"], "INVALID")
+        self.assertIn("ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES", report["blocking_settings"])
+        self.assertNotIn("-2048", repr(report))
 
     def test_disabled_aggregation_does_not_require_thresholds(self):
         report = audit_onchain_runtime_config({**VALID_ENV, "ONCHAIN_AGGREGATION_ENABLED": "false"})

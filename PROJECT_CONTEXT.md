@@ -9390,6 +9390,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Implemented a shared per-run `AggregationScratchBudget` across both disk-backed SQLite scratch databases used by `aggregate_store()`: signed-page event-key index and aggregation event spool. They share one temporary root; all files in it are counted, and SQLite `max_page_count` is recalculated before writes to constrain combined growth. Exceeding the cap raises a fail-closed `AggregationScratchBudgetExceeded`.
 - Production opt-in runtime now requires `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES`, parsed as a canonical positive integer before any DSN/migration/role/database setup. No cap value was invented or configured.
 - Removed the third fingerprint tempfile; SHA-256 is streamed incrementally and regression confirms identical summary IDs. SQLite temp-store uses memory so temporary sort files do not escape the managed scratch root.
-- Tests: **46 aggregation/runtime tests passed**. Full repository suite: **1,790 passed, 104 skipped, 0 failures/errors** (1790 total tests), including combined DB growth exhaustion and full signed-page aggregation under a shared cap. `compileall` and `git diff --check`: PASS.
+- Tests: **46 aggregation/runtime tests passed**. Full repository suite: **1,792 passed, 104 skipped, 0 failures/errors** (1790 total tests), including combined DB growth exhaustion and full signed-page aggregation under a shared cap. `compileall` and `git diff --check`: PASS.
 - Scope: per-run managed scratch DB files only. It is not a host-wide quota across concurrent processes and does not include memory used by SQLite temp-store. Cross-process concurrency and host low-disk alerting remain open ops gates.
 - Production remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production environment, DB, secrets, provider, Render service, migration or deployment changed.
+
+
+### Scratch-cap preflight alignment (3 December 2026)
+
+- Found and fixed a follow-up integration gap: the existing secret-safe `scripts/preflight_onchain_runtime.py` did not yet validate the new scratch limit. It now calls the same `load_max_scratch_bytes()` parser when aggregation is enabled and reports status only (PASS / NOT_CONFIGURED / INVALID) without echoing the value.
+- New preflight tests cover absent and invalid cap settings. Focused preflight suite: **15 passed**. Full repository suite: **1,792 passed, 104 skipped, 0 failures/errors**. `compileall` and `git diff --check`: PASS.
