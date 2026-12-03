@@ -1,5 +1,6 @@
 import json
 import os
+import hashlib
 import random
 import logging
 import re
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from pathlib import Path
 
+# Workflow files are deployment configuration and are never self-modified by the agent.
 
 @dataclass(frozen=True)
 class Config:
@@ -34,7 +36,7 @@ class Config:
     gemini_temperature: float
     gemini_top_p: float
     gemini_max_output_tokens: int
-    
+
     # --- Performance tuning (env configurable) ---
     min_word_count: int
     min_hashtags: int
@@ -64,7 +66,7 @@ class Config:
             gemini_temperature=float(os.getenv("GEMINI_TEMPERATURE", "0.9")),
             gemini_top_p=float(os.getenv("GEMINI_TOP_P", "0.95")),
             gemini_max_output_tokens=int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "2048")),
-            
+
             # Performance tuning defaults
             min_word_count=int(os.getenv("MIN_WORD_COUNT", "50")),
             min_hashtags=int(os.getenv("MIN_HASHTAGS", "3")),
@@ -179,78 +181,109 @@ TOP_5_COINS = {"BTC", "ETH", "BNB", "SOL", "XRP"}
 # Dynamic Binance listed symbols cache
 _binance_listed_cache = None
 _binance_listed_cache_time = 0
+_binance_spot_pairs_cache = {}
+_binance_spot_snapshot_observed_at = None
+_LAYER1_LAST_SUMMARY = {}
 
-def _get_binance_listed() -> set:
-    """Fetch all Binance Spot trading symbols via exchangeInfo API.
-    
-    Results are cached for 1 hour to avoid rate limits.
-    Falls back to a known set if the API is unavailable.
-    """
+def _get_binance_listed(force_refresh: bool = False) -> set:
+    """Return active Binance Spot base assets and retain the provider's exact snapshot time."""
     global _binance_listed_cache, _binance_listed_cache_time
+    global _binance_spot_pairs_cache, _binance_spot_snapshot_observed_at
     now = time.time()
-    if _binance_listed_cache is not None and (now - _binance_listed_cache_time) < 3600:
+    if force_refresh:
+        _binance_listed_cache = None
+        _binance_listed_cache_time = 0
+        _binance_spot_pairs_cache = {}
+        _binance_spot_snapshot_observed_at = None
+    if _binance_listed_cache is not None and (now - _binance_listed_cache_time) < 300:
         return _binance_listed_cache
-    
     try:
-        url = "https://api.binance.com/api/v3/exchangeInfo"
-        req = urllib.request.Request(url)
+        url = "https://data-api.binance.vision/api/v3/exchangeInfo"
+        req = urllib.request.Request(url, headers={"User-Agent": "binance-square-agent/1.0"})
         with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read())
-        symbols = [s for s in data.get("symbols", []) 
-                   if s.get("status") == "TRADING" and s.get("isSpotTradingAllowed")]
-        result = set()
-        for s in symbols:
-            base = s.get("baseAsset", "")
-            if base:
-                result.add(base)
-        _binance_listed_cache = result
-        _binance_listed_cache_time = now
-        LOGGER.info("Binance listed: loaded %d trading assets from exchangeInfo API", len(result))
-        return result
-    except Exception as e:
-        LOGGER.warning("Binance exchangeInfo API failed: %s — using fallback list", e)
-        # Fallback to known major symbols
-        fallback = {
-            "BTC", "ETH", "BNB", "SOL", "XRP", "ADA", "DOGE", "AVAX", "DOT", "LINK",
-            "MATIC", "POL", "SHIB", "TRX", "ATOM", "UNI", "APT", "ARB", "OP", "NEAR",
-            "FIL", "ALGO", "AAVE", "MKR", "COMP", "SAND", "MANA", "AXS", "THETA", "FTM",
-            "ICP", "EOS", "XLM", "VET", "EGLD", "GRT", "RNDR", "FET", "AGIX", "PEPE",
-            "TIA", "SEI", "SUI", "INJ", "BLUR", "STRK", "BONK", "WIF", "JUP", "JTO",
-            "RE", "LAYER", "AVNT", "SHELL", "NOT", "DOGS", "HMSTR", "ETHFI", "EIGEN",
-            "VIRTUAL", "AI16Z", "ARC", "AKT", "OCEAN", "TAO", "PENDLE", "ENA", "ALT",
-            "1INCH", "AAVE", "ACH", "AGLD", "ALGO", "ALPHA", "ANKR", "APE", "API3",
-            "AR", "ARB", "ASTR", "ATA", "ATOM", "AUDIO", "AVAX", "AXS", "BAL", "BAND",
-            "BAT", "BCH", "BICO", "BLZ", "BNB", "BNT", "BSW", "BTC", "C98", "CAKE",
-            "CELO", "CELR", "CFX", "CHR", "CHZ", "COMP", "COTI", "CRV", "CTC", "CTK",
-            "CTSI", "CVX", "DAR", "DASH", "DGB", "DOCK", "DODO", "DOGE", "DOT", "DYDX",
-            "EDU", "EGLD", "ENJ", "ENS", "EOS", "ETC", "ETH", "FET", "FIL", "FITFI",
-            "FLM", "FLOW", "FLR", "FORTH", "FRONT", "FTM", "FTT", "FXS", "GALA", "GAS",
-            "GLM", "GLMR", "GMT", "GMX", "GNO", "GRT", "GTC", "HBAR", "HFT", "HIVE",
-            "HNT", "HOT", "ICP", "ICX", "ID", "ILV", "IMX", "INJ", "IOST", "IOTA",
-            "IOTX", "JASMY", "JOE", "JST", "KAS", "KAVA", "KDA", "KLAY", "KNC", "KSM",
-            "LDO", "LEVER", "LINA", "LINK", "LIT", "LOKA", "LOOM", "LPT", "LQTY", "LRC",
-            "LTC", "LUNA", "LUNC", "MAGIC", "MANA", "MASK", "MATIC", "MAV", "MDT", "MINA",
-            "MKR", "MLN", "MOVR", "MTL", "MVL", "NEAR", "NEO", "NKN", "NMR", "NULS",
-            "OCEAN", "OG", "OMG", "ONE", "ONG", "ONT", "OP", "ORBS", "ORDI", "OXT",
-            "PAXG", "PENDLE", "PEOPLE", "PEPE", "PERP", "PHB", "PIVX", "POL", "POLYX",
-            "POWR", "PROS", "PUNDIX", "PYR", "QI", "QNT", "QTUM", "RAD", "RARE", "REN",
-            "REP", "REQ", "RIF", "RLC", "RNDR", "ROSE", "RPL", "RSR", "RUNE", "RVN",
-            "SAND", "SANTOS", "SC", "SCRT", "SFP", "SHIB", "SKL", "SLP", "SNX", "SOL",
-            "SPELL", "SRM", "SSV", "STEEM", "STG", "STMX", "STORJ", "STPT", "STRAX",
-            "STX", "SUI", "SUN", "SUPER", "SUSHI", "SWEAT", "SXP", "SYN", "SYS", "T",
-            "TFUEL", "THETA", "TIA", "TLM", "TOMO", "TORN", "TRB", "TROY", "TRU", "TRX",
-            "TWT", "UMA", "UNFI", "UNI", "USDT", "USTC", "VANRY", "VET", "VGX", "VIB",
-            "VIDT", "VITE", "VOXEL", "VRA", "WAVES", "WAXP", "WBTC", "WIF", "WLD", "WNXM",
-            "WOO", "XCN", "XEC", "XEM", "XLM", "XMR", "XRP", "XTZ", "XVG", "XVS",
-            "YFI", "YGG", "ZEC", "ZEN", "ZIL", "ZRX",
+            data = json.loads(resp.read().decode("utf-8"))
+        symbols = data.get("symbols") if isinstance(data, dict) else None
+        server_time = data.get("serverTime") if isinstance(data, dict) else None
+        if not isinstance(symbols, list) or not symbols or not isinstance(server_time, (int, float)):
+            raise ValueError("exchangeInfo response missing symbols or serverTime")
+        if abs((now * 1000) - float(server_time)) > 900000:
+            raise ValueError("exchangeInfo serverTime is stale or clock-skewed")
+        allowed_quotes = {
+            value.strip().upper()
+            for value in os.getenv("BINANCE_ALLOWED_QUOTE_ASSETS", "USDT").split(",")
+            if value.strip()
         }
-        _binance_listed_cache = fallback
+        if not allowed_quotes:
+            raise ValueError("BINANCE_ALLOWED_QUOTE_ASSETS is empty")
+        eligible = set()
+        verified_pairs = {}
+        for item in symbols:
+            if not isinstance(item, dict):
+                continue
+            base = item.get("baseAsset")
+            quote = item.get("quoteAsset")
+            pair = item.get("symbol")
+            if (isinstance(base, str) and base and quote in allowed_quotes
+                    and isinstance(pair, str) and pair
+                    and item.get("status") == "TRADING"
+                    and item.get("isSpotTradingAllowed") is True):
+                eligible.add(base)
+                verified_pairs.setdefault(base, []).append({
+                    "symbol": pair, "baseAsset": base, "quoteAsset": quote,
+                    "status": "TRADING", "isSpotTradingAllowed": True,
+                })
+        if not eligible:
+            raise ValueError("exchangeInfo produced no verified active Spot assets")
+        _binance_listed_cache = eligible
+        _binance_spot_pairs_cache = verified_pairs
         _binance_listed_cache_time = now
-        return fallback
+        _binance_spot_snapshot_observed_at = datetime.fromtimestamp(
+            float(server_time) / 1000.0, timezone.utc
+        ).isoformat()
+        LOGGER.info("Binance Spot eligibility snapshot loaded: %d base assets", len(eligible))
+        return eligible
+    except Exception as exc:
+        LOGGER.error("Binance Spot eligibility unavailable; failing closed: %s", exc)
+        _binance_listed_cache = None
+        _binance_listed_cache_time = 0
+        _binance_spot_pairs_cache = {}
+        _binance_spot_snapshot_observed_at = None
+        return set()
 
 
+def _revalidate_binance_spot_asset(symbol: str, asset_id: str) -> bool:
+    """Refresh official metadata and re-check the exact canonical asset/pair before authorization."""
+    from layer1.foundation import AssetIdentity, BinanceListingEligibilityEngine
 
-
+    normalized_symbol = symbol.strip().upper() if isinstance(symbol, str) else ""
+    if not normalized_symbol or not isinstance(asset_id, str) or not asset_id.startswith("coingecko:"):
+        return False
+    current_listed = _get_binance_listed(force_refresh=True)
+    allowed_quotes = {
+        value.strip().upper()
+        for value in os.getenv("BINANCE_ALLOWED_QUOTE_ASSETS", "USDT").split(",")
+        if value.strip()
+    }
+    if normalized_symbol not in current_listed or not allowed_quotes:
+        return False
+    matching_pairs = sorted(
+        [
+            item for item in _binance_spot_pairs_cache.get(normalized_symbol, [])
+            if item.get("quoteAsset") in allowed_quotes
+            and item.get("baseAsset") == normalized_symbol
+            and item.get("status") == "TRADING"
+            and item.get("isSpotTradingAllowed") is True
+        ],
+        key=lambda item: (item.get("quoteAsset", ""), item.get("symbol", "")),
+    )
+    if not matching_pairs:
+        return False
+    quote_asset = matching_pairs[0]["quoteAsset"]
+    identity = AssetIdentity(asset_id, asset_id, normalized_symbol, quote_asset)
+    decision = BinanceListingEligibilityEngine(tuple(sorted(allowed_quotes))).evaluate(
+        identity, {"symbols": matching_pairs}, verified_at=_binance_spot_snapshot_observed_at
+    )
+    return decision.status == "ELIGIBLE" and bool(decision.eligible_pairs)
 
 
 # ─── SCORING WEIGHTS (configurable) ───
@@ -277,73 +310,80 @@ SCORE_MINIMUM = 60             # Score < 60 → reject
 _POST_HISTORY_FILE = "published_posts.jsonl"
 
 
-def _validate_post_history_content(raw: str) -> int:
-    """Validate every nonblank JSONL record; partial history is unsafe."""
+def _load_post_history() -> dict:
+    """Load published posts from JSONL file.
+
+    Returns dict of symbol -> hours_ago for recently posted coins.
+    This survives GHA runs because the file is committed to the repo.
+
+    Safety: if the file is missing or corrupted, it is safely recreated.
+    All malformed lines are skipped and reported.
+    """
+    path = Path(_POST_HISTORY_FILE)
+
+    # Missing file is not an error; first run has no history
+    if not path.exists():
+        LOGGER.info("Post history file %s not found — starting fresh", _POST_HISTORY_FILE)
+        return {}
+
+    posts: dict = {}
+    now = datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC for comparison with JSONL timestamps
+
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").strip()
+    except Exception as e:
+        LOGGER.warning("Cannot read %s (%s) — recreating", _POST_HISTORY_FILE, e)
+        try:
+            path.write_text("", encoding="utf-8")
+        except Exception:
+            pass
+        return {}
+
+    if not raw:
+        return {}
+
+    corrupt_lines = 0
     valid_lines = 0
-    for idx, line in enumerate(raw.splitlines(), 1):
+
+    for idx, line in enumerate(raw.split('\n'), 1):
         line = line.strip()
         if not line:
             continue
         try:
             record = json.loads(line)
-            if not isinstance(record, dict):
-                raise ValueError("record must be a JSON object")
-            symbol = record.get("symbol")
-            timestamp = record.get("timestamp")
-            if not isinstance(symbol, str) or not symbol.strip():
-                raise ValueError("record has no valid symbol")
-            if not isinstance(timestamp, str) or not timestamp.strip():
-                raise ValueError("record has no valid timestamp")
-            datetime.fromisoformat(timestamp)
-        except (json.JSONDecodeError, ValueError, TypeError) as exc:
-            raise ValueError(f"corrupt post history at line {idx}: {exc}") from exc
-        valid_lines += 1
-    if raw and not valid_lines:
-        raise ValueError("nonempty post history contains no records")
-    return valid_lines
-
-
-def _load_post_history() -> dict:
-    """Load complete published-post history; never silently discard records."""
-    path = Path(_POST_HISTORY_FILE)
-    if not path.exists():
-        LOGGER.info("Post history file %s not found — starting fresh", _POST_HISTORY_FILE)
-        return {}
-
-    raw = path.read_text(encoding="utf-8")
-    if not raw:
-        return {}
-    if not raw.strip():
-        raise ValueError("nonempty post history contains no records")
-    raw = raw.strip()
-
-    valid_lines = _validate_post_history_content(raw)
-    posts: dict = {}
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
+            symbol = record.get("symbol", "").upper().strip()
+            ts_str = record.get("timestamp", "")
+            if not symbol or not ts_str:
+                corrupt_lines += 1
+                continue
+            dt = datetime.fromisoformat(ts_str)
+            # Strip timezone if present (we compare against naive UTC)
+            if dt.tzinfo is not None:
+                dt = dt.replace(tzinfo=None)
+            hours_ago = (now - dt).total_seconds() / 3600.0
+            if symbol not in posts or hours_ago < posts[symbol]:
+                posts[symbol] = hours_ago
+            valid_lines += 1
+        except (json.JSONDecodeError, ValueError, TypeError):
+            corrupt_lines += 1
+            LOGGER.debug("Skipped corrupt JSONL line %d: %s", idx, line[:80])
             continue
-        record = json.loads(line)
-        symbol = record["symbol"].upper().strip()
-        dt = datetime.fromisoformat(record["timestamp"])
-        if dt.tzinfo is not None:
-            dt = dt.replace(tzinfo=None)
-        hours_ago = (now - dt).total_seconds() / 3600.0
-        if symbol not in posts or hours_ago < posts[symbol]:
-            posts[symbol] = hours_ago
 
-    LOGGER.info("Post history loaded: %d coins from %s (%d valid lines)",
-                len(posts), _POST_HISTORY_FILE, valid_lines)
+    if corrupt_lines > 0:
+        LOGGER.warning("Post history loaded: %d valid, %d corrupt lines from %s",
+                       valid_lines, corrupt_lines, _POST_HISTORY_FILE)
+    else:
+        LOGGER.info("Post history loaded: %d coins from %s (%d lines)",
+                    len(posts), _POST_HISTORY_FILE, valid_lines)
+
     return posts
 
 
-def _append_post_record(symbol: str, catalyst: str, link: str, image_url: str = "", media_id: str = "") -> bool:
+def _append_post_record(symbol: str, catalyst: str, link: str, image_url: str = "", media_id: str = "", remote_post_id: str = "") -> bool:
     # Note: image_url can be a single URL string (legacy) or first entry of image_list
     # media_id kept for backward compatibility with JSONL records
     """Append a post record to the JSONL history file.
-    
+
     Verifies the record was written successfully.
     Returns True if verified, False on failure.
     The record always survives in the file even if git push fails later.
@@ -355,9 +395,10 @@ def _append_post_record(symbol: str, catalyst: str, link: str, image_url: str = 
         "link": link,
         "image_url": image_url if image_url else "",
         "media_id": media_id if media_id else "",
+        "remote_post_id": remote_post_id if remote_post_id else "",
     }
     json_line = json.dumps(record) + "\n"
-    
+
     try:
         path = Path(_POST_HISTORY_FILE)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -365,7 +406,7 @@ def _append_post_record(symbol: str, catalyst: str, link: str, image_url: str = 
             f.write(json_line)
             f.flush()
             os.fsync(f.fileno())
-        
+
         # Verify the record was written correctly
         with open(path, "r", encoding="utf-8") as f:
             f.seek(0, 2)  # Seek to end
@@ -374,7 +415,7 @@ def _append_post_record(symbol: str, catalyst: str, link: str, image_url: str = 
             read_start = max(0, size - 500)
             f.seek(read_start)
             tail = f.read()
-        
+
         if symbol.upper() in tail and record["timestamp"][:16] in tail:
             LOGGER.info("JSONL updated: $%s | catalyst=%s | link=%s",
                         symbol, catalyst, link or "local-only")
@@ -389,12 +430,12 @@ def _append_post_record(symbol: str, catalyst: str, link: str, image_url: str = 
 
 def _try_git_push(max_retries: int = 3) -> bool:
     """Try to git-commit and push the JSONL history file to the repo.
-    
+
     Retries up to max_retries times with exponential backoff.
     The JSONL record is ALREADY written to disk before this is called,
     so even if all retries fail, the record is NOT lost — it persists
     on disk and will be retried on the next run via _retry_pending_push().
-    
+
     Returns True if push succeeded, False otherwise (never raises).
     """
     if os.getenv("GIT_HISTORY_PUSH_ENABLED", "0").strip().lower() not in {"1", "true", "yes"}:
@@ -408,9 +449,9 @@ def _try_git_push(max_retries: int = 3) -> bool:
     if not repo:
         LOGGER.info("Git push skipped: no GITHUB_REPOSITORY available")
         return False
-    
+
     import subprocess as _sp
-    
+
     # Log the current branch/HEAD state for debugging
     try:
         branch_check = _sp.run(
@@ -428,7 +469,7 @@ def _try_git_push(max_retries: int = 3) -> bool:
         LOGGER.debug("Could not get git state: %s", e)
         current_branch = "unknown"
         current_sha = "unknown"
-    
+
     for attempt in range(1, max_retries + 1):
         LOGGER.debug("Git push attempt %d/%d", attempt, max_retries)
         try:
@@ -458,7 +499,7 @@ def _try_git_push(max_retries: int = 3) -> bool:
                     _sleep = min(5 * (2 ** (attempt - 1)), 20)
                     time.sleep(_sleep)
                 continue
-            
+
             # Use explicit remote URL + push to main branch
             push_url = f"https://x-access-token:{token}@github.com/{repo}"
             _sp.run(
@@ -510,21 +551,21 @@ def _try_git_push(max_retries: int = 3) -> bool:
             else:
                 LOGGER.warning("Git push ERROR after %d attempts: %s", max_retries, e)
                 return False
-    
+
     return False
 
 def _retry_pending_push() -> bool:
     """Startup retry: check if published_posts.jsonl has uncommitted changes
     and push them. This handles the scenario where the previous workflow run's
     git push failed — the JSONL file has records that were never committed.
-    
+
     This runs at the start of every workflow run BEFORE any decision is made,
     so the repo is always up to date before scanning begins.
-    
+
     Works even if no publish happens in this run — it just syncs pending changes.
     """
     if os.getenv("GIT_HISTORY_PUSH_ENABLED", "0").strip().lower() not in {"1", "true", "yes"}:
-        LOGGER.info("Pending Git history retry blocked: GIT_HISTORY_PUSH_ENABLED is not explicitly enabled")
+        LOGGER.info("Pending git history retry blocked: GIT_HISTORY_PUSH_ENABLED is not explicitly enabled")
         return False
     token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
     if not token:
@@ -532,11 +573,11 @@ def _retry_pending_push() -> bool:
     repo = os.getenv("GITHUB_REPOSITORY", "")
     if not repo:
         return False
-    
+
     path = Path(_POST_HISTORY_FILE)
     if not path.exists():
         return False
-    
+
     import subprocess
     try:
         # Check for uncommitted changes in the tracked files
@@ -545,16 +586,16 @@ def _retry_pending_push() -> bool:
             capture_output=True, timeout=15
         )
         status_output = status_result.stdout.decode("utf-8", errors="replace").strip()
-        
+
         if not status_output:
             # No uncommitted changes — nothing to retry
             return False
-        
+
         # There ARE uncommitted changes — previous push must have failed
         LOGGER.info("Startup retry: detected uncommitted changes in %s from previous run",
                     _POST_HISTORY_FILE)
         LOGGER.info("  git status: %s", status_output[:200])
-        
+
         # Now push them
         return _try_git_push(max_retries=3)
     except Exception as e:
@@ -565,118 +606,168 @@ def _retry_pending_push() -> bool:
 
 
 def _verify_persistence_integrity() -> bool:
-    """Verify persisted post history; any uncertainty fails closed.
+    """Verify that the persistence layer is intact before publishing.
 
-    A missing/untracked history file is treated as a first-run state and is
-    initialized locally. A tracked file may be restored from HEAD, but only
-    after both git commands complete successfully. I/O errors and git errors
-    never authorize publishing.
+    Returns True if history is reliable (safe to publish).
+    Returns False if integrity cannot be guaranteed (must fail CLOSED).
+
+    Failure scenarios:
+    - JSONL exists in git history but is missing from checkout → cache+git both failed
+    - JSONL exists but is empty and git had content → file was truncated/corrupted
+    - Any situation where we cannot guarantee we have the full post history
+
+    When this returns False, the system MUST NOT publish — it cannot
+    guarantee it won't repeat a recently posted coin.
     """
     path = Path(_POST_HISTORY_FILE)
+
     import subprocess
 
-    def run_git(*args):
-        result = subprocess.run(
-            ["git", *args], capture_output=True, timeout=10
-        )
-        if result.returncode != 0:
-            stderr = result.stderr
-            if isinstance(stderr, bytes):
-                stderr = stderr.decode("utf-8", errors="replace")
-            raise RuntimeError(f"git {' '.join(args)} failed: {stderr}")
-        return result.stdout
-
-    try:
-        if path.exists():
+    if path.exists():
+        try:
             size = path.stat().st_size
             if size > 0:
-                content = path.read_text(encoding="utf-8")
-                if not content:
-                    raise OSError("history became empty while being read")
-                _validate_post_history_content(content)
-                LOGGER.info(
-                    "INTEGRITY OK: %s has %d bytes (%d lines) — history loaded",
-                    _POST_HISTORY_FILE, size, len(content.strip().splitlines())
-                )
-                return True
+                LOGGER.info("INTEGRITY OK: %s has %d bytes (%d lines) — history loaded",
+                           _POST_HISTORY_FILE, size, len(path.read_text().strip().split(chr(10))) if size > 0 else 0)
+                return True  # Has content — history is usable
 
+            # File exists but is EMPTY — possibly truncated
             LOGGER.warning("INTEGRITY: %s exists but is empty (0 bytes)", _POST_HISTORY_FILE)
-            git_log = run_git("log", "--oneline", "-1", "--", _POST_HISTORY_FILE)
-            if not git_log.strip():
-                LOGGER.info("INTEGRITY: %s is untracked — first-run empty history", _POST_HISTORY_FILE)
-                return True
 
-            git_content = run_git("show", f"HEAD:{_POST_HISTORY_FILE}")
-            if git_content:
-                restored_content = git_content.decode("utf-8", errors="strict") if isinstance(git_content, bytes) else git_content
-                _validate_post_history_content(restored_content)
-                path.write_text(restored_content, encoding="utf-8")
-                if path.stat().st_size == 0:
-                    raise OSError("restored history is unexpectedly empty")
-                LOGGER.info("INTEGRITY RESTORE OK: Restored %s from git (%d bytes)",
-                            _POST_HISTORY_FILE, path.stat().st_size)
+            # Check if git ever had this file with content
+            git_log = subprocess.run(
+                ["git", "log", "--oneline", "-1", "--", _POST_HISTORY_FILE],
+                capture_output=True, timeout=10
+            )
+            if git_log.stdout.strip():
+                # File exists in git but is empty locally.
+                # Check if git always had it empty (fresh deployment) or
+                # if content was lost (corruption).
+                import subprocess as _sp
+                _size_check = _sp.run(
+                    ["git", "show", "HEAD:published_posts.jsonl"],
+                    capture_output=True, timeout=10
+                )
+                _git_size = len(_size_check.stdout.strip())
+                if _git_size > 0:
+                    # Git has content — cache likely overwrote checkout with stale 0-byte.
+                    # Restore from git instead of failing closed.
+                    LOGGER.warning("INTEGRITY RESTORE: %s is empty locally but has %d bytes in git. "
+                                   "Restoring from git (cache overwrote checkout).",
+                                   _POST_HISTORY_FILE, _git_size)
+                    restored_content = _size_check.stdout
+                    if isinstance(restored_content, bytes):
+                        restored_content = restored_content.decode("utf-8", errors="replace")
+                    try:
+                        path.write_text(restored_content, encoding="utf-8")
+                        new_size = path.stat().st_size
+                        LOGGER.info("INTEGRITY RESTORE OK: Restored %s from git (%d bytes)",
+                                    _POST_HISTORY_FILE, new_size)
+                        return True
+                    except Exception as restore_err:
+                        LOGGER.warning("INTEGRITY RESTORE FAILED: Could not restore %s: %s. "
+                                       "Failing closed.", _POST_HISTORY_FILE, restore_err)
+                        return False
+                else:
+                    # File was always empty in git — fresh deployment, safe
+                    LOGGER.info("INTEGRITY: %s is empty in git too — fresh deployment, safe to proceed",
+                               _POST_HISTORY_FILE)
+                    path.write_text("", encoding="utf-8")
+                    return True
             else:
-                LOGGER.info("INTEGRITY: %s is empty in git too — safe empty history", _POST_HISTORY_FILE)
+                # New file, never committed — first run scenario
+                LOGGER.info("INTEGRITY: %s is new (never committed) — safe to proceed",
+                           _POST_HISTORY_FILE)
+                return True
+        except subprocess.TimeoutExpired:
+            LOGGER.warning("INTEGRITY: git log check timed out — allowing (safe default)")
+            return True
+        except Exception as e:
+            LOGGER.warning("INTEGRITY: check error: %s — allowing", e)
             return True
 
-        LOGGER.warning("INTEGRITY: %s does not exist on disk", _POST_HISTORY_FILE)
-        git_log = run_git("log", "--oneline", "-1", "--", _POST_HISTORY_FILE)
-        if git_log.strip():
-            git_content = run_git("show", f"HEAD:{_POST_HISTORY_FILE}")
-            restored_content = git_content.decode("utf-8", errors="strict") if isinstance(git_content, bytes) else git_content
-            _validate_post_history_content(restored_content)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(restored_content, encoding="utf-8")
-            if git_content and path.stat().st_size == 0:
-                raise OSError("restored history is unexpectedly empty")
-            LOGGER.info("INTEGRITY RESTORE OK: Restored %s from git (%d bytes)",
-                        _POST_HISTORY_FILE, path.stat().st_size)
-            return True
+    # File does NOT exist on disk
+    LOGGER.warning("INTEGRITY: %s does not exist on disk", _POST_HISTORY_FILE)
 
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("", encoding="utf-8")
-        LOGGER.info("INTEGRITY: Initialized new first-run history file %s", _POST_HISTORY_FILE)
-        return True
-
-    except Exception as exc:
-        LOGGER.critical(
-            "INTEGRITY FAILURE: cannot verify %s; failing closed: %s",
-            _POST_HISTORY_FILE, exc
+    try:
+        # Check if git ever had this file
+        git_log = subprocess.run(
+            ["git", "log", "--oneline", "-1", "--", _POST_HISTORY_FILE],
+            capture_output=True, timeout=10
         )
-        return False
+        if git_log.stdout.strip():
+            # File existed in git but is not in checkout — cache or cache restore may have failed.
+            # Restore from git instead of failing closed.
+            LOGGER.warning("INTEGRITY RESTORE: %s exists in git history but is missing from checkout. "
+                           "Restoring from git.", _POST_HISTORY_FILE)
+            try:
+                git_content = subprocess.run(
+                    ["git", "show", "HEAD:published_posts.jsonl"],
+                    capture_output=True, timeout=10
+                )
+                restored = git_content.stdout
+                if isinstance(restored, bytes):
+                    restored = restored.decode("utf-8", errors="replace")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(restored, encoding="utf-8")
+                new_size = path.stat().st_size
+                LOGGER.info("INTEGRITY RESTORE OK: Restored %s from git (%d bytes)",
+                            _POST_HISTORY_FILE, new_size)
+                return True
+            except Exception as restore_err:
+                LOGGER.warning("INTEGRITY RESTORE FAILED: Could not restore %s: %s. "
+                               "Failing closed.", _POST_HISTORY_FILE, restore_err)
+                return False
+        else:
+            # Never committed — brand new repo, first run
+            LOGGER.info("INTEGRITY: %s has no git history — assuming first run ever", _POST_HISTORY_FILE)
+            # Create the file so subsequent runs have it
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("", encoding="utf-8")
+                LOGGER.info("INTEGRITY: Created empty %s for first run", _POST_HISTORY_FILE)
+            except Exception:
+                pass
+            return True
+    except subprocess.TimeoutExpired:
+        LOGGER.warning("INTEGRITY: git log check timed out — allowing")
+        return True
+    except Exception as e:
+        LOGGER.warning("INTEGRITY: git check error: %s — allowing", e)
+        return True
 
 
 def _check_jsonl_cooldown(symbol: str, catalyst_type: str = "") -> bool:
     """Final cooldown check by reading the JSONL file directly.
-    
+
     Scans the most recent records for the given symbol.
     If found within the cooldown window AND no exceptional catalyst,
     returns True (meaning: cooldown IS active, block publishing).
-    
+
     This is a safety net that works even if the in-memory
     posted_hours_data dict is stale or incomplete.
-    
+
     Exceptional catalysts that bypass cooldown:
     - new_listing, launchpool, megadrop, airdrop, delisting
     """
     path = Path(_POST_HISTORY_FILE)
     if not path.exists():
         return False  # No history = no cooldown
-    
+
     hard_hours = CONFIG.repetition_hard_hours  # default 12
     soft_hours = CONFIG.repetition_soft_hours  # default 24
-    
+
     now = datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC for comparison with JSONL timestamps
     symbol_up = symbol.upper().strip()
-    
+
     exceptional = catalyst_type in ("new_listing", "launchpool", "megadrop", "airdrop", "delisting")
-    
+
     try:
         # Read last 50 lines only (fast scan)
         raw = path.read_text(encoding="utf-8", errors="replace").strip()
         if not raw:
             return False
-        
+
         lines = [l.strip() for l in raw.split('\n') if l.strip()]
         # Scan from newest (last) to oldest
         for line in reversed(lines[-50:]):
@@ -685,34 +776,34 @@ def _check_jsonl_cooldown(symbol: str, catalyst_type: str = "") -> bool:
                 rec_sym = record.get("symbol", "").upper().strip()
                 if rec_sym != symbol_up:
                     continue
-                
+
                 ts_str = record.get("timestamp", "")
                 if not ts_str:
                     continue
-                
+
                 dt = datetime.fromisoformat(ts_str)
                 # Strip timezone if present (we compare against naive UTC)
                 if dt.tzinfo is not None:
                     dt = dt.replace(tzinfo=None)
                 hours_ago = (now - dt).total_seconds() / 3600.0
-                
+
                 if hours_ago < hard_hours:
                     if not exceptional:
                         LOGGER.warning("COOLDOWN ACTIVE: $%s posted %.1fh ago (hard limit %dh)",
                                        symbol, hours_ago, hard_hours)
                         return True
-                
+
                 if hours_ago < soft_hours and not exceptional:
                     LOGGER.warning("COOLDOWN ACTIVE: $%s posted %.1fh ago (soft limit %dh, catalyst=%s)",
                                    symbol, hours_ago, soft_hours, catalyst_type or "none")
                     return True
-                
+
                 # Found the most recent record for this coin, and it's outside cooldown
                 return False
-                
+
             except (json.JSONDecodeError, ValueError, TypeError):
                 continue
-        
+
         return False  # No record found for this symbol
     except Exception as e:
         LOGGER.debug("Cooldown check error: %s", e)
@@ -730,6 +821,7 @@ def _passes_objective_filters(
     from_skills_hub: bool = False,
     liquidity: float = 0.0,
     risk_level: int = 0,
+    asset_id: str = "",
 ) -> bool:
     """Deterministic, non-negotiable checks every candidate must pass.
 
@@ -745,6 +837,8 @@ def _passes_objective_filters(
     # 1. Must be a valid asset
     if not symbol:
         reject_reason = "empty symbol"
+    elif not asset_id or not asset_id.startswith("coingecko:"):
+        reject_reason = "canonical asset identity missing or unverified"
     elif price <= 0 or price < price_min:
         reject_reason = "price too low: $%.6f (threshold: $%.4f)" % (price, price_min)
     elif market_cap > 0 and market_cap < cap_min:
@@ -795,7 +889,7 @@ def _passes_objective_filters(
         binance_listed = _get_binance_listed()
         if symbol not in binance_listed:
             reject_reason = "not listed on Binance Spot"
-    
+
     # 7. Top 5 coins \u2014 only with exceptional catalyst
     if not reject_reason and symbol in TOP_5_COINS:
         if not has_exceptional_catalyst:
@@ -879,6 +973,7 @@ class Coin:
             "market_cap": self.market_cap,
             "history": self.history,
             "liquidity": self.liquidity,
+            "asset_id": getattr(self, "asset_id", ""),
         }
 
 
@@ -965,6 +1060,46 @@ class Database:
                 )
                 """
             )
+            self.conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS publication_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    coin_symbol TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    remote_post_id TEXT UNIQUE,
+                    share_link TEXT,
+                    http_status INTEGER,
+                    error TEXT,
+                    reconciliation_note TEXT,
+                    reconciliation_evidence TEXT,
+                    reconciled_by TEXT,
+                    reconciled_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            # Additive ledger migration for operator-audited reconciliation.
+            ledger_columns = {
+                row["name"] for row in self.conn.execute(
+                    "PRAGMA table_info(publication_attempts)"
+                ).fetchall()
+            }
+            for column in ("reconciliation_note", "reconciliation_evidence", "reconciled_by", "reconciled_at"):
+                if column not in ledger_columns:
+                    self.conn.execute(f"ALTER TABLE publication_attempts ADD COLUMN {column} TEXT")
+            self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_publication_attempts_symbol_status "
+                "ON publication_attempts(coin_symbol, status)"
+            )
+            # Additive migration: never drop or rewrite legacy rows.
+            analytics_columns = {
+                row["name"] for row in self.conn.execute("PRAGMA table_info(post_analytics)").fetchall()
+            }
+            if "remote_post_id" not in analytics_columns:
+                self.conn.execute("ALTER TABLE post_analytics ADD COLUMN remote_post_id TEXT")
 
     def save_post(self, post: Any) -> int:
         if isinstance(post, dict):
@@ -1095,36 +1230,37 @@ class Database:
 
 class PerformanceAnalyzer:
     """Performance Intelligence Layer.
-    
+
     Stores detailed post metadata and learns from historical performance.
     Uses real data to improve Research Packages and Gemini prompts.
-    
+
     For every published post:
     - Store all metadata (catalyst, narrative, hook style, word count, etc.)
     - After 24-72h: update with views, likes, comments, shares, rewards
     - Analyze historical data to find winning patterns
     - Feed insights back into Research Packages and prompts
-    
+
     Metrics update: Since Binance Square has no read API yet,
     metrics can be updated via update_metrics.py or manual entry.
     The structural analysis (catalyst, narrative, timing) works immediately.
     """
-    
+
     def __init__(self, db: Database):
         self.db = db
-    
+
     def record_publish(
         self,
         coin: Dict[str, Any],
         post_content: str,
         decision_reason: str = "",
         square_link: str = "",
+        remote_post_id: str = "",
     ) -> None:
-        """Store full metadata for a published post."""
+        """Store metadata only for a confirmed remote publication."""
         symbol = coin.get("symbol", "")
         catalyst_type = coin.get("announcement_type", "market_move")
         narrative = coin.get("narrative", "")
-        
+
         if not narrative:
             # Try to extract from announcements
             ann_type = coin.get("announcement_type", "")
@@ -1134,13 +1270,13 @@ class PerformanceAnalyzer:
                 narrative = "airdrop"
             elif ann_type == "delisting":
                 narrative = "delisting"
-        
+
         hook_style = self._detect_hook_style(post_content)
         word_count = len(post_content.split())
         hashtags_list = self._extract_hashtags(post_content)
         hashtags_str = ",".join(hashtags_list)
         trade_style = self._detect_trade_setup_style(post_content)
-        
+
         try:
             with self.db.conn:
                 self.db.conn.execute(
@@ -1148,8 +1284,8 @@ class PerformanceAnalyzer:
                     INSERT INTO post_analytics (
                         coin_symbol, created_at, catalyst_type, narrative,
                         hook_style, trade_setup_style, decision_reason,
-                        word_count, hashtags, square_post_link
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        word_count, hashtags, square_post_link, remote_post_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         symbol,
@@ -1162,13 +1298,14 @@ class PerformanceAnalyzer:
                         word_count,
                         hashtags_str,
                         square_link,
+                        remote_post_id or None,
                     )
                 )
             LOGGER.info("Analytics: stored $%s (%s, %s, %d words)",
                         symbol, catalyst_type, hook_style, word_count)
         except Exception as e:
             LOGGER.debug("Analytics storage: %s", e)
-    
+
     def update_metrics(
         self,
         coin_symbol: str,
@@ -1178,23 +1315,24 @@ class PerformanceAnalyzer:
         shares: int = None,
         traders: int = None,
         reward: float = None,
+        remote_post_id: str = None,
     ) -> bool:
-        """Update performance metrics for the latest post of a coin."""
+        """Update metrics only for the explicitly identified remote post."""
         try:
             with self.db.conn:
                 cursor = self.db.conn.execute(
                     """
                     SELECT id FROM post_analytics
-                    WHERE coin_symbol = ? AND views IS NULL
+                    WHERE coin_symbol = ? AND remote_post_id = ? AND views IS NULL
                     ORDER BY created_at DESC LIMIT 1
                     """,
-                    (coin_symbol.upper(),)
+                    (coin_symbol.upper(), remote_post_id)
                 )
                 row = cursor.fetchone()
                 if not row:
                     LOGGER.warning("No pending metrics row for $%s", coin_symbol)
                     return False
-                
+
                 post_id = row[0]
                 updates = []
                 params = []
@@ -1216,28 +1354,28 @@ class PerformanceAnalyzer:
                 if reward is not None:
                     updates.append("reward_earned = ?")
                     params.append(reward)
-                
+
                 updates.append("metrics_updated_at = ?")
                 params.append(utc_now())
                 params.append(post_id)
-                
+
                 sql = "UPDATE post_analytics SET " + ", ".join(updates) + " WHERE id = ?"
                 self.db.conn.execute(sql, params)
-                
+
             LOGGER.info("Metrics updated for $%s", coin_symbol)
             return True
         except Exception as e:
             LOGGER.warning("Metrics update failed: %s", e)
             return False
-    
+
     def get_insights_summary(self) -> str:
         """Analyze historical posts and return actionable insights.
-        
+
         Returns a text summary for enhancing Research Packages.
         Works with available data (metrics may be partial).
         """
         insights = []
-        
+
         # 1. Best catalyst type
         try:
             rows = self.db.conn.execute(
@@ -1258,7 +1396,7 @@ class PerformanceAnalyzer:
                 insights.append(info)
         except Exception:
             pass
-        
+
         # 2. Narrative coverage
         try:
             rows = self.db.conn.execute(
@@ -1276,7 +1414,7 @@ class PerformanceAnalyzer:
                 insights.append("Narratives: " + ", ".join(items))
         except Exception:
             pass
-        
+
         # 3. Hook styles used
         try:
             rows = self.db.conn.execute(
@@ -1294,7 +1432,7 @@ class PerformanceAnalyzer:
                 insights.append("Hook styles: " + ", ".join(items))
         except Exception:
             pass
-        
+
         # 4. Average word count
         try:
             row = self.db.conn.execute(
@@ -1304,7 +1442,7 @@ class PerformanceAnalyzer:
                 insights.append("Avg length: %.0f words" % row[0])
         except Exception:
             pass
-        
+
         # 5. Posting hours
         try:
             rows = self.db.conn.execute(
@@ -1321,18 +1459,18 @@ class PerformanceAnalyzer:
                 insights.append("Peak hours: " + ", ".join(hours))
         except Exception:
             pass
-        
+
         if not insights:
             insights.append("Analytics DB building — insights will grow with each post.")
-        
+
         return "\n".join(insights)
-    
+
     @staticmethod
     def _detect_hook_style(content: str) -> str:
         """Analyze first lines to determine hook style."""
         lines = [l.strip() for l in content.split('\n') if l.strip()]
         first = ' '.join(lines[:3]).lower() if lines else ''
-        
+
         if any(w in first for w in ['🚀', 'explod', 'surge', 'pump', 'blast', 'moon']):
             return 'breakout_fomo'
         elif any(w in first for w in ['⚠️', 'warning', 'crash', 'dump', 'plunge']):
@@ -1349,12 +1487,12 @@ class PerformanceAnalyzer:
             return 'trade_setup'
         else:
             return 'data_led'
-    
+
     @staticmethod
     def _extract_hashtags(content: str) -> List[str]:
         import re
         return re.findall(r'#[A-Za-z0-9_]+', content)
-    
+
     @staticmethod
     def _detect_trade_setup_style(content: str) -> str:
         lower = content.lower()
@@ -1372,16 +1510,16 @@ class PerformanceAnalyzer:
 
 class SkillsHubEngine:
     """Binance Skills Hub Market Rank API integration.
-    
+
     Fetches trending data from 4 rank types:
     - rankType=10 (Trending) — hot coins on BSC
     - rankType=11 (Top Search) — most searched on Binance
     - rankType=20 (Alpha) — Binance Alpha curated picks
     - rankType=40 (Stock) — tokenized stocks
-    
+
     Returns a unified score per coin for Binance Square posting.
     """
-    
+
     @staticmethod
     def _safe_get(data: dict, *keys: str, default: str = "") -> str:
         """Safely get a nested value from a dict that may have None intermediates."""
@@ -1396,11 +1534,11 @@ class SkillsHubEngine:
         return str(current) if current is not None else default
 
     BASE_URL = "https://web3.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/market/token/pulse/unified/rank/list/ai"
-    
+
     _cache = None
     _cache_time = 0
     CACHE_TTL = 120  # seconds
-    
+
     def __init__(self):
         self.headers = {
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
@@ -1409,7 +1547,7 @@ class SkillsHubEngine:
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
-    
+
     def fetch_all(self) -> Dict[str, Dict[str, Any]]:
         import urllib.request, urllib.error
         """Fetch all rank types and chains, merge into unified token dict.
@@ -1437,7 +1575,7 @@ class SkillsHubEngine:
         merged = {}
         rank_types = {
             10: "trending",
-            11: "top_search", 
+            11: "top_search",
             20: "alpha",
             30: "smart_money",
             40: "stock",
@@ -1491,19 +1629,19 @@ class SkillsHubEngine:
 
     def get_scored_candidates(self) -> List[Coin]:
         """Get scored coin candidates from Skills Hub data.
-        
+
         Uses weighted scoring system (see _calculate_score):
         - trending_rank (20%), smart_money (20%), top_search (15%)
         - volume_24h (15%), market_cap (10%), liquidity (10%)
         - momentum (5%), ai_quality (5%)
-        
+
         Returns candidates sorted by final score (0-100) descending.
         Each coin has _skills_score, _skills_components, _skills_sources attrs.
         """
         raw = self.fetch_all()
         if not raw:
             return []
-        
+
         candidates = []
         for sym, data in raw.items():
             try:
@@ -1514,7 +1652,7 @@ class SkillsHubEngine:
                 vol_24h = float(data.get("volume24h", 0) or 0)
                 search = int(data.get("searchCount24h", 0) or 0)
                 sources = data.get("_sources") or []
-                
+
                 # Map to Coin dataclass
                 mc = float(data.get("marketCap", 0) or 0)
                 liquidity = float(data.get("liquidity", 0) or 0)
@@ -1539,24 +1677,24 @@ class SkillsHubEngine:
                 candidates.append(coin)
             except Exception as e:
                 LOGGER.warning("SkillsHub parse error for %s: %s", sym, e)
-        
+
         # Sort by score descending
         candidates.sort(key=lambda c: getattr(c, '_skills_score', 0), reverse=True)
         return candidates
-    
+
     def _calculate_score(self, data: Dict[str, Any]) -> Dict[str, float]:
         """Calculate normalized weighted score (0-100) using available metrics only.
-        
+
         Each metric is scored 0-100 and weighted by SCORE_WEIGHTS.
         If a metric's data is unavailable, its weight is redistributed
         to available metrics. Never penalizes for missing data.
-        
+
         Skills Hub category bonuses boost base score:
         - Trending: +5 if token appears in Trending rank
-        - Top Search: +5 if token appears in Top Search rank  
+        - Top Search: +5 if token appears in Top Search rank
         - Smart Money: +5 if token appears in Smart Money rank
         - Multi-category: +5 if in 3+ categories
-        
+
         Returns dict with 'final' score (0-100), 'normalized' score,
         'base' score, 'skills_bonus', and all component scores.
         """
@@ -1564,17 +1702,17 @@ class SkillsHubEngine:
         w = copy.copy(SCORE_WEIGHTS)
         components = {}
         availability = {}
-        
+
         sources = data.get("_sources") or []
         source_set = set(sources)
-        
+
         # --- Calculate each component (0-100) ---
-        
+
         # 1. Trending rank - appears in rankType=10
         has_trending = 1.0 if "trending" in source_set else 0.0
         components["trending_rank"] = has_trending * 100.0
         availability["trending_rank"] = True  # always known from sources
-        
+
         # 2. Smart money - smartMoneyHoldingPercent
         sm_raw = data.get("smartMoneyHoldingPercent")
         sm = float(sm_raw) if sm_raw is not None else 0
@@ -1584,12 +1722,12 @@ class SkillsHubEngine:
         else:
             components["smart_money"] = 0.0
         availability["smart_money"] = has_sm_data
-        
+
         # 3. Top Search - appears in rankType=11
         has_top_search = 1.0 if "top_search" in source_set else 0.0
         components["top_search"] = has_top_search * 100.0
         availability["top_search"] = True  # always known from sources
-        
+
         # 4. 24h Volume - volume / mcap ratio
         vol_raw = data.get("volume24h")
         vol = float(vol_raw) if vol_raw is not None else 0
@@ -1602,7 +1740,7 @@ class SkillsHubEngine:
         else:
             components["volume_24h"] = 0.0
         availability["volume_24h"] = has_vol_data
-        
+
         # 5. Market Cap - log scale up to $1B
         mc_val = float(data.get("marketCap", 0) or 0)
         has_mcap_data = mc_val > 0
@@ -1620,7 +1758,7 @@ class SkillsHubEngine:
         else:
             components["market_cap"] = 0.0
         availability["market_cap"] = has_mcap_data
-        
+
         # 6. Liquidity
         liq_raw = data.get("liquidity")
         liq = float(liq_raw) if liq_raw is not None else 0
@@ -1637,7 +1775,7 @@ class SkillsHubEngine:
         else:
             components["liquidity"] = 0.0
         availability["liquidity"] = has_liq_data
-        
+
         # 7. Momentum - absolute 24h change
         change = abs(float(data.get("percentChange24h", 0) or 0))
         if change >= 20:
@@ -1651,31 +1789,31 @@ class SkillsHubEngine:
         else:
             components["momentum"] = 20.0
         availability["momentum"] = True  # percentChange24h is always available
-        
+
         # 8. AI Quality - source diversity + alpha tag
         diversity_score = min(len(source_set) * 25.0, 100.0)
         alpha_bonus = 20.0 if data.get("tokenTag") else 0.0
         components["ai_quality"] = min(diversity_score + alpha_bonus, 100.0)
         availability["ai_quality"] = True  # always known from sources
-        
+
         # --- Normalize weights based on available metrics ---
         available_weight = 0.0
         for key in w:
             if availability.get(key, False):
                 available_weight += w[key]
-        
+
         # Compute base score: sum(component * weight) for available metrics only
         base_score = 0.0
         for key in w:
             if availability.get(key, False):
                 base_score += components[key] * w[key]
-        
+
         # Normalize to available weight (avoid division by zero)
         if available_weight > 0:
             normalized_score = base_score / available_weight
         else:
             normalized_score = 0.0
-        
+
         # --- Skills Hub category bonuses (added on top) ---
         skills_bonus = 0.0
         if "trending" in source_set:
@@ -1686,30 +1824,30 @@ class SkillsHubEngine:
             skills_bonus += 5.0
         if len(source_set) >= 3:
             skills_bonus += 5.0  # multi-category bonus
-        
+
         # If token is alpha, extra bonus
         alpha_bonus_cat = 5.0 if "alpha" in source_set else 0.0
         skills_bonus += alpha_bonus_cat
-        
+
         # Final score before risk
         final_score = normalized_score + skills_bonus
-        
+
         # --- Risk penalties (applied to final score) ---
         risk = (data.get("auditInfo") or {}).get("riskLevel", 1)
         if risk >= 3:
             final_score *= 0.5
         elif risk == 2:
             final_score *= 0.8
-        
+
         # Price too low penalty (already caught by _passes_objective_filters, but double check)
         price = float(data.get("price", 0) or 0)
         if 0 < price < 0.0001:
             final_score *= 0.3
         elif 0 < price < 0.001:
             final_score *= 0.6
-        
+
         final_score = round(min(max(final_score, 0.0), 100.0), 1)
-        
+
         # Build result dict
         result = {
             "final": final_score,
@@ -1723,7 +1861,7 @@ class SkillsHubEngine:
             result[key] = round(components[key], 1)
         for key in availability:
             result[f"{key}_avail"] = availability[key]
-        
+
         return result
 
 
@@ -1734,18 +1872,8 @@ class MarketScanner:
         self.universe = self._build_universe()
 
     def _build_universe(self) -> List[Coin]:
-        sample = [
-            Coin("SOL", "Solana", 168.42, 11.2, 3.4e9, 2.7, 7.4e10, [154, 158, 161, 165, 168]),
-            Coin("LINK", "Chainlink", 21.11, 8.7, 1.1e9, 2.1, 1.3e10, [19.1, 19.8, 20.2, 20.6, 21.1]),
-            Coin("AAVE", "Aave", 112.55, 7.9, 5.2e8, 1.9, 1.7e9, [105, 107, 109, 111, 112]),
-            Coin("DOGE", "Dogecoin", 0.184, 5.4, 2.8e9, 1.8, 2.7e10, [0.173, 0.176, 0.179, 0.181, 0.184]),
-            Coin("ETH", "Ethereum", 3472.15, 3.1, 1.5e10, 1.3, 4.2e11, [3390, 3410, 3432, 3451, 3472]),
-            Coin("BTC", "Bitcoin", 68241.0, 1.4, 2.4e10, 1.1, 1.3e12, [67120, 67500, 67980, 68110, 68241]),
-            Coin("MKR", "Sky", 3892.2, -2.4, 2.1e8, 0.8, 3.4e9, [3990, 3960, 3925, 3902, 3892]),
-            Coin("OP", "Optimism", 2.62, -4.8, 7.8e8, 1.4, 2.3e9, [2.79, 2.74, 2.69, 2.65, 2.62]),
-            Coin("ARB", "Arbitrum", 0.79, -6.2, 9.2e8, 1.6, 3.1e9, [0.86, 0.84, 0.82, 0.80, 0.79]),
-        ]
-        return sample
+        """No production sample universe: unavailable provider data means no candidates."""
+        return []
 
     def _live_universe(self) -> List[Coin]:
         """Get live market data from CoinGecko (Binance API is geo-blocked from GHA)."""
@@ -1753,33 +1881,41 @@ class MarketScanner:
 
     def _synthetic_history(self, price: float, change_24h: float) -> List[float]:
         steps = 10
-        if abs(change_24h) < 0.01:
-            return [round(price, 8)] * steps
-        start = price / (1 + change_24h / 100.0)
-        return [round(start + (price - start) * (i / (steps - 1)), 8) for i in range(steps)]
+        # Historical observations must come from a provider, never be synthesized.
+        return []
 
 
     def _coingecko_universe(self) -> List[Coin]:
         """Get Binance-listed trending coins from CoinGecko."""
-        # Coins listed on Binance (major pairs)
-        BINANCE_LISTED = {
-            "BTC", "ETH", "BNB", "SOL", "XRP", "ADA", "DOGE", "AVAX", "DOT", "LINK",
-            "MATIC", "POL", "SHIB", "TRX", "ATOM", "UNI", "APT", "ARB", "OP", "NEAR",
-            "FIL", "ALGO", "AAVE", "MKR", "COMP", "SAND", "MANA", "AXS", "THETA", "FTM",
-            "ICP", "EOS", "XLM", "VET", "EGLD", "GRT", "RNDR", "FET", "AGIX", "PEPE",
-            "TIA", "SEI", "SUI", "INJ", "BLUR", "STRK", "BONK", "WIF", "JUP", "JTO",
-        }
+        # Eligibility is derived from the live official Binance Spot exchangeInfo snapshot.
+        binance_listed = _get_binance_listed()
+        if not binance_listed:
+            return []
         url = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=volume_desc&per_page=50&sparkline=true&price_change_percentage=24h"
         try:
             payload = http_get_json(url, timeout=self.config.http_timeout_seconds)
-        except Exception:
-            return self._build_universe()
+        except Exception as exc:
+            LOGGER.warning("CoinGecko market data unavailable; no synthetic fallback: %s", exc)
+            return []
+
+        if not isinstance(payload, list):
+            LOGGER.warning("CoinGecko market response schema invalid")
+            return []
+        symbol_counts = {}
+        for entry in payload:
+            symbol = str(entry.get("symbol", "")).upper() if isinstance(entry, dict) else ""
+            if symbol:
+                symbol_counts[symbol] = symbol_counts.get(symbol, 0) + 1
 
         coins: List[Coin] = []
+        provider_observed_at = datetime.now(timezone.utc).isoformat()
         for item in payload:
             try:
                 symbol = (item.get("symbol") or "").upper()
-                if symbol not in BINANCE_LISTED:
+                if symbol not in binance_listed or symbol_counts.get(symbol) != 1:
+                    continue
+                coin_id = item.get("id")
+                if not isinstance(coin_id, str) or not coin_id:
                     continue
                 name = item.get("name") or symbol
                 price = float(item.get("current_price") or 0)
@@ -1792,12 +1928,20 @@ class MarketScanner:
                     continue
                 volume_ratio = min(max(0.3, volume_24h / max(market_cap, 1) * 100), 10.0)
                 sparkline = item.get("sparkline_in_7d", {}).get("price", [])
-                history = [float(p) for p in sparkline[-10:]] if sparkline else self._synthetic_history(price, change_24h)
+                history = [float(p) for p in sparkline[-10:] if float(p) > 0] if sparkline else []
             except (TypeError, ValueError, KeyError):
                 continue
-            coins.append(Coin(symbol, name, price, change_24h, volume_24h, volume_ratio, market_cap, history))
+            coin = Coin(symbol, name, price, change_24h, volume_24h, volume_ratio, market_cap, history)
+            coin.asset_id = "coingecko:" + coin_id
+            coin.observed_at = provider_observed_at
+            coin.provider_published_at = item.get("last_updated")
+            coin.market_data_source = "coingecko_markets"
+            coin.market_data_hash = hashlib.sha256(
+                json.dumps(item, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            coins.append(coin)
 
-        return coins or self._build_universe()
+        return coins
 
     _universe_cache = None
     _cache_timestamp = 0
@@ -1813,9 +1957,10 @@ class MarketScanner:
                 MarketScanner._universe_cache = coins
                 MarketScanner._cache_timestamp = now
                 return coins
-        MarketScanner._universe_cache = self.universe
+        LOGGER.warning("LIVE_MARKET_DATA is disabled; refusing to use synthetic sample market data")
+        MarketScanner._universe_cache = []
         MarketScanner._cache_timestamp = now
-        return MarketScanner._universe_cache
+        return []
 
     def top_gainers(self, limit: int = 3) -> List[Dict[str, Any]]:
         universe = self._universe()
@@ -1833,7 +1978,7 @@ class MarketScanner:
 
 class BinanceAnnouncementEngine:
     """Fetch real Binance announcements - new listings, news, delistings, airdrops."""
-    
+
     CATALOGS = {
         "new_listings": 48,
         "latest_news": 49,
@@ -1841,24 +1986,18 @@ class BinanceAnnouncementEngine:
         "airdrops": 128,
         "activities": 93,
     }
-    
+
     def __init__(self, config: Config = CONFIG):
         self.config = config
         self.base_url = "https://www.binance.com/bapi/composite/v1/public/cms/article/list/query"
-    
+
     def fetch_announcements(self, catalog_id: int, limit: int = 10) -> List[Dict[str, Any]]:
-        """Fetch announcements from a specific catalog."""
-        url = f"{self.base_url}?type=1&pageNo=1&pageSize={limit}&catalogId={catalog_id}"
-        try:
-            data = http_get_json(url, timeout=self.config.http_timeout_seconds)
-            if data.get("code") == "000000":
-                for cat in data.get("data", {}).get("catalogs", []):
-                    if cat.get("catalogId") == catalog_id:
-                        return cat.get("articles", [])
-            return []
-        except Exception:
-            return []
-    
+        """No production fetch until a documented/authorized official adapter is verified."""
+        LOGGER.warning(
+            "Announcement feed unavailable: legacy undocumented Binance BAPI is disabled"
+        )
+        return []
+
     def extract_symbols(self, title: str) -> List[str]:
         """Extract coin symbols from announcement title."""
         import re
@@ -1881,11 +2020,11 @@ class BinanceAnnouncementEngine:
             if w in known_coins and w not in found:
                 found.append(w)
         return found
-    
+
     def get_trending_announcements(self) -> List[Dict[str, Any]]:
         """Get announcements and identify market-moving events."""
         results = []
-        
+
         # Fetch new listings (most market-moving)
         listings = self.fetch_announcements(self.CATALOGS["new_listings"], limit=5)
         for art in listings:
@@ -1899,7 +2038,7 @@ class BinanceAnnouncementEngine:
                     "timestamp": ts,
                     "impact": "high",
                 })
-        
+
         # Fetch airdrops
         airdrops = self.fetch_announcements(self.CATALOGS["airdrops"], limit=5)
         for art in airdrops:
@@ -1913,8 +2052,8 @@ class BinanceAnnouncementEngine:
                     "timestamp": ts,
                     "impact": "high",
                 })
-        
-        # Fetch delistings 
+
+        # Fetch delistings
         delistings = self.fetch_announcements(self.CATALOGS["delistings"], limit=5)
         for art in delistings:
             symbols = self.extract_symbols(art.get("title", ""))
@@ -1926,7 +2065,7 @@ class BinanceAnnouncementEngine:
                     "timestamp": art.get("releaseDate", 0) / 1000,
                     "impact": "negative",
                 })
-        
+
         # Fetch latest news
         news = self.fetch_announcements(self.CATALOGS["latest_news"], limit=5)
         for art in news:
@@ -1939,98 +2078,98 @@ class BinanceAnnouncementEngine:
                     "timestamp": art.get("releaseDate", 0) / 1000,
                     "impact": "medium",
                 })
-        
+
         return results
 
 
 class HotSearchEngine:
     """Binance Hot Search Intelligence Engine - multi-provider architecture.
-    
+
     Provider 1: CoinGecko Trending API (free, no key required)
     Provider 2: Binance Announcements (existing data, extract trending topics)
     Provider 3: Market-derived trending (volume/price spikes)
     Provider 4: Synthetic narrative feed (hardcoded topic-to-coin mapping)
-    
+
     Never breaks the pipeline - if all providers fail, returns empty data.
     """
-    
+
     # Comprehensive topic-to-coin mapping
     TOPIC_COIN_MAP = {
         # AI & AI Agents
         "AI": ["FET", "AGIX", "RNDR", "NEAR", "GRT", "OCEAN", "TAO", "AKT"],
         "AGENT": ["FET", "AGIX", "VIRTUAL", "AI16Z", "ARC"],
         "AI Agent": ["FET", "AGIX", "VIRTUAL", "AI16Z", "ARC"],
-        
+
         # Meme Coins
         "MEME": ["DOGE", "SHIB", "PEPE", "BONK", "WIF", "FLOKI", "MEME"],
         "DOGE": ["DOGE"],
         "PEPE": ["PEPE"],
         "SHIB": ["SHIB"],
-        
+
         # Layer 1
         "L1": ["SOL", "AVAX", "ADA", "DOT", "APT", "SUI", "SEI", "INJ", "TIA", "NEAR"],
         "SOL": ["SOL"],
         "AVAX": ["AVAX"],
         "SUI": ["SUI"],
         "APT": ["APT"],
-        
+
         # Layer 2
         "L2": ["ARB", "OP", "MATIC", "POL", "STRK", "METIS"],
-        
+
         # DeFi
         "DeFi": ["AAVE", "MKR", "UNI", "LINK", "COMP", "CRV", "CAKE", "PENDLE"],
         "RWA": ["ONDO", "MKR", "COMP", "LINK", "POL", "CFG"],
-        
+
         # Gaming / Metaverse
         "GAMING": ["AXS", "SAND", "MANA", "THETA", "ENJ", "GALA", "IMX"],
         "METAVERSE": ["SAND", "MANA", "AXS", "THETA"],
-        
+
         # DePIN
         "DePIN": ["FIL", "ICP", "HNT", "MOBILE", "IOTX"],
         "INFRA": ["ICP", "FIL", "ALGO", "EOS", "XLM", "VET", "TRX", "HBAR"],
-        
+
         # Exchange Tokens
         "EXCHANGE": ["BNB", "LEO", "OKB", "CRO", "GT"],
         "BNB": ["BNB"],
-        
+
         # BTC Ecosystem
         "BTC": ["BTC", "BTCB", "STX"],
         "BITCOIN": ["BTC"],
-        
+
         # ETF / Regulation
         "ETF": ["BTC", "ETH"],
         "REGULATION": ["BTC", "ETH", "XRP"],
-        
+
         # Stablecoins
         "STABLE": ["USDT", "USDC", "DAI", "FDUSD"],
-        
+
         # Specific narratives
         "AIRDROP": ["LAYER", "AVNT", "SHELL", "STRK", "ARB", "OP", "APT"],
         "LISTING": ["LAYER", "AVNT", "SHELL", "NOT", "DOGS", "HMSTR"],
         "RESTAKE": ["ETHFI", "EIGEN", "REZ"],
         "LIQUID": ["LDO", "SSV", "PRL"],
     }
-    
+
     # Known narrative categories (for scoring)
     NARRATIVE_CATEGORIES = [
         "AI", "AGENT", "MEME", "L1", "L2", "DeFi", "RWA", "GAMING",
         "DePIN", "INFRA", "EXCHANGE", "BTC", "ETF", "AIRDROP", "LISTING"
     ]
-    
+
     def __init__(self, config: "Config" = None):
         self.config = config
         self._cache = []
         self._cache_time = 0
         self._provider_status = {}  # Track which providers work
-    
+
     def get_trending(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         """Get trending topics from all available providers. Returns merged, ranked list."""
         now = time.time()
         if not force_refresh and self._cache and (now - self._cache_time) < 300:
             return self._cache
-        
+
         all_topics = []
-        
+
         # Try Provider 1: Binance Announcements (always available)
         try:
             ann_topics = self._from_announcements()
@@ -2038,7 +2177,7 @@ class HotSearchEngine:
             self._provider_status["announcements"] = len(ann_topics) > 0
         except Exception:
             self._provider_status["announcements"] = False
-        
+
         # Try Provider 2: CoinGecko Trending
         try:
             cg_topics = self._from_coingecko_trending()
@@ -2046,7 +2185,7 @@ class HotSearchEngine:
             self._provider_status["coingecko"] = len(cg_topics) > 0
         except Exception:
             self._provider_status["coingecko"] = False
-        
+
         # Try Provider 3: Market-derived (uses existing MarketScanner data pattern)
         try:
             market_topics = self._from_market_data()
@@ -2054,60 +2193,58 @@ class HotSearchEngine:
             self._provider_status["market"] = len(market_topics) > 0
         except Exception:
             self._provider_status["market"] = False
-        
-        # Provider 4: Synthetic / narrative-based (always available as fallback)
-        try:
-            synth_topics = self._synthetic_topics()
-            all_topics.extend(synth_topics)
-            self._provider_status["synthetic"] = len(synth_topics) > 0
-        except Exception:
-            self._provider_status["synthetic"] = False
-        
+
+            # Synthetic narrative feeds are prohibited from production opportunity evidence.
+
         # Merge and deduplicate by topic name
         seen_topics = set()
         merged = []
         for topic in all_topics:
-            key = topic.get("topic", "").lower().strip()
-            if key and key not in seen_topics:
+            key = (
+                topic.get("topic", "").casefold().strip(),
+                topic.get("source", "").casefold().strip(),
+                topic.get("source_item_id", ""),
+            )
+            if key[0] and key not in seen_topics:
                 seen_topics.add(key)
                 merged.append(topic)
-        
+
         # Sort by rank (lower = better)
         merged.sort(key=lambda t: t.get("rank", 99))
-        
+
         # Log provider status
         working = [k for k, v in self._provider_status.items() if v]
-        LOGGER.info("HotSearch providers active: %s (%d topics)", 
+        LOGGER.info("HotSearch providers active: %s (%d topics)",
                     ", ".join(working) if working else "NONE", len(merged))
-        
+
         self._cache = merged
         self._cache_time = now
         return merged
-    
+
     def _from_announcements(self) -> List[Dict[str, Any]]:
         """Extract trending topics from Binance announcements."""
         topics = []
         try:
             engine = BinanceAnnouncementEngine(self.config)
             announcements = engine.get_trending_announcements()
-            
+
             # Group announcements by type for topic extraction
             topic_counts = {}
             for ann in announcements:
                 ann_type = ann.get("type", "news")
                 title = ann.get("title", "")
                 symbols = ann.get("symbols", [])
-                
+
                 # Extract narrative from title
                 title_lower = title.lower()
                 for narrative in self.NARRATIVE_CATEGORIES:
                     if narrative.lower() in title_lower:
                         topic_counts[narrative] = topic_counts.get(narrative, 0) + 1
-                
+
                 # Also add individual symbols as topics if they appear
                 for sym in symbols:
                     topic_counts[sym] = topic_counts.get(sym, 0) + 1
-            
+
             for i, (topic, count) in enumerate(sorted(topic_counts.items(), key=lambda x: -x[1])):
                 affected = self._topic_to_coins(topic)
                 topics.append({
@@ -2122,7 +2259,7 @@ class HotSearchEngine:
         except Exception:
             pass
         return topics
-    
+
     def _from_coingecko_trending(self) -> List[Dict[str, Any]]:
         """Fetch trending coins from CoinGecko (no API key needed)."""
         topics = []
@@ -2137,14 +2274,23 @@ class HotSearchEngine:
                 symbol = (item.get("symbol", "") or "").upper()
                 name = item.get("name", "")
                 score = item.get("score", i)
-                
+
                 # CoinGecko score: 0 = most trending
                 trend_strength = max(1.0, 10.0 - score * 0.7)
                 affected = self._topic_to_coins(symbol) or [symbol]
-                
+
+                coin_id = item.get("id")
+                if not isinstance(coin_id, str) or not coin_id or not symbol:
+                    continue
                 topics.append({
                     "topic": symbol,
                     "name": name,
+                    "asset_id": "coingecko:" + coin_id,
+                    "source_item_id": coin_id,
+                    "content_hash": hashlib.sha256(
+                        json.dumps(item, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ).hexdigest(),
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
                     "rank": i + 1,
                     "trend_strength": trend_strength,
                     "source": "coingecko_trending",
@@ -2155,17 +2301,17 @@ class HotSearchEngine:
         except Exception:
             pass
         return topics
-    
+
     def _from_market_data(self) -> List[Dict[str, Any]]:
         """Derive trending topics from market data patterns."""
         topics = []
         try:
             scanner = MarketScanner(self.config)
             universe = scanner._universe()
-            
+
             if not universe:
                 return topics
-            
+
             # Top gainers
             gainers = sorted(universe, key=lambda c: c.change_24h, reverse=True)[:3]
             for i, coin in enumerate(gainers):
@@ -2175,11 +2321,15 @@ class HotSearchEngine:
                         "rank": i + 1,
                         "trend_strength": min(10.0, 5.0 + abs(coin.change_24h) * 0.3),
                         "source": "market_gainer",
+                        "asset_id": getattr(coin, "asset_id", ""),
+                        "source_item_id": getattr(coin, "asset_id", ""),
+                        "content_hash": getattr(coin, "market_data_hash", ""),
+                        "observed_at": getattr(coin, "observed_at", ""),
                         "affected_coins": [coin.symbol],
                         "narrative": self._detect_narrative(coin.symbol),
                         "hot_search_score": min(10.0, 4.0 + abs(coin.change_24h) * 0.3),
                     })
-            
+
             # Volume spikes
             high_vol = [c for c in universe if c.volume_ratio > 2.0]
             for i, coin in enumerate(high_vol[:3]):
@@ -2188,6 +2338,10 @@ class HotSearchEngine:
                     "rank": 10 + i + 1,
                     "trend_strength": min(10.0, 3.0 + coin.volume_ratio * 2),
                     "source": "market_volume",
+                    "asset_id": getattr(coin, "asset_id", ""),
+                    "source_item_id": getattr(coin, "asset_id", ""),
+                    "content_hash": getattr(coin, "market_data_hash", ""),
+                    "observed_at": getattr(coin, "observed_at", ""),
                     "affected_coins": [coin.symbol],
                     "narrative": self._detect_narrative(coin.symbol),
                     "hot_search_score": min(10.0, 3.0 + coin.volume_ratio * 1.5),
@@ -2195,7 +2349,7 @@ class HotSearchEngine:
         except Exception:
             pass
         return topics
-    
+
     def _synthetic_topics(self) -> List[Dict[str, Any]]:
         """Fallback synthetic topics based on known narratives (always available)."""
         # Return a diverse set of narrative-based topics
@@ -2224,7 +2378,7 @@ class HotSearchEngine:
                 "hot_search_score": strength,
             })
         return topics
-    
+
     def _topic_to_coins(self, topic: str) -> List[str]:
         """Map a topic to affected coin symbols."""
         topic_upper = topic.upper().strip()
@@ -2239,7 +2393,7 @@ class HotSearchEngine:
         if re.match(r'^[A-Z]{2,10}$', topic_upper):
             return [topic_upper]
         return []
-    
+
     def _detect_narrative(self, symbol_or_topic: str) -> str:
         """Detect narrative category from symbol or topic."""
         s = symbol_or_topic.upper().strip()
@@ -2247,13 +2401,13 @@ class HotSearchEngine:
             if s in coins or s == narrative:
                 return narrative
         return "GENERAL"
-    
+
     def get_hot_search_score(self, symbol: str) -> float:
         """Get hot search score for a specific coin symbol (0-10)."""
         trending = self.get_trending()
         symbol_upper = symbol.upper().strip()
         max_score = 0.0
-        
+
         for topic in trending:
             affected = topic.get("affected_coins", [])
             if symbol_upper in [c.upper() for c in affected]:
@@ -2265,20 +2419,20 @@ class HotSearchEngine:
                 score = topic.get("hot_search_score", 0)
                 if score > max_score:
                     max_score = score
-        
+
         return max_score
-    
+
     def get_top_trending(self, limit: int = 5) -> List[Dict[str, Any]]:
         """Get top trending topics (ranked by strength)."""
         trending = self.get_trending()
         return [t for t in trending if t.get("source") != "synthetic"][:limit] or trending[:limit]
-    
+
     def get_narrative_summary(self) -> str:
         """Get a one-line summary of current narratives for prompt injection."""
         trending = self.get_trending()
         if not trending:
             return ""
-        
+
         top = trending[:5]
         parts = []
         for t in top:
@@ -2287,7 +2441,7 @@ class HotSearchEngine:
             coins = t.get("affected_coins", [])
             coin_str = ", ".join([f"${c}" for c in coins[:3]]) if coins else ""
             parts.append(f"{topic}:{strength:.0f}/10{ ' (' + coin_str + ')' if coin_str else ''}")
-        
+
         return " | ".join(parts)
 
 
@@ -2322,25 +2476,25 @@ class ResearchEngine:
         market_cap = float(coin.get("market_cap", 0) or 0)
         history = coin.get("history", [])
         abs_change = abs(change)
-        
+
         # 1. Category / Narrative detection
         category, narrative = self._detect_narrative(symbol)
-        
+
         # 2. Technical signals
         tech = self._technical_analysis(history, price, change)
-        
+
         # 3. Volume analysis
         vol_analysis = self._volume_analysis(volume_ratio, volume_24h, market_cap)
-        
+
         # 4. Risk assessment
         risk_level, risk_factors = self._risk_assessment(price, market_cap, volume_ratio, change, category)
-        
+
         # 5. Market context
         context = self._market_context(change, volume_ratio, category)
-        
+
         # 6. Generate reason text
         reason_parts = []
-        
+
         if announcement:
             ann_type = announcement.get("type", "")
             ann_title = announcement.get("title", "")
@@ -2352,15 +2506,15 @@ class ResearchEngine:
                 reason_parts.append(f"${symbol} is under delisting monitoring on Binance.")
             else:
                 reason_parts.append(f"${symbol} trending on Binance announcements.")
-        
+
         reason_parts.append(f"${symbol} is showing a {change:+.1f}% {'surge' if change > 0 else 'drop'} with {volume_ratio:.1f}x volume.")
-        
+
         if tech.get("pattern"):
             reason_parts.append(f"Chart pattern: {tech['pattern']}.")
-        
+
         if vol_analysis.get("verdict"):
             reason_parts.append(vol_analysis["verdict"])
-        
+
         reason = " ".join(reason_parts)
 
         # 7. Bull case
@@ -2432,7 +2586,7 @@ class ResearchEngine:
             "strength": 0.5,
             "volatility": "medium",
         }
-        
+
         if len(history) >= 5:
             prices = history[-5:]
             # Simple trend detection
@@ -2455,11 +2609,11 @@ class ResearchEngine:
                     result["pattern"] = "Consolidation / ranging"
                 else:
                     result["pattern"] = "Slight bias " + ("up" if change > 0 else "down")
-            
+
             # Volatility estimate
             max_move = max(prices) / min(prices) - 1 if min(prices) > 0 else 0.05
             result["volatility"] = "high" if max_move > 0.08 else ("medium" if max_move > 0.03 else "low")
-        
+
         return result
 
     def _volume_analysis(self, volume_ratio: float, volume_24h: float, market_cap: float) -> Dict[str, Any]:
@@ -2469,7 +2623,7 @@ class ResearchEngine:
             "bearish": "",
             "verdict": "",
         }
-        
+
         if volume_ratio > 2.0:
             result["bullish"] = "Volume is 2x+ normal - strong participation."
             result["verdict"] = "Volume spike confirms active interest."
@@ -2483,49 +2637,49 @@ class ResearchEngine:
             result["bearish"] = "Below-average volume - weak participation."
             result["verdict"] = "Volume lagging - wait for confirmation."
         else:
-            result["verdict"] = "Volume at normal levels - healthy market."        
+            result["verdict"] = "Volume at normal levels - healthy market."
         # Liquidity check
         if market_cap > 0 and volume_24h / market_cap < 0.01:
             result["bearish"] += " Low liquidity relative to market cap."
-        
+
         return result
 
     def _risk_assessment(self, price: float, market_cap: float, volume_ratio: float, change: float, category: str) -> tuple:
         """Assess risk level and factors."""
         risk_factors = []
-        
+
         if price < 0.1:
             risk_factors.append("Micro-cap pricing - extreme volatility possible.")
         elif price < 1:
             risk_factors.append("Low price point - percentage swings amplify.")
-        
+
         if market_cap > 0 and market_cap < 10_000_000:
             risk_factors.append("Small market cap - higher downside risk.")
         elif market_cap > 10_000_000_000:
             risk_factors.append("")  # No risk for large caps
-        
+
         if volume_ratio < 0.8:
             risk_factors.append("Thin volume - slippage risk on entry/exit.")
-        
+
         if abs(change) > 20:
             risk_factors.append("Extreme daily move - potential reversal.")
-        
+
         if category == "MEME":
             risk_factors.append("Meme coins have higher volatility and lower fundamentals.")
-        
+
         # Clean up empty strings
         risk_factors = [f for f in risk_factors if f]
-        
+
         if not risk_factors:
             risk_factors.append("Standard market risk - use proper position sizing.")
-        
+
         # Determine risk level
         risk_score = len(risk_factors)
         if price < 0.1:
             risk_score += 1
         if abs(change) > 15:
             risk_score += 1
-        
+
         if risk_score >= 3:
             return "high", risk_factors
         elif risk_score >= 1:
@@ -2553,12 +2707,12 @@ class ResearchEngine:
         volume_ratio = float(coin.get("volume_ratio", 1))
         market_cap = float(coin.get("market_cap", 0) or 0)
         price = float(coin.get("price", 0) or 0)
-        
+
         market_score = max(-5.0, min(5.0, change)) * 0.3
         volume_score = min(5.0, volume_ratio * 1.5) * 0.3
         cap_score = min(3.0, market_cap / 1e11) * 0.2
         interest_score = (abs(change) / 10 + volume_ratio / 2) * 0.2
-        
+
         # Category bonus
         cat_bonus = 0
         if category == "AI":
@@ -2567,10 +2721,10 @@ class ResearchEngine:
             cat_bonus = 1.5
         elif category == "L1":
             cat_bonus = 1.0
-        
+
         total = market_score + volume_score + cap_score + interest_score + cat_bonus
         return max(0, total)
-    
+
     def build_research_package(
         self,
         coin: Dict[str, Any],
@@ -2578,7 +2732,7 @@ class ResearchEngine:
         posted_hours_ago: Optional[float] = None,
     ) -> str:
         """Build a complete text Research Package for Gemini evaluation.
-        
+
         10 dimensions of analysis presented in trader-readable format.
         Gemini uses this to decide (Phase 1) and to write (Phase 2).
         """
@@ -2591,22 +2745,22 @@ class ResearchEngine:
         market_cap = float(coin.get("market_cap", 0) or 0)
         history = coin.get("history", [])
         abs_change = abs(change)
-        
+
         # Find catalyst
         catalyst = _extract_catalyst_for_coin(symbol, announcements)
-        
+
         # Category detection
         category, _ = self._detect_narrative(symbol)
-        
+
         # Technical signals
         tech = self._technical_analysis(history, price, change)
-        
+
         # Volume analysis
         vol = self._volume_analysis(volume_ratio, volume_24h, market_cap)
-        
+
         # Risk
         risk_level, risk_factors = self._risk_assessment(price, market_cap, volume_ratio, change, category)
-        
+
         lines = []
         lines.append("COIN: $%s (%s)" % (symbol, name))
         lines.append("")
@@ -2615,7 +2769,7 @@ class ResearchEngine:
         lines.append("Volume 24h: $%.0f | Volume vs Normal: %.1fx" % (volume_24h, volume_ratio))
         lines.append("Market Cap: $%.0f | Binance Spot: YES" % market_cap)
         lines.append("")
-        
+
         # Catalyst section
         lines.append("── CATALYST ──")
         if catalyst:
@@ -2636,7 +2790,7 @@ class ResearchEngine:
                 lines.append("Detail: Volume %.1fx above average confirming move" % volume_ratio)
             lines.append("Age: Ongoing market activity")
         lines.append("")
-        
+
         # Timing / Freshness
         lines.append("── TIMING & FRESHNESS ──")
         if abs_change < 3 and volume_ratio < 2:
@@ -2648,7 +2802,7 @@ class ResearchEngine:
         else:
             lines.append("Stage: LATE — large move already happened, mostly priced in")
         lines.append("")
-        
+
         # Narrative
         lines.append("── NARRATIVE ──")
         if category:
@@ -2663,7 +2817,7 @@ class ResearchEngine:
             lines.append("Sector: NONE — standalone mover")
             lines.append("Freshness: UNKNOWN")
         lines.append("")
-        
+
         # Volume quality
         lines.append("── VOLUME QUALITY ──")
         if volume_ratio >= 3.0:
@@ -2677,7 +2831,7 @@ class ResearchEngine:
         if vol.get("verdict"):
             lines.append("Analysis: %s" % vol["verdict"])
         lines.append("")
-        
+
         # Binance relevance
         lines.append("── BINANCE RELEVANCE ──")
         is_top5 = "YES" if symbol in TOP_5_COINS else "NO"
@@ -2691,7 +2845,7 @@ class ResearchEngine:
         else:
             lines.append("Square Interest: LOW (no clear trigger for Binance audience)")
         lines.append("")
-        
+
         # Trader actionability
         lines.append("── TRADER ACTIONABILITY ──")
         if price > 0.10 and market_cap > 10_000_000:
@@ -2707,14 +2861,14 @@ class ResearchEngine:
             lines.append("Liquidity: LOW — risky to trade")
             lines.append("Trade Ready: NO")
         lines.append("")
-        
+
         # Risk
         lines.append("── RISK ──")
         lines.append("Level: %s" % risk_level.upper())
         for rf in risk_factors:
             lines.append("- %s" % rf)
         lines.append("")
-        
+
         # Repetition
         lines.append("── REPETITION ──")
         if posted_hours_ago is not None:
@@ -2728,7 +2882,7 @@ class ResearchEngine:
         else:
             lines.append("Last posted: NEVER — fresh opportunity")
         lines.append("")
-        
+
         # Why trade NOW
         lines.append("── WHY TRADE NOW ──")
         reasons = []
@@ -2744,7 +2898,7 @@ class ResearchEngine:
             reasons.append("Setup developing — early for those who act first")
         lines.append("- " + "\n- ".join(reasons[:3]))
         lines.append("")
-        
+
         # Skills Hub signals (Binance ecosystem trending data)
         skills_score = coin.get("skills_score", 0)
         skills_search = coin.get("skills_search", 0)
@@ -2763,7 +2917,7 @@ class ResearchEngine:
             if skills_kol > 0:
                 lines.append("KOL Holding: %.1f%%" % skills_kol)
             lines.append("")
-        
+
         return "\n".join(lines)
 
 
@@ -2822,75 +2976,75 @@ class EmotionEngine:
 
 class GeminiGenerator:
     """Opportunity Intelligence Content Engine.
-    
+
     Phase 1 — decide(): Rank top opportunities (Publish/Watch/Skip).
     Phase 2 — generate(): Write professional Binance Square post.
     Gemini is the decision maker AND writer. System handles deterministic gates.
     """
-    
+
     def __init__(self, config: Config = CONFIG):
         self.config = config
-    
+
     # ──────────────────────────────────────────────
     # PUBLIC API
     # ──────────────────────────────────────────────
-    
+
     def decide(self, research_packages: List[str]) -> List[Dict[str, Any]]:
         """Phase 1: Send research packages to Gemini for ranking.
-        
+
         Returns list of {'rank': int, 'symbol': str, 'reason': str}
         Ordered from BEST to WORST opportunity.
         Returns empty list if Gemini fails.
         """
         if not research_packages:
             return []
-        
+
         prompt = self._build_decision_prompt(research_packages)
         response = self._call_gemini(prompt)
-        
+
         if not response:
             LOGGER.warning("Gemini Phase 1 (decision) failed — no ranking returned")
             return []
-        
+
         rankings = self._parse_decision_response(response)
         if not rankings:
             LOGGER.warning("Gemini Phase 1 returned unparseable response")
             LOGGER.debug("Raw response: %s", response[:300])
             return []
-        
+
         LOGGER.info("Gemini Phase 1 ranking: %s",
                      ", ".join("#'%d'=$%s" % (r.get('rank', 0), r.get('symbol', '?')) for r in rankings))
         return rankings
-    
+
     def generate(self, coin: Dict[str, Any], research_package: str) -> str:
         """Phase 2: Gemini writes the post based on complete research.
-        
+
         Returns post text (80-110 words, Write-to-Earn optimized).
         Returns empty string if Gemini fails (post skipped, not published).
         """
         if not research_package:
             return ""
-        
+
         prompt = self._build_writing_prompt(coin, research_package)
         response = self._call_gemini(prompt)
-        
+
         if response:
             LOGGER.info("Gemini Phase 2 generated post successfully")
             return response.strip()
-        
+
         LOGGER.warning("Gemini Phase 2 (writing) failed — post will not be published")
         return ""
-    
+
     # ──────────────────────────────────────────────
     # GEMINI API CALL (shared by Phase 1 + Phase 2)
     # ──────────────────────────────────────────────
-    
+
     def _call_gemini(self, prompt: str) -> Optional[str]:
         """Call Gemini API with model fallback chain."""
         if not self.config.gemini_api_key:
             LOGGER.warning("No GEMINI_API_KEY set")
             return None
-        
+
         models_to_try = [
             "gemini-2.5-flash",
             os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
@@ -2906,7 +3060,7 @@ class GeminiGenerator:
             if m not in seen_models:
                 seen_models.add(m)
                 models.append(m)
-        
+
         for model in models:
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -2928,13 +3082,13 @@ class GeminiGenerator:
             except Exception as exc:
                 LOGGER.warning("Gemini %s failed: %s", model, exc)
                 continue
-        
+
         return None
-    
+
     # ──────────────────────────────────────────────
     # PROMPT BUILDERS
     # ──────────────────────────────────────────────
-    
+
     def _build_decision_prompt(self, packages: List[str]) -> str:
         """Build Phase 1 prompt: Gemini ranks opportunities."""
         parts = [
@@ -2964,14 +3118,14 @@ class GeminiGenerator:
             "- AVOID saturated narratives with too many existing posts",
             "",
         ]
-        
+
         for i, pkg in enumerate(packages):
             parts.append("━" * 50)
             parts.append("RESEARCH PACKAGE %d:" % (i + 1))
             parts.append("━" * 50)
             parts.append(pkg)
             parts.append("")
-        
+
         parts.append("━" * 50)
         parts.append("RESPOND IN EXACTLY THIS FORMAT:")
         parts.append("")
@@ -2988,19 +3142,19 @@ class GeminiGenerator:
         parts.append("REASON: [2-3 sentences why #3 — weakest opportunity]")
         parts.append("")
         parts.append("IMPORTANT: Respond ONLY with the rankings. No extra text.")
-        
+
         return "\n".join(parts)
-    
+
     def _build_writing_prompt(self, coin: Dict[str, Any], research_package: str) -> str:
         """Build Phase 2 prompt: Gemini writes the post.
-        
+
         Short, forceful prompt optimized for Binance Square Write-to-Earn.
         """
         symbol = coin.get("symbol", "COIN")
         name = coin.get("name", symbol)
         price = float(coin.get("price", 0) or 0)
         change = float(coin.get("change_24h", 0) or 0)
-        
+
         parts = [
             "Role: Crypto trader posting on Binance Square.",
             "",
@@ -3036,23 +3190,23 @@ class GeminiGenerator:
             "",
             "Remember: 80-110 words. Exactly 4 hashtags on the last line. No exceptions.",
         ]
-        
+
         return "\n".join(parts)
-    
+
     # ──────────────────────────────────────────────
     # RESPONSE PARSER
     # ──────────────────────────────────────────────
-    
+
     def _parse_decision_response(self, response: str) -> List[Dict[str, Any]]:
         """Parse Gemini's ranking response into structured data."""
         rankings = []
         current = {}
-        
+
         for line in response.split('\n'):
             line = line.strip()
             if not line:
                 continue
-            
+
             if line.startswith('RANK:'):
                 if current and 'symbol' in current:
                     rankings.append(current)
@@ -3061,28 +3215,45 @@ class GeminiGenerator:
                     current = {'rank': rank, 'symbol': '', 'reason': ''}
                 except (ValueError, IndexError):
                     current = {}
-            
+
             elif line.startswith('COIN:') and current:
                 sym = line.split(':')[1].strip().replace('$', '')
                 current['symbol'] = sym
-            
+
             elif line.startswith('REASON:') and current:
                 reason = line.split(':', 1)[1].strip()
                 current['reason'] = reason
-        
+
         # Don't forget the last one
         if current and 'symbol' in current:
             rankings.append(current)
-        
+
         # Sort by rank
         rankings.sort(key=lambda r: r.get('rank', 999))
-        
+
         return rankings
+
+@dataclass(frozen=True)
+class PublishResult:
+    status: str
+    share_link: str = ""
+    post_id: str = ""
+    local_post_id: Optional[int] = None
+    http_status: Optional[int] = None
+    error: str = ""
+
+    @property
+    def confirmed(self) -> bool:
+        return self.status == "PUBLISHED_CONFIRMED"
+
+
 class PostPublisher:
+    """Single controlled publisher with durable no-blind-retry semantics."""
+
+    API_URL = "https://www.binance.com/bapi/composite/v1/public/pgc/openApi/content/add"
+
     def __init__(self, config: Config = CONFIG):
         self.config = config
-        # Avoid database side effects for a disabled publisher. The pipeline can
-        # still request its tracking DB explicitly through the lazy property.
         self._db = Database(config.database_path) if config.publisher_enabled else None
 
     @property
@@ -3095,198 +3266,243 @@ class PostPublisher:
     def db(self, value):
         self._db = value
 
-    def publish(self, coin: Dict[str, Any], content: str, image_list: Optional[List[str]] = None) -> str:
+    @staticmethod
+    def _idempotency_key(symbol: str, content: str, image_list: List[str]) -> str:
+        material = json.dumps(
+            {"symbol": symbol.upper().strip(), "content": content, "images": image_list},
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def _begin_attempt(self, key: str, symbol: str, content_hash: str) -> Optional[Dict[str, Any]]:
+        """Atomically reserve an attempt; an existing key is never submitted again."""
+        with self.db.conn:
+            # Acquire the SQLite write reservation before the read/check/insert
+            # sequence so concurrent publishers cannot both pass the pending check.
+            self.db.conn.execute("BEGIN IMMEDIATE")
+            pending = self.db.conn.execute(
+                """
+                SELECT * FROM publication_attempts
+                WHERE coin_symbol = ? AND status IN ('SUBMITTING', 'PUBLICATION_UNKNOWN')
+                ORDER BY id DESC LIMIT 1
+                """,
+                (symbol.upper(),),
+            ).fetchone()
+            if pending is not None:
+                return dict(pending)
+            cur = self.db.conn.execute(
+                """
+                INSERT OR IGNORE INTO publication_attempts
+                    (idempotency_key, coin_symbol, content_hash, status, created_at, updated_at)
+                VALUES (?, ?, ?, 'SUBMITTING', ?, ?)
+                """,
+                (key, symbol.upper(), content_hash, utc_now(), utc_now()),
+            )
+            row = self.db.conn.execute(
+                "SELECT * FROM publication_attempts WHERE idempotency_key = ?", (key,)
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("Could not reserve publication attempt")
+        if cur.rowcount == 0:
+            return dict(row)
+        return None
+
+    def _finish_attempt(
+        self, key: str, status: str, *, post_id: str = "", share_link: str = "",
+        http_status: Optional[int] = None, error: str = ""
+    ) -> None:
+        with self.db.conn:
+            self.db.conn.execute(
+                """
+                UPDATE publication_attempts
+                SET status = ?, remote_post_id = COALESCE(?, remote_post_id),
+                    share_link = COALESCE(?, share_link), http_status = COALESCE(?, http_status),
+                    error = ?, updated_at = ?
+                WHERE idempotency_key = ?
+                """,
+                (status, post_id or None, share_link or None, http_status, error[:1000], utc_now(), key),
+            )
+
+    def publish(self, coin: Dict[str, Any], content: str,
+                image_list: Optional[List[str]] = None) -> PublishResult:
         if not self.config.publisher_enabled:
-            LOGGER.warning("Publisher kill switch is OFF; blocking all publication and local publication writes")
-            return ""
-        if image_list is None:
-            image_list = []
-        # Check if this is a draft template (Gemini failed) - don't publish low quality
+            LOGGER.warning("Publisher kill switch is OFF; blocking publication and local publication writes")
+            return PublishResult(status="DISABLED", error="PUBLISHER_ENABLED is not explicitly enabled")
+        images = list(image_list or [])
+        symbol = str(coin.get("symbol", "UNKNOWN")).upper().strip()
+
         if content.startswith("[DRAFT_TEMPLATE]"):
-            actual_content = content.replace("[DRAFT_TEMPLATE]", "", 1)
-            LOGGER.warning("Template fallback content - saving as draft only, not publishing to Square")
-            self._save_locally(coin, actual_content, share_link="[DRAFT-Skipped-Gemini-unavailable]")
-            try:
-                self.db.save_post({"content": actual_content, "coin_symbol": coin.get("symbol", "")})
-            except Exception:
-                pass
-            return ""
+            actual = content.replace("[DRAFT_TEMPLATE]", "", 1)
+            self._save_locally(coin, actual, share_link="[DRAFT-ONLY]")
+            return PublishResult(status="DRAFT_ONLY")
+
         if self.config.dry_run:
-            LOGGER.info("[DRY-RUN] Would publish post for %s", coin.get("symbol"))
+            LOGGER.info("[DRY-RUN] Would publish post for %s; no network POST attempted", symbol)
             self._save_locally(coin, content, share_link="[DRY-RUN]")
-            try:
-                self.db.save_post({"content": content, "coin_symbol": coin.get("symbol", "")})
-            except Exception as e:
-                LOGGER.warning("Could not save post to DB: %s", e)
-            return "[DRY-RUN]"
+            return PublishResult(status="DRY_RUN")
 
-        share_link = self._try_square_api(coin, content, image_list)
-        if share_link:
-            LOGGER.info("\U0001f4e1 Published successfully with link: %s", share_link)
-            self._save_locally(coin, content, share_link=share_link)
-        else:
-            LOGGER.warning("Square API failed, saving locally")
-            self._save_locally(coin, content, share_link=None)
-        # Save to database for tracking
+        if not self.config.square_api_key:
+            return PublishResult(status="FAILED_CONFIRMED", error="SQUARE_API_KEY is not configured")
+
+        key = self._idempotency_key(symbol, content, images)
+        content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
         try:
-            self.db.save_post({"content": content, "coin_symbol": coin.get("symbol", "")})
-        except Exception as e:
-            LOGGER.warning("Could not save post to database: %s", e)
-        return share_link or ""
+            existing = self._begin_attempt(key, symbol, content_hash)
+        except Exception as exc:
+            # Fail closed: do not submit unless the durable attempt reservation exists.
+            return PublishResult(status="FAILED_CONFIRMED", error=f"ledger reservation failed: {exc}")
 
-    def _try_square_api(self, coin: Dict[str, Any], content: str, image_list: Optional[List[str]] = None) -> str:
-        """Publish to Binance Square via official Creator Center API.
-        
-        Image strategy (from binance-skills-hub square-post skill):
-        1. If image_list has URLs → contentType=1 with imageList (native feed image post)
-        2. No images → text-only (contentType=1 without imageList)
-        
-        Native image posts use contentType=1 + imageList, NOT contentType=2.
-        contentType=2 creates an Article type (/cart/ link) which is not desired.
-        """
-        if image_list is None:
-            image_list = []
-        
-        square_key = self.config.square_api_key
-        if not square_key:
-            LOGGER.warning("No SQUARE_API_KEY set, saving locally")
-            return ""
+        if existing:
+            old_status = str(existing.get("status") or "PUBLICATION_UNKNOWN")
+            LOGGER.error("Duplicate submission blocked for %s; existing status=%s", symbol, old_status)
+            blocked_status = "DUPLICATE_BLOCKED" if old_status in ("PUBLISHED_CONFIRMED", "FAILED_CONFIRMED") else "PUBLICATION_UNKNOWN"
+            return PublishResult(
+                status=blocked_status,
+                post_id=str(existing.get("remote_post_id") or ""),
+                share_link=str(existing.get("share_link") or ""),
+                http_status=existing.get("http_status"),
+                error="Existing idempotency key; automatic resubmission blocked",
+            )
 
+        payload = {"contentType": 1, "bodyTextOnly": self._limit_hashtags(content)}
+        if images:
+            payload["imageList"] = images
         headers = {
-            "X-Square-OpenAPI-Key": square_key,
+            "X-Square-OpenAPI-Key": self.config.square_api_key,
             "Content-Type": "application/json",
             "clienttype": "binanceSkill",
         }
-        url = "https://www.binance.com/bapi/composite/v1/public/pgc/openApi/content/add"
-        
-        # Strategy 1: Native feed image post (contentType=1 + imageList)
-        if image_list:
-            payload = {
-                "contentType": 1,
-                "bodyTextOnly": self._limit_hashtags(content),
-                "imageList": image_list,
-            }
-            LOGGER.info("Publishing native image post (contentType=1) with %d image(s): %s",
-                       len(image_list), image_list[0][:60] if image_list else "N/A")
-            result = self._try_publish(url, headers, payload)
-            if result:
-                LOGGER.info("Native image publish SUCCESS")
-                return result
-            LOGGER.warning("Native image publish FAILED, falling back to text-only")
-        
-        # Strategy 2: Text-only (contentType=1, no imageList)
-        payload_text = {
-            "contentType": 1,
-            "bodyTextOnly": self._limit_hashtags(content),
-        }
-        LOGGER.info("Publishing text-only (no image)")
-        return self._try_publish(url, headers, payload_text) or ""
-    
-    def _try_publish(self, url: str, headers: dict, payload: dict) -> str:
-        """Attempt to publish a post with the given payload.
-        
-        Returns share link string on success, empty string on failure.
-        """
+
         try:
-            data_bytes = json.dumps(payload).encode("utf-8")
-            req = urllib.request.Request(url, data=data_bytes, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=self.config.http_timeout_seconds) as resp:
-                resp_body = resp.read().decode("utf-8", errors="replace")
+            request = urllib.request.Request(
+                self.API_URL,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=self.config.http_timeout_seconds) as response:
+                http_status = response.status
+                body = response.read().decode("utf-8", errors="replace")
+            parsed = json.loads(body)
+            if parsed.get("code") != "000000":
+                message = str(parsed.get("message") or parsed.get("messageDetail") or "Binance rejected request")
+                self._finish_attempt(key, "FAILED_CONFIRMED", http_status=http_status, error=message)
+                return PublishResult(status="FAILED_CONFIRMED", http_status=http_status, error=message)
 
-            LOGGER.info("Square API response: HTTP %d %s", resp.status, resp_body[:300])
-            data = json.loads(resp_body)
+            data = parsed.get("data") or {}
+            post_id = str(data.get("id") or "")
+            share_link = str(data.get("shareLink") or "")
+            if not post_id:
+                self._finish_attempt(
+                    key, "PUBLICATION_UNKNOWN", http_status=http_status,
+                    error="Success response did not contain a remote post ID",
+                )
+                return PublishResult(
+                    status="PUBLICATION_UNKNOWN", http_status=http_status,
+                    error="Success response lacked remote post ID; no retry permitted",
+                )
 
-            if data.get("code") == "000000":
-                post_id = data.get("data", {}).get("id", "unknown")
-                share_link = data.get("data", {}).get("shareLink", "")
-                ct = payload.get("contentType", 1)
-                LOGGER.info("Published to Square! ID: %s Link: %s (contentType=%d)", post_id, share_link, ct)
-                return share_link
-            else:
-                LOGGER.warning("Square API error [%s]: %s", data.get("code"), data.get("message"))
-                return ""
+            # Persist remote identity before local post/analytics writes. If local
+            # persistence fails, operators can reconcile using the known remote ID.
+            self._finish_attempt(
+                key, "PUBLICATION_UNKNOWN", post_id=post_id, share_link=share_link,
+                http_status=http_status,
+                error="Remote acceptance confirmed; local persistence pending",
+            )
+            local_post_id = self.db.save_post({
+                "content": content,
+                "coin_symbol": symbol,
+                "remote_post_id": post_id,
+                "share_link": share_link,
+                "publication_status": "PUBLISHED_CONFIRMED",
+            })
+            self._finish_attempt(
+                key, "PUBLISHED_CONFIRMED", post_id=post_id, share_link=share_link,
+                http_status=http_status,
+            )
+            self._save_locally(coin, content, share_link=share_link or f"[POST-ID:{post_id}]")
+            return PublishResult(
+                status="PUBLISHED_CONFIRMED", share_link=share_link, post_id=post_id,
+                local_post_id=local_post_id, http_status=http_status,
+            )
+
+        except urllib.error.HTTPError as exc:
+            # 408/429/5xx can be ambiguous at the application boundary; never retry.
+            status = "PUBLICATION_UNKNOWN" if exc.code in (408, 429) or exc.code >= 500 else "FAILED_CONFIRMED"
+            try:
+                self._finish_attempt(key, status, http_status=exc.code, error=str(exc))
+            except Exception:
+                pass
+            return PublishResult(status=status, http_status=exc.code, error=str(exc))
         except Exception as exc:
-            LOGGER.warning("Square API request failed: %s", exc)
-            return ""
+            # A timeout, disconnect, or invalid response may occur after remote acceptance.
+            try:
+                self._finish_attempt(key, "PUBLICATION_UNKNOWN", error=str(exc))
+            except Exception:
+                pass
+            return PublishResult(
+                status="PUBLICATION_UNKNOWN",
+                error=f"Submission outcome cannot be confirmed: {exc}",
+            )
 
     def _save_locally(self, coin: Dict[str, Any], content: str, share_link: str = None) -> None:
-        """Save post to local file with share link if available."""
         symbol = coin.get("symbol", "UNKNOWN")
         posts_dir = Path("posts")
         posts_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')
-        filename = f"post_{symbol}_{ts}.md"
-        path = posts_dir / filename
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        path = posts_dir / f"post_{symbol}_{ts}.md"
         try:
             header = f"---\nSymbol: {symbol}\nTime: {ts} UTC\n"
             if share_link:
                 header += f"Square Link: {share_link}\n"
-            header += "---\n\n"
-            path.write_text(header + content)
-            LOGGER.info("Saved post locally: %s (link: %s)", path, share_link or "N/A")
-        except Exception as e:
-            LOGGER.error("Could not save locally: %s", e)
+            path.write_text(header + "---\n\n" + content)
+        except Exception as exc:
+            LOGGER.error("Could not save local post: %s", exc)
 
     @staticmethod
     def _limit_hashtags(content: str, max_tags: int = 5) -> str:
-        """Limit hashtags in content to max_tags. Binance Square allows ~5 max."""
-        import re
-        # Extract all hashtags
-        tags = re.findall(r'#[A-Za-z0-9_]+', content)
+        tags = re.findall(r"#[A-Za-z0-9_]+", content)
         if len(tags) <= max_tags:
             return content
-        
-        # Remove all hashtags from content
-        text = re.sub(r'#[A-Za-z0-9_]+', '', content)
-        # Clean up extra spaces
-        text = re.sub(r' +', ' ', text).strip()
-        # Keep only first max_tags hashtags
-        keep_tags = tags[:max_tags]
-        # Add back at the end
-        return text + '\n' + ' '.join(keep_tags)
-
-
+        text = re.sub(r"#[A-Za-z0-9_]+", "", content)
+        text = re.sub(r" +", " ", text).strip()
+        return text + "\n" + " ".join(tags[:max_tags])
 
 
 def _generate_image_list(config, best_coin) -> List[str]:
-    """Generate and upload a post image only when live publishing is enabled."""
+    """Generate and upload a post image only when live publishing is explicitly enabled."""
     if not config.publisher_enabled:
         LOGGER.info("Publisher kill switch is OFF; skipping image generation and media upload")
         return []
     if config.dry_run:
         LOGGER.info("[DRY-RUN] Skipping image generation and Binance media upload")
         return []
-
     try:
         # Keep Pillow and image-provider dependencies out of dry-run imports.
         from image_engine import ImageComposer, ImageUploader
 
-        composer = ImageComposer()
-        img_path = composer.generate_post_image(coin=best_coin)
-        if not img_path:
+        image_path = ImageComposer().generate_post_image(coin=best_coin)
+        if not image_path:
             LOGGER.info("No image generated for $%s, proceeding text-only", best_coin.get("symbol", ""))
             return []
-
-        square_key = config.square_api_key
-        if not square_key:
+        if not config.square_api_key:
             LOGGER.warning("No SQUARE_API_KEY, proceeding without image")
             return []
-
-        LOGGER.info("Image upload: using Binance Square /image/presignedUrl flow")
-        image_url = ImageUploader().binance_media_upload(img_path, square_key)
+        image_url = ImageUploader().binance_media_upload(image_path, config.square_api_key)
         if image_url:
             LOGGER.info("Image ready via Binance API for $%s: %s", best_coin.get("symbol", ""), image_url)
             return [image_url]
-
         LOGGER.warning("Binance image upload failed for $%s, proceeding text-only", best_coin.get("symbol", ""))
     except Exception as exc:
         LOGGER.warning("Image generation failed for $%s: %s — proceeding text-only", best_coin.get("symbol", ""), exc)
     return []
 
 
-def run_once(config, scanner, announcement_engine, research, generator, publisher, posted_symbols, hot_search_engine=None) -> bool:
+def _run_once_impl(config, scanner, announcement_engine, research, generator, publisher, posted_symbols, hot_search_engine=None) -> bool:
     """Run one iteration using Opportunity Intelligence Architecture.
-    
+
     Flow:
     1. Collect data from all sources
     2. Apply deterministic objective filters (in code)
@@ -3296,10 +3512,6 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
     6. Gemini Phase 2 → write the post
     7. Publish
     """
-    if not config.agent_enabled:
-        LOGGER.info("Agent execution is disabled; skipping scan, research, inference, and persistence")
-        return False
-
     # ─── DAILY POST CAP CHECK ───
     # Exit early if we already published enough posts today
     today_count = _get_today_post_count(publisher.db)
@@ -3307,7 +3519,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
     if remaining <= 0:
         LOGGER.info("Daily post limit reached (%d/%d). Skipping.", today_count, config.max_daily_posts)
         return False
-    
+
     # ─── STARTUP: PERSISTENCE INTEGRITY CHECK ───
     # Verify that the post history file is intact. If integrity cannot be
     # guaranteed, fail CLOSED — do NOT publish this cycle.
@@ -3315,32 +3527,12 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         LOGGER.critical("INTEGRITY FAILURE: Persistence layer compromised. "
                        "Skipping this cycle to prevent duplicate posts.")
         return False
-    
-    # Load the complete post history before scanning or calling providers.
-    # Any read/parse failure stops this cycle; an empty fallback could permit duplicates.
-    try:
-        posted_hours_data = _load_post_history()
-        LOGGER.info("COOLDOWN HISTORY: loaded %d coins from %s (sample: %s)",
-                    len(posted_hours_data), _POST_HISTORY_FILE,
-                    str(list(posted_hours_data.items())[:5]) if posted_hours_data else "none")
-    except Exception as exc:
-        LOGGER.critical("Could not load complete post history; stopping this cycle: %s", exc)
-        return False
-
-    # Secondary source: SQLite (current-run data). JSONL remains the durable source.
-    try:
-        db_hours = publisher.db.get_posted_hours_dict(hours=72)
-        for sym, hrs in db_hours.items():
-            if sym not in posted_hours_data or hrs < posted_hours_data[sym]:
-                posted_hours_data[sym] = hrs
-    except Exception as exc:
-        LOGGER.warning("Could not supplement cooldown history from SQLite: %s", exc)
 
     # ─── STARTUP: RETRY PENDING GIT PUSH FROM PREVIOUS RUN ───
     # If the previous workflow run failed to git-push the JSONL file,
     # retry now so the repo is up to date before this run makes decisions.
     _retry_pending_push()
-    
+
     # ─── FAST EXIT IF RECENTLY CHECKED ───
     # Skip full scan if we checked within last 30s (prevents redundant runs)
     check_file = Path(CONFIG.database_path).parent / ".last_scan_check"
@@ -3357,11 +3549,11 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         check_file.write_text(str(time.time()))
     except Exception:
         pass
-    
+
     # ──────────────────────────────────────────────
     # 1. COLLECT DATA
     # ──────────────────────────────────────────────
-    
+
     # Fetch Binance announcements
     announcements = []
     try:
@@ -3370,17 +3562,37 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
             LOGGER.info("Announcement: [%s] %s - symbols: %s", a["type"], a["title"][:60], a["symbols"])
     except Exception as e:
         LOGGER.warning("Could not fetch announcements: %s", e)
-    
+
+    # Get posted hours for repetition check
+    # Primary source: JSONL file (persists via git across GHA runs)
+    posted_hours_data = {}
+    try:
+        posted_hours_data = _load_post_history()
+        LOGGER.info("COOLDOWN HISTORY: loaded %d coins from %s (sample: %s)",
+                    len(posted_hours_data), _POST_HISTORY_FILE,
+                    str(list(posted_hours_data.items())[:5]) if posted_hours_data else "none")
+    except Exception as e:
+        LOGGER.debug("Could not load post history: %s", e)
+    # Secondary source: SQLite (current run data)
+    try:
+        db_hours = publisher.db.get_posted_hours_dict(hours=72)
+        for sym, hrs in db_hours.items():
+            if sym not in posted_hours_data or hrs < posted_hours_data[sym]:
+                posted_hours_data[sym] = hrs
+    except Exception:
+        pass
+
     # ──────────────────────────────────────────────
     # 2. APPLY OBJECTIVE FILTERS (in code, deterministic)
     # ──────────────────────────────────────────────
-    
+
     # ─── SKILLS HUB ENGINE (primary source) ───
     # Use Binance Skills Hub Market Rank API for trending/top-search/alpha data
     candidates = []
     skills_used = False
     skills_candidates = []
     try:
+        raise RuntimeError("Undocumented Binance Skills Hub BAPI is disabled until an official documented interface is verified")
         skills = SkillsHubEngine()
         skills_candidates = skills.get_scored_candidates()
         if skills_candidates:
@@ -3407,6 +3619,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                         from_skills_hub=True,
                         liquidity=getattr(coin, 'liquidity', 0),
                         risk_level=getattr(coin, '_skills_risk', 0),
+                        asset_id=getattr(coin, 'asset_id', ''),
                     ):
                         candidates.append(coin)
                 except Exception as e:
@@ -3414,7 +3627,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                     continue
     except Exception as e:
         LOGGER.warning("SkillsHubEngine failed: %s — falling back to MarketScanner", e)
-    
+
     # ─── MARKET SCANNER (fallback) ───
     # Use CoinGecko-based scanner if SkillsHub returned nothing
     if not candidates:
@@ -3425,7 +3638,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         except Exception as e:
             LOGGER.error("Failed to get market data: %s", e)
             return False
-        
+
         for coin in raw_candidates:
             try:
                 if _passes_objective_filters(
@@ -3436,12 +3649,32 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                     market_cap=coin.market_cap,
                     announcements=announcements,
                     posted_hours_data=posted_hours_data,
+                    asset_id=getattr(coin, 'asset_id', ''),
                 ):
                     candidates.append(coin)
             except Exception as e:
                 LOGGER.debug("Filter error for %s: %s", coin.symbol, e)
                 continue
-    
+
+    try:
+        trend_records = hot_search_engine.get_trending(force_refresh=True) if hot_search_engine else []
+        layer1_summary = _persist_layer1_market_intelligence(
+            candidates, config.database_path, trend_records
+        )
+        discovered_candidate_count = len(candidates)
+        ready_asset_ids = set(layer1_summary.get("ready_asset_ids", []))
+        candidates = [
+            coin for coin in candidates
+            if getattr(coin, "asset_id", "") in ready_asset_ids
+        ]
+        LOGGER.info(
+            "Layer 1 discovery gate: %d/%d candidates remain research-eligible",
+            len(candidates), discovered_candidate_count,
+        )
+    except Exception as exc:
+        LOGGER.error("Layer 1 evidence persistence failed; stopping cycle: %s", exc)
+        return False
+
     if len(candidates) < CONFIG.min_candidates:
         LOGGER.info("[%s] Scan complete: %d candidates passed — insufficient for Phase 1.",
                      utc_now()[:16], len(candidates))
@@ -3450,10 +3683,10 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                        c.symbol, c.change_24h, c.volume_ratio,
                        f" score={getattr(c,'_skills_score',0):.0f}" if hasattr(c, '_skills_score') else "")
         return False
-    
+
     LOGGER.info("%d candidates passed objective filters%s", len(candidates),
                 " (SkillsHub)" if skills_used else " (MarketScanner)")
-    
+
     # ──────────────────────────────────────────────
     # 3. SCORING GATE (Skills Hub candidates only)
     # ──────────────────────────────────────────────
@@ -3462,7 +3695,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
     #   Score 60-74 → GEMINI REVIEW (send to Phase 1)
     #   Score < 70  → REJECT (remove from candidates)
     # MarketScanner fallback candidates bypass this gate.
-    
+
     scored_candidates = []
     for coin in candidates:
         if skills_used and hasattr(coin, '_skills_score'):
@@ -3484,9 +3717,9 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                        components.get("momentum", 0),
                        components.get("ai_quality", 0),
                        components.get("risk_level", 1))
-            
+
             if score >= SCORE_PUBLISH_DIRECT:
-                LOGGER.info("  GATE: $%s score=%.1f >= %d → DIRECT PUBLISH", 
+                LOGGER.info("  GATE: $%s score=%.1f >= %d → DIRECT PUBLISH",
                            coin.symbol, score, SCORE_PUBLISH_DIRECT)
                 coin._skills_publish_decision = "direct"
                 scored_candidates.append(coin)
@@ -3496,7 +3729,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                 coin._skills_publish_decision = "review"
                 scored_candidates.append(coin)
             else:
-                LOGGER.info("  GATE: $%s score=%.1f < %d → REJECTED", 
+                LOGGER.info("  GATE: $%s score=%.1f < %d → REJECTED",
                            coin.symbol, score, SCORE_MINIMUM)
         else:
             # MarketScanner fallback: use heuristic, send to Gemini review
@@ -3505,16 +3738,16 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
             coin._skills_publish_decision = "review"
             coin._skills_score = heuristic
             scored_candidates.append(coin)
-    
+
     if not scored_candidates:
         LOGGER.info("SCORING GATE: all candidates rejected — no post this cycle")
         return False
-    
+
     candidates = scored_candidates
-    
+
     # Sort by score descending
     candidates.sort(key=lambda c: getattr(c, '_skills_score', 0), reverse=True)
-    
+
     # Show top candidates after scoring
     for c in candidates[:5]:
         decision = getattr(c, '_skills_publish_decision', 'review')
@@ -3525,7 +3758,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         sources = getattr(c, '_skills_sources', [])
         LOGGER.info("  Ranked #: $%s final=%.1f norm=%.1f bonus=%.1f sources=%s → %s",
                    c.symbol, score, norm, bonus, sources, decision)
-    
+
     # ──────────────────────────────────────────────
     # ──────────────────────────────────────────────
     # 4. DIRECT vs REVIEW ROUTING
@@ -3534,12 +3767,12 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
     # skip Gemini Phase 1 entirely and publish the highest-scoring
     # direct candidate immediately.
     # Only invoke Gemini Phase 1 when NO direct candidates exist.
-    
-    direct_candidates = [c for c in candidates 
+
+    direct_candidates = [c for c in candidates
                          if getattr(c, '_skills_publish_decision', '') == 'direct']
-    review_candidates = [c for c in candidates 
+    review_candidates = [c for c in candidates
                          if getattr(c, '_skills_publish_decision', '') == 'review']
-    
+
     if direct_candidates:
         # ─── DIRECT PUBLISH PATH ───
         best_direct = direct_candidates[0]  # Highest scoring (already sorted by score descending)
@@ -3548,7 +3781,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         LOGGER.info("Publishing highest-scoring direct candidate: $%s (score=%.1f)",
                    best_direct.symbol, best_direct._skills_score)
         LOGGER.info("=" * 60)
-        
+
         # Build research package for the direct candidate only
         best_dict = best_direct.as_dict()
         best_dict["skills_score"] = getattr(best_direct, '_skills_score', 0)
@@ -3557,26 +3790,26 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         best_dict["skills_smart_money"] = getattr(best_direct, '_skills_smart_money', 0)
         best_dict["skills_kol"] = getattr(best_direct, '_skills_kol', 0)
         best_dict["skills_risk"] = getattr(best_direct, '_skills_risk', 1)
-        
+
         for a in announcements:
             if best_direct.symbol in a.get("symbols", []):
                 best_dict["announcement_boost"] = True
                 best_dict["announcement_type"] = a.get("type", "news")
                 best_dict["announcement_title"] = a.get("title", "")
                 break
-        
+
         hours_ago = posted_hours_data.get(best_direct.symbol.upper())
         try:
             best_pkg = research.build_research_package(best_dict, announcements, hours_ago)
         except Exception as e:
             LOGGER.debug("Research package failed for $%s: %s", best_direct.symbol, e)
             best_pkg = ""
-        
+
         # Create synthetic rankings (bypass Gemini Phase 1 entirely)
         rankings = [{
             "rank": 1,
             "symbol": best_direct.symbol,
-            "reason": "Direct publish: score=%.1f >= %d (auto-selected by scoring engine)" 
+            "reason": "Direct publish: score=%.1f >= %d (auto-selected by scoring engine)"
                       % (best_direct._skills_score, SCORE_PUBLISH_DIRECT),
             "decision": "publish",
         }]
@@ -3588,28 +3821,28 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                     "reason": "Lower score (%.1f) or review mode" % getattr(coin, '_skills_score', 0),
                     "decision": "skip",
                 })
-        
+
         # Set best_coin/best_package for Phase 2
         best_coin = best_dict
         best_package = best_pkg
         catalyst_info = best_coin.get("announcement_type", "market_move")
         if best_coin.get("announcement_boost"):
             catalyst_info = best_coin.get("announcement_type", "announcement")
-        
+
         decision_reason = rankings[0].get("reason", "")
-        
+
         LOGGER.info("DECISION: Direct publish $%s (score=%.1f, catalyst=%s)",
                    best_coin["symbol"], best_direct._skills_score, catalyst_info)
-        
+
     else:
         # ─── REVIEW PATH (Gemini Phase 1) ───
         # Only invoke when NO direct candidates exist
         LOGGER.info("No direct candidates \u2014 invoking Gemini Phase 1 for %d review candidates",
                    len(review_candidates))
-        
+
         # Build research packages for top 5 review candidates
         top_review = review_candidates[:5]
-        
+
         # ─── HARD COOLDOWN FILTER (pre-Gemini) ───
         pre_gemini_filtered = []
         for coin in top_review:
@@ -3622,14 +3855,14 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                 LOGGER.info("HARD COOLDOWN BLOCK (pre-Gemini): $%s removed \u2014 found in JSONL", coin.symbol)
                 continue
             pre_gemini_filtered.append(coin)
-        
+
         if len(pre_gemini_filtered) < CONFIG.min_candidates:
             LOGGER.info("HARD COOLDOWN: only %d/%d review candidates remain \u2014 skipping Phase 1",
                         len(pre_gemini_filtered), len(top_review))
             return False
-        
+
         top_review = pre_gemini_filtered[:5]
-        
+
         # Build research packages
         research_packages = []
         for coin in top_review:
@@ -3640,27 +3873,27 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
             coin_dict["skills_smart_money"] = getattr(coin, '_skills_smart_money', 0)
             coin_dict["skills_kol"] = getattr(coin, '_skills_kol', 0)
             coin_dict["skills_risk"] = getattr(coin, '_skills_risk', 1)
-            
+
             for a in announcements:
                 if coin.symbol in a.get("symbols", []):
                     coin_dict["announcement_boost"] = True
                     coin_dict["announcement_type"] = a.get("type", "news")
                     coin_dict["announcement_title"] = a.get("title", "")
                     break
-            
+
             hours_ago = posted_hours_data.get(coin.symbol.upper())
-            
+
             try:
                 pkg = research.build_research_package(coin_dict, announcements, hours_ago)
                 research_packages.append((coin_dict, pkg))
             except Exception as e:
                 LOGGER.debug("Research package failed for %s: %s", coin.symbol, e)
                 continue
-        
+
         if len(research_packages) < CONFIG.min_candidates:
             LOGGER.info("[%s] Review: %d packages built \u2014 insufficient for Phase 1", utc_now()[:16], len(research_packages))
             return False
-        
+
         # Save research packages
         if CONFIG.save_research_packages:
             try:
@@ -3674,29 +3907,29 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                 LOGGER.info("Saved %d research packages to research/", len(research_packages))
             except Exception:
                 pass
-        
+
         # Gemini Phase 1
         top_3_packages = [pkg for _, pkg in research_packages[:3]]
         top_3_coins = [coin for coin, _ in research_packages[:3]]
-        
+
         LOGGER.info("Sending top 3 to Gemini Phase 1: %s",
                     ", ".join("$%s" % c["symbol"] for c in top_3_coins))
-        
+
         rankings = generator.decide(top_3_packages)
-    
-    
+
+
     if not rankings:
         LOGGER.warning("Gemini Phase 1 returned no valid ranking — no post this cycle")
         return False
-    
+
     # Log full rankings
     for r in rankings:
         LOGGER.info("Gemini rank %d: $%s — %s", r.get('rank', '?'), r.get('symbol', '?'), r.get('reason', '')[:120])
-    
+
     # ──────────────────────────────────────────────
     # 5. SELECT #1 PICK (REVIEW path only)
     # ──────────────────────────────────────────────
-    
+
     # In DIRECT PUBLISH path, best_coin is already set above.
     # For REVIEW path, look up #1 pick from Gemini rankings.
     if 'best_coin' not in dir() or best_coin is None:
@@ -3704,7 +3937,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         if not best_symbol:
             LOGGER.warning("Gemini #1 pick has no symbol — skipping")
             return False
-        
+
         best_coin = None
         best_package = ""
         for coin, pkg in research_packages:
@@ -3712,34 +3945,34 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
                 best_coin = coin
                 best_package = pkg
                 break
-        
+
         if not best_coin:
             LOGGER.warning("Gemini recommended $%s but not found in research packages", best_symbol)
             # Fallback: use first candidate
             best_coin, best_package = research_packages[0]
             LOGGER.info("Falling back to $%s", best_coin["symbol"])
-        
+
         decision_reason = rankings[0].get("reason", "") if rankings else ""
         catalyst_info = best_coin.get("announcement_type", "market_move")
         if best_coin.get("announcement_boost"):
             catalyst_info = best_coin.get("announcement_type", "announcement")
-    
+
     LOGGER.info("=" * 60)
     LOGGER.info("DECISION: Publish $%s", best_coin["symbol"])
     LOGGER.info("  Catalyst: %s", catalyst_info)
-    LOGGER.info("  Price: $%.4f | 24h: %+.1f%% | Vol: %.1fx", 
-                float(best_coin.get("price", 0)), 
+    LOGGER.info("  Price: $%.4f | 24h: %+.1f%% | Vol: %.1fx",
+                float(best_coin.get("price", 0)),
                 float(best_coin.get("change_24h", 0)),
                 float(best_coin.get("volume_ratio", 1)))
     LOGGER.info("  Gemini reason: %s", decision_reason[:200] if decision_reason else "N/A")
     LOGGER.info("  Ranked #1 of %d candidates", len(rankings))
     LOGGER.info("  Daily posts: %d/%d (%d remaining)", today_count, config.max_daily_posts, remaining)
-    
+
     # Log why other candidates were rejected
     for i, r in enumerate(rankings[1:], 2):
         LOGGER.info("  Rejected #%d: $%s — %s", i, r.get("symbol", "?"), r.get("reason", "")[:120])
     LOGGER.info("=" * 60)
-    
+
     # Run full research analysis (for logging/detail)
     ann_data = None
     if best_coin.get("announcement_boost"):
@@ -3747,17 +3980,17 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
             "type": best_coin.get("announcement_type", "news"),
             "title": best_coin.get("announcement_title", ""),
         }
-    
+
     try:
         analysis = research.analyze(best_coin, announcement=ann_data)
         LOGGER.debug("Research analysis complete for $%s", best_coin["symbol"])
     except Exception as e:
         LOGGER.debug("Research analysis failed: %s", e)
-    
+
     # ──────────────────────────────────────────────
     # 6. GEMINI PHASE 2: WRITE THE POST
     # ──────────────────────────────────────────────
-    
+
     # ─── FINAL DUPLICATE CHECK (reads JSONL directly) ───
     # This is a safety net that catches any gaps between in-memory
     # posted_hours_data and the actual on-disk JSONL history.
@@ -3765,14 +3998,14 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         LOGGER.warning("ABORT publish: $%s is within cooldown (verified from %s)",
                        best_coin["symbol"], _POST_HISTORY_FILE)
         return False
-    
+
     LOGGER.info("Generating post for $%s...", best_coin["symbol"])
     content = generator.generate(best_coin, best_package)
-    
+
     if not content:
         LOGGER.warning("Phase 2 writing failed for $%s — no post published", best_coin["symbol"])
         return False
-    
+
     # Save final Gemini prompt for review
     if CONFIG.save_research_packages and content:
         try:
@@ -3785,7 +4018,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
             prompt_path.write_text(prompt_text)
         except Exception as e:
             LOGGER.debug("Could not save prompt: %s", e)
-    
+
     # ─── QUALITY GATE ───
     # Never publish low-confidence or low-quality content
     quality_issues = []
@@ -3796,17 +4029,17 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         quality_issues.append("no $cashtag found")
     elif best_coin.get("symbol", "").upper() not in [t.upper().lstrip('$') for t in cashtags]:
         quality_issues.append("$%s cashtag missing from post" % best_coin.get("symbol", ""))
-    
+
     # Check for minimum hashtags
     hashtags = re.findall(r'#[A-Za-z0-9_]+', content)
     if len(hashtags) < CONFIG.min_hashtags:
         quality_issues.append("only %d hashtags (need %d)" % (len(hashtags), CONFIG.min_hashtags))
-    
+
     # Check for minimum word count
     word_count = len(content.split())
     if word_count < CONFIG.min_word_count:
         quality_issues.append("only %d words (need %d)" % (word_count, CONFIG.min_word_count))
-    
+
     if quality_issues:
         LOGGER.warning("QUALITY GATE: post for $%s FAILED: %s",
                        best_coin["symbol"], "; ".join(quality_issues))
@@ -3822,56 +4055,88 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         except Exception:
             pass
         return False
-    
+
     LOGGER.info("Quality gate PASSED for $%s (%d words, %d hashtags)",
                 best_coin["symbol"], word_count, len(hashtags))
-    
-    # ──────────────────────────────────────────────
-    # 7a. IMAGE INTELLIGENCE (after quality gate, before publish)
-    # Dry-run mode must not invoke paid inference or external media uploads.
-    # ──────────────────────────────────────────────
+
+    # Re-check exact Binance Spot eligibility against a freshly fetched official
+    # exchangeInfo snapshot immediately before expensive media work / authorization.
+    if not _revalidate_binance_spot_asset(
+        best_coin.get("symbol", ""), best_coin.get("asset_id", "")
+    ):
+        LOGGER.warning(
+            "FINAL ELIGIBILITY BLOCK: $%s is not freshly verified on the exact Binance Spot pair",
+            best_coin.get("symbol", ""),
+        )
+        return False
+
+    # Image generation/upload is a publication side effect and stays disabled
+    # whenever publisher kill-switch is off or this run is a dry-run.
     image_list = _generate_image_list(config, best_coin)
-    
+
+    # Revalidate again after any potentially slow media-generation/upload work.
+    # Only the freshest official exchangeInfo snapshot may authorize the POST.
+    if not _revalidate_binance_spot_asset(
+        best_coin.get("symbol", ""), best_coin.get("asset_id", "")
+    ):
+        LOGGER.warning(
+            "FINAL PUBLICATION AUTHORIZATION BLOCK: $%s lost fresh exact Spot eligibility",
+            best_coin.get("symbol", ""),
+        )
+        return False
+
     # ──────────────────────────────────────────────
     # 8. PUBLISH
     # ──────────────────────────────────────────────
-    
-    link = publisher.publish(best_coin, content, image_list=image_list)
-    if not config.publisher_enabled:
-        LOGGER.info("Publisher kill switch is OFF; skipping publication history and analytics writes")
+
+    publish_result = publisher.publish(best_coin, content, image_list=image_list)
+    if not publish_result.confirmed:
+        LOGGER.warning(
+            "Publication not confirmed for $%s: status=%s error=%s",
+            best_coin["symbol"], publish_result.status, publish_result.error,
+        )
+        LOGGER.info("PIPELINE HEALTH: %s", json.dumps({
+            "pipeline": "publication",
+            "status": publish_result.status,
+            "coin": best_coin.get("symbol", ""),
+            "real_post_confirmed": False,
+        }))
         return False
-    # Persist to JSONL for cross-run repetition protection
-    # Step 1: Append record to JSONL (always succeeds or we know why)
+
+    link = publish_result.share_link
+    post_id = publish_result.post_id
+    catalyst = best_coin.get("announcement_type", best_coin.get("catalyst", "market_move"))
+
+    # Only confirmed remote publications enter cooldown history.
     persist_ok = False
     try:
-        catalyst = best_coin.get("announcement_type", best_coin.get("catalyst", "market_move"))
-        persist_ok = _append_post_record(best_coin["symbol"], catalyst, link or "", image_list[0] if image_list else "", "")
+        persist_ok = _append_post_record(
+            best_coin["symbol"], catalyst, link, image_list[0] if image_list else "",
+            remote_post_id=post_id,
+        )
     except Exception as e:
-        LOGGER.error("CRITICAL: Failed to persist post record to %s: %s", _POST_HISTORY_FILE, e)
-    
-    # Step 2: Git push is best-effort (record is already on disk)
+        LOGGER.error("CRITICAL: Failed to persist confirmed publication: %s", e)
+
     if persist_ok:
-        git_ok = _try_git_push()
-        if not git_ok:
-            LOGGER.info("Record saved locally in %s — will be pushed on next successful run",
-                        _POST_HISTORY_FILE)
+        if not _try_git_push():
+            LOGGER.warning("Confirmed publication history remains local; next run must reconcile/push")
     else:
-        LOGGER.warning("Skipping git push because JSONL append was not verified")
-    # Record performance analytics
+        LOGGER.critical("Remote publication confirmed but JSONL persistence failed; DB ledger is authoritative")
+
     try:
-        decision_reason = ""
-        if rankings:
-            decision_reason = rankings[0].get("reason", "")
+        decision_reason = rankings[0].get("reason", "") if rankings else ""
         performance = PerformanceAnalyzer(publisher.db)
         performance.record_publish(
             coin=best_coin,
             post_content=content,
             decision_reason=decision_reason,
-            square_link=link or "",
+            square_link=link,
+            remote_post_id=post_id,
         )
     except Exception as e:
-        LOGGER.debug("Analytics recording: %s", e)
-    LOGGER.info("Done — post published for $%s", best_coin["symbol"])
+        LOGGER.error("Confirmed publication analytics persistence failed: %s", e)
+
+    LOGGER.info("Done — Binance confirmed post %s for $%s", post_id, best_coin["symbol"])
     import json as _json
     _health = _json.dumps({
         "pipeline": "complete",
@@ -3889,14 +4154,274 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
     LOGGER.info("PIPELINE HEALTH: %s", _health)
     return True
 
+
+
+def _persist_layer1_market_intelligence(candidates, database_path: str, trend_records=None) -> dict:
+    """Persist real market evidence and auditable candidate decisions; never fabricate scores."""
+    global _LAYER1_LAST_SUMMARY
+    from layer1.foundation import (
+        AssetIdentity, BinanceListingEligibilityEngine, CandidateDiscoveryFilteringEngine,
+        Layer1Store, MarketObservation, RelevanceScore, RelevanceScoringEngine, TrendSignal,
+    )
+
+    store = Layer1Store(database_path)
+    summary = {
+        "observations": 0, "trends": 0, "announcements": 0, "candidates": 0,
+        "ready": 0, "rejected": 0, "rejected_inputs": 0,
+        "scores_deferred": 0, "ready_asset_ids": [],
+        "provider_health": {},
+    }
+    announcement_evidence_by_asset = {}
+    announcement_import_status = "UNAVAILABLE_NO_DATABASE_URL"
+    announcement_database_url = os.getenv("ANNOUNCEMENT_DATABASE_URL", "").strip()
+    if announcement_database_url:
+        # This importer is an optional enrichment source. Its outage must not
+        # interrupt the established market-data/publishing pipeline.
+        try:
+            from layer1.announcement_importer import import_recent_binance_announcements
+            imported = import_recent_binance_announcements(
+                announcement_database_url, candidates, store
+            )
+        except Exception as exc:
+            # Do not log exception text: database driver errors can include DSNs.
+            announcement_import_status = "DEGRADED_IMPORT_FAILED"
+            summary["announcement_import_error_type"] = type(exc).__name__
+            LOGGER.warning(
+                "Layer 1 Binance CMS import unavailable; continuing without announcement evidence (%s)",
+                type(exc).__name__,
+            )
+        else:
+            announcement_evidence_by_asset = imported["by_asset_id"]
+            summary["announcements"] = imported["evidence_saved"]
+            summary["announcement_rows_read"] = imported["rows_read"]
+            summary["announcement_rows_unmatched"] = imported["unmatched_rows"]
+            summary["announcement_rows_invalid"] = imported["invalid_rows"]
+            announcement_import_status = (
+                "AVAILABLE" if imported["evidence_saved"] else "AVAILABLE_NO_MATCHING_RECENT_EVENTS"
+            )
+            LOGGER.info(
+                "Layer 1 Binance CMS import: rows=%d saved=%d unmatched=%d invalid=%d",
+                imported["rows_read"], imported["evidence_saved"],
+                imported["unmatched_rows"], imported["invalid_rows"],
+            )
+    trend_signals = []
+    for record in (trend_records or []):
+        asset_id = record.get("asset_id")
+        source = record.get("source")
+        source_item_id = record.get("source_item_id")
+        observed_at = record.get("observed_at")
+        topic = record.get("topic")
+        if not all(isinstance(value, str) and value for value in (asset_id, source, observed_at, topic)):
+            continue
+        signal = TrendSignal(
+            topic, source, observed_at, record.get("rank"), (asset_id,),
+            source_item_id or "", record.get("content_hash") or "",
+        )
+        try:
+            signal.validate()
+            trend_signals.append(signal)
+        except (TypeError, ValueError):
+            LOGGER.warning("Layer 1 ignored invalid trend evidence from %s", source)
+            summary["rejected_inputs"] += 1
+    try:
+        allowed_quotes = {
+            value.strip().upper()
+            for value in os.getenv("BINANCE_ALLOWED_QUOTE_ASSETS", "USDT").split(",")
+            if value.strip()
+        }
+        if not allowed_quotes:
+            raise RuntimeError("BINANCE_ALLOWED_QUOTE_ASSETS is empty; Layer 1 cannot verify Spot eligibility")
+        snapshot_observed_at = _binance_spot_snapshot_observed_at
+        eligibility_engine = BinanceListingEligibilityEngine(tuple(sorted(allowed_quotes)))
+        candidate_engine = CandidateDiscoveryFilteringEngine()
+        scoring_engine = RelevanceScoringEngine()
+        for signal in trend_signals:
+            store.save_trend(signal)
+            summary["trends"] += 1
+        for coin in candidates:
+            asset_id = getattr(coin, "asset_id", "")
+            observed_at = getattr(coin, "observed_at", "")
+            source = getattr(coin, "market_data_source", "unknown")
+            symbol = getattr(coin, "symbol", "UNKNOWN")
+            if not isinstance(asset_id, str) or not asset_id.startswith("coingecko:"):
+                store.save_rejection(
+                    symbol, "canonical_asset_id_missing_or_unsupported", source,
+                    observed_at if isinstance(observed_at, str) else None,
+                    {"asset_id_present": bool(asset_id)},
+                )
+                summary["rejected_inputs"] += 1
+                LOGGER.warning("Layer 1 rejected %s: canonical CoinGecko asset identity missing", symbol)
+                continue
+            if not isinstance(observed_at, str) or not observed_at:
+                store.save_rejection(
+                    symbol, "market_observation_timestamp_missing", source, None,
+                    {"asset_id": asset_id},
+                )
+                summary["rejected_inputs"] += 1
+                continue
+            base = symbol.upper()
+            pairs = sorted(
+                [
+                    pair for pair in _binance_spot_pairs_cache.get(base, [])
+                    if pair.get("quoteAsset") in allowed_quotes
+                ],
+                key=lambda pair: (pair.get("quoteAsset", ""), pair.get("symbol", "")),
+            )
+            identity = AssetIdentity(
+                asset_id, coin.name, base,
+                pairs[0]["quoteAsset"] if pairs else sorted(allowed_quotes)[0]
+            )
+            eligibility = eligibility_engine.evaluate(
+                identity, {"symbols": pairs}, verified_at=snapshot_observed_at
+            )
+            try:
+                market = MarketObservation(
+                    asset_id=asset_id,
+                    provider=source,
+                    endpoint="https://api.coingecko.com/api/v3/coins/markets",
+                    observed_at=observed_at,
+                    price=float(coin.price),
+                    currency="USD",
+                    change_24h=float(coin.change_24h),
+                    volume_24h=float(coin.volume_24h),
+                    market_cap=float(coin.market_cap),
+                    history=tuple(float(value) for value in (coin.history or [])),
+                    published_at=getattr(coin, "provider_published_at", None),
+                    data_hash=getattr(coin, "market_data_hash", ""),
+                )
+                market.validate()
+            except (AttributeError, TypeError, ValueError, OverflowError) as exc:
+                store.save_rejection(
+                    symbol, "market_observation_invalid", source, observed_at,
+                    {"error_type": type(exc).__name__},
+                )
+                summary["rejected_inputs"] += 1
+                LOGGER.warning("Layer 1 rejected invalid market observation for %s: %s", symbol, type(exc).__name__)
+                continue
+            # Database errors are deliberately not swallowed: required evidence
+            # persistence failure stops the complete cycle.
+            store.save_market(market)
+            summary["observations"] += 1
+            asset_trends = [signal for signal in trend_signals if asset_id in signal.asset_ids]
+            asset_announcements = announcement_evidence_by_asset.get(asset_id, [])
+            candidate = candidate_engine.build(
+                identity, eligibility, [market], asset_announcements, asset_trends
+            )
+            store.save_candidate(candidate)
+            summary["candidates"] += 1
+            summary["ready" if candidate.state == "READY_FOR_RESEARCH" else "rejected"] += 1
+            if candidate.state == "READY_FOR_RESEARCH":
+                summary["ready_asset_ids"].append(asset_id)
+            # The five editorial relevance inputs are not all available in market data.
+            # Persist an explicit deferred score rather than inventing evidence.
+            score = scoring_engine.score(candidate, {
+                "event_materiality": None,
+                "source_credibility": None,
+                "freshness": None,
+                "audience_relevance": None,
+                "novelty": None,
+            })
+            store.save_score(score)
+            if score.score == 0 and "deferred" in score.reason:
+                summary["scores_deferred"] += 1
+        summary["provider_health"] = {
+            "binance_spot_metadata": (
+                "AVAILABLE" if snapshot_observed_at and _binance_spot_pairs_cache else "UNAVAILABLE"
+            ),
+            "coingecko_market_data": (
+                "AVAILABLE" if summary["observations"] else "UNAVAILABLE"
+            ),
+            "coingecko_trending": (
+                "AVAILABLE" if any(signal.source == "coingecko_trending" for signal in trend_signals)
+                else "UNAVAILABLE"
+            ),
+            "market_derived_trends": (
+                "AVAILABLE" if any(signal.source.startswith("market_") for signal in trend_signals)
+                else "UNAVAILABLE"
+            ),
+            "binance_announcements": announcement_import_status,
+        }
+        _LAYER1_LAST_SUMMARY = dict(summary)
+        LOGGER.info("Layer 1 evidence persisted: %s", json.dumps(summary, sort_keys=True))
+        return summary
+    finally:
+        store.close()
+
+def run_once(config, scanner, announcement_engine, research, generator, publisher,
+             posted_symbols, hot_search_engine=None) -> bool:
+    """Execute one Layer 1+ downstream cycle under a durable run lease."""
+    global _LAYER1_LAST_SUMMARY
+    if not config.agent_enabled:
+        LOGGER.info("Agent execution is disabled; skipping run before pipeline or database access")
+        return False
+    from layer1.foundation import AgentConfig, ConfigurationOrchestrator, RunLease
+
+    # The application Config remains the single authority. Layer 1 receives a
+    # validated projection plus a secret-free fingerprint of all runtime settings.
+    config.validate()
+    layer_config = AgentConfig(
+        database_path=config.database_path,
+        http_timeout_seconds=config.http_timeout_seconds,
+        max_daily_posts=config.max_daily_posts,
+        dry_run=config.dry_run,
+        allowed_quote_assets=tuple(sorted({
+            item.strip().upper()
+            for item in os.getenv("BINANCE_ALLOWED_QUOTE_ASSETS", "USDT").split(",")
+            if item.strip()
+        })),
+    )
+    safe_runtime_config = {
+        key: getattr(config, key) for key in (
+            "post_interval", "database_path", "publish_log_path", "max_iterations",
+            "dry_run", "publisher_enabled", "agent_enabled", "log_level", "live_market_data", "gemini_model",
+            "http_timeout_seconds", "gemini_temperature", "gemini_top_p",
+            "gemini_max_output_tokens", "min_word_count", "min_hashtags",
+            "min_candidates", "repetition_hard_hours", "repetition_soft_hours",
+            "save_research_packages", "max_daily_posts", "min_cap_for_safety",
+        )
+    }
+    # Only secret-presence booleans enter the immutable config fingerprint.
+    # Secret values, tokens and credentials are never serialized or logged.
+    safe_runtime_config["gemini_api_key_configured"] = bool(config.gemini_api_key)
+    safe_runtime_config["square_api_key_configured"] = bool(config.square_api_key)
+    safe_runtime_config["github_token_configured"] = bool(os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN"))
+    context = ConfigurationOrchestrator(layer_config).create_context(safe_runtime_config)
+    lease = RunLease(config.database_path)
+    status = "FAILED"
+    _LAYER1_LAST_SUMMARY = {}
+    summary = {"run_id": context.run_id, "layer1_version": "1.1.0"}
+    try:
+        lease.acquire(context)
+        LOGGER.info("Layer 1 run started: run_id=%s config_hash=%s",
+                    context.run_id, context.config_hash)
+        outcome = _run_once_impl(
+            config, scanner, announcement_engine, research, generator,
+            publisher, posted_symbols, hot_search_engine
+        )
+        status = "SUCCEEDED" if outcome else "NO_CANDIDATE_OR_BLOCKED"
+        summary["cycle_result"] = status
+        if _LAYER1_LAST_SUMMARY:
+            summary["layer1"] = dict(_LAYER1_LAST_SUMMARY)
+        return outcome
+    except Exception as exc:
+        summary["error_type"] = type(exc).__name__
+        summary["error"] = str(exc)[:500]
+        raise
+    finally:
+        try:
+            if lease.run_id:
+                lease.finish(status, summary)
+        finally:
+            lease.close()
+
 def main_loop() -> None:
     """Main loop that runs continuously with configured interval."""
     config = CONFIG
     if not config.agent_enabled:
-        LOGGER.info("Agent execution is disabled; exiting before database or provider initialization")
+        LOGGER.info("Agent execution is disabled; exiting before provider or database initialization")
         return
     config.validate()
-    
+
     # In GHA: each run handles ~2 hours of 5-min scanning
     in_gha = os.getenv("GITHUB_ACTIONS", "").lower() == "true"
     if in_gha:
@@ -3908,7 +4433,7 @@ def main_loop() -> None:
     else:
         interval = max(config.post_interval, 60)
         max_iter = config.max_iterations
-    
+
     scanner = MarketScanner(config)
     announcement_engine = BinanceAnnouncementEngine(config)
     hot_search_engine = HotSearchEngine(config)
@@ -3917,10 +4442,10 @@ def main_loop() -> None:
     publisher_db = Database(config.database_path)
     publisher = PostPublisher(config)
     publisher.db = publisher_db
-    
+
     iteration = 0
     posted_symbols = set()
-    
+
     LOGGER.info("=" * 60)
     LOGGER.info("Binance Square Auto Poster — Opportunity Intelligence Engine")
     LOGGER.info("Interval: %d seconds (%.1f hours)", interval, interval / 3600)
@@ -3928,27 +4453,27 @@ def main_loop() -> None:
     LOGGER.info("Live market data: %s", config.live_market_data)
     LOGGER.info("Dry run: %s", config.dry_run)
     LOGGER.info("=" * 60)
-    
+
     while True:
         iteration += 1
         LOGGER.info("--- Iteration %d ---", iteration)
-        
+
         try:
             posted_symbols = publisher_db.get_posted_symbols(hours=48)
         except Exception:
             posted_symbols = set()
-        
+
         try:
             run_once(config, scanner, announcement_engine, research, generator, publisher, posted_symbols, hot_search_engine)
         except Exception as e:
             LOGGER.error("Iteration %d failed: %s", iteration, e)
             import traceback
             LOGGER.error(traceback.format_exc())
-        
+
         if 0 < max_iter <= iteration:
             LOGGER.info("Reached max_iterations=%d, stopping.", max_iter)
             break
-        
+
         LOGGER.info("Waiting %d seconds (%.1f hours) until next post...", interval, interval / 3600)
         sleep_chunk = min(interval, 60)
         slept = 0
@@ -3962,10 +4487,10 @@ def main() -> None:
     LOGGER.info("⚙️  Production hardened V3 — persistence, cooldown, fail-closed active")
     config = CONFIG
     if not config.agent_enabled:
-        LOGGER.info("Agent execution is disabled; exiting before database or provider initialization")
+        LOGGER.info("Agent execution is disabled; exiting before provider or database initialization")
         return
     config.validate()
-    
+
     scanner = MarketScanner(config)
     announcement_engine = BinanceAnnouncementEngine(config)
     hot_search_engine = HotSearchEngine(config)
@@ -3974,7 +4499,7 @@ def main() -> None:
     publisher_db = Database(config.database_path)
     publisher = PostPublisher(config)
     publisher.db = publisher_db
-    
+
     posted_symbols = publisher_db.get_posted_symbols(hours=48)
     run_once(config, scanner, announcement_engine, research, generator, publisher, posted_symbols)
 

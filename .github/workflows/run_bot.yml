@@ -9,7 +9,11 @@ on:
     paths:
       - "main.py"
       - "tests/**"
-      - ".github/workflows/run_bot.yml"
+      - "layer1/**"
+      - "announcement-worker/**"
+      - "requirements-announcement-importer.txt"
+      - "scripts/reconcile_publications.py"
+      - ".github/workflows/**"
 
 jobs:
   dry-run-safety-tests:
@@ -63,6 +67,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install Pillow
+          pip install -r requirements-announcement-importer.txt
 
       - name: Restore post history cache
         uses: actions/cache/restore@v4
