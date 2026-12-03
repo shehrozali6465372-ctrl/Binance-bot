@@ -89,7 +89,6 @@ jobs:
         with:
           node-version: "22.12.0"
       - name: Install locked worker dependencies
-        if: steps.worker_package.outputs.present == 'true'
         working-directory: announcement-worker
         run: npm ci
       - name: Create disposable PostgreSQL TLS certificates
