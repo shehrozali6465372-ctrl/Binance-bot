@@ -9907,3 +9907,9 @@ Over-limit state is fail-closed: the current page contributes no events and does
 ### Section 464 follow-up — preflight/runtime scratch setting parity (3 December 2026)
 
 - `scripts/preflight_onchain_runtime.py` now checks `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES` when `ONCHAIN_AGGREGATION_ENABLED=true`, using the exact runtime parser. Missing and invalid values are surfaced as status-only results; no value is echoed. Added regressions for missing and invalid caps.
+
+
+### Section 464 follow-up — standard aggregation path serialized by durable agent lease (3 December 2026)
+
+- Verified that `run_once()` acquires the PostgreSQL `PostgresRunLease` before calling `_run_once_impl()` and the aggregation builder. The lease uses one shared `layer1_run_lease` row and a PostgreSQL transaction-scoped advisory lock, serializing concurrent agent instances that share the same PostgreSQL backend. Existing integration regressions cover competing connections and overlapping runs.
+- Thus standard production aggregation is single-run per shared publication database; the scratch-byte cap need not itself be a distributed semaphore. It remains per run, not a host-wide quota for other services, separate databases, or non-standard direct invocations. Host low-disk alerting and global concurrency policy for the separate chain-ingestion worker services remain operational concerns.

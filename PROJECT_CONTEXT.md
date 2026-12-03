@@ -9399,3 +9399,9 @@ This entry supersedes earlier statements that the new keyset migration had not y
 
 - Found and fixed a follow-up integration gap: the existing secret-safe `scripts/preflight_onchain_runtime.py` did not yet validate the new scratch limit. It now calls the same `load_max_scratch_bytes()` parser when aggregation is enabled and reports status only (PASS / NOT_CONFIGURED / INVALID) without echoing the value.
 - New preflight tests cover absent and invalid cap settings. Focused preflight suite: **15 passed**. Full repository suite: **1,792 passed, 104 skipped, 0 failures/errors**. `compileall` and `git diff --check`: PASS.
+
+
+### Aggregation concurrency verification (3 December 2026)
+
+- Verified `main.run_once()` acquires `PostgresRunLease` before the on-chain aggregation builder can execute. The PostgreSQL run lease uses the shared `layer1_run_lease` row plus transaction-scoped advisory lock, serializing competing app instances that share the same publication DB. Existing PostgreSQL integration tests `test_postgres_run_lease_serializes_competing_connections` and `test_postgres_run_lease_is_durable_and_fences_overlapping_runs` exercise it.
+- Standard production aggregation is therefore single-run per shared PostgreSQL database. The scratch cap is per-run, not a host-wide quota across other services or separate DBs; host low-disk alerting remains open. The independent chain-ingestion workers still need a global concurrency policy across distinct scopes/services.

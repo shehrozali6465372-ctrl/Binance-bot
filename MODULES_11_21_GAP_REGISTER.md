@@ -3351,3 +3351,10 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 
 - Updated `scripts/preflight_onchain_runtime.py` to validate `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES` whenever aggregation is enabled. Missing values report `NOT_CONFIGURED`; malformed, non-canonical, zero, negative or out-of-domain values report `INVALID`. The report never echoes the configured value.
 - Preflight and runtime now share the same `load_max_scratch_bytes()` parser. Added tests for missing/invalid settings and positive configuration; provider calls, DB connections and writes remain zero.
+
+
+### Follow-up — aggregation concurrency boundary verified (3 December 2026)
+
+- Verified the production call path: `main.run_once()` acquires `PostgresRunLease` before `_run_once_impl()` can invoke the on-chain aggregation builder. `PostgresRunLease` uses the shared `layer1_run_lease` row plus a PostgreSQL transaction-scoped advisory lock (`layer1-run-lease:agent`) to serialize agent runs across application instances sharing the same PostgreSQL database. Existing disposable-PostgreSQL regressions `test_postgres_run_lease_serializes_competing_connections` and `test_postgres_run_lease_is_durable_and_fences_overlapping_runs` cover this behavior.
+- Therefore, the standard production pipeline has one active aggregation run at a time on its shared PostgreSQL backend; a separate aggregate-process concurrency number is not required for that standard path. The per-run scratch cap is still not a host-wide quota for other services, different database deployments, or non-standard direct invocations. Host low-disk alerting remains an operations requirement.
+- Chain ingestion workers remain a separate concern: their scope leases fence identical scopes but do not impose a single global cap across distinct scopes/worker services.

@@ -2027,3 +2027,9 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 ### Section 2000 follow-up — preflight validates the same scratch cap (3 December 2026)
 
 - The non-mutating runtime preflight now validates `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES` whenever aggregation is enabled by calling the same strict parser as runtime construction. It reports only PASS / NOT_CONFIGURED / INVALID and never echoes the value.
+
+
+### Section 2000 follow-up — standard aggregation is behind the global agent run lease (3 December 2026)
+
+- Production call-path inspection confirms `run_once()` acquires `PostgresRunLease` before invoking the aggregation builder. The PostgreSQL adapter serializes application instances sharing the same DB through the `layer1_run_lease` row and a transaction-scoped advisory lock. Existing PostgreSQL integration tests cover competing connections and overlapping runs.
+- Standard production aggregation therefore runs one at a time per shared publication database. The scratch cap remains per-run and is not a host-wide quota across other services or separate databases; host low-disk alerts remain an ops requirement. The separate chain-ingestion workers still require their own global concurrency policy across distinct scopes/services.
