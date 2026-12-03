@@ -6870,6 +6870,14 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         finally:
             lease.close()
 
+def _create_onchain_aggregation_runtime(config):
+    """Create the explicitly enabled, read-only Module 9 aggregation runtime."""
+    from layer1.onchain_aggregation_runtime import build_postgres_onchain_aggregation_runtime
+    return build_postgres_onchain_aggregation_runtime(
+        os.environ, persistence_backend=config.persistence_backend,
+    )
+
+
 def _create_runtime_postgres_store(config):
     """Create the explicitly selected PostgreSQL backend; never silently fall back."""
     if config.persistence_backend == "sqlite":
@@ -6929,6 +6937,7 @@ def main_loop() -> None:
     generator = DeepSeekGenerator(config)
     postgres_store = _create_runtime_postgres_store(config)
     publisher_db = None
+    onchain_aggregation_runtime = None
 
     iteration = 0
     posted_symbols = set()
@@ -6936,6 +6945,7 @@ def main_loop() -> None:
     try:
         publisher = PostPublisher(config, postgres_store=postgres_store)
         publisher_db = publisher.db
+        onchain_aggregation_runtime = _create_onchain_aggregation_runtime(config)
 
         LOGGER.info("=" * 60)
         LOGGER.info("Binance Square Auto Poster — Opportunity Intelligence Engine")
@@ -6963,7 +6973,13 @@ def main_loop() -> None:
                 posted_symbols = set()
 
             try:
-                run_once(config, scanner, announcement_engine, research, generator, publisher, posted_symbols, hot_search_engine)
+                run_once(
+                    config, scanner, announcement_engine, research, generator, publisher,
+                    posted_symbols, hot_search_engine,
+                    onchain_aggregation_builder=(
+                        onchain_aggregation_runtime.builder if onchain_aggregation_runtime else None
+                    ),
+                )
             except Exception as exc:
                 _log_iteration_failure(iteration, exc)
                 if config.persistence_backend == "postgresql" and _is_postgres_connection_failure(exc):
@@ -6986,11 +7002,15 @@ def main_loop() -> None:
                 slept += sleep_chunk
     finally:
         try:
-            if publisher_db is not None:
-                publisher_db.close()
+            if onchain_aggregation_runtime is not None:
+                onchain_aggregation_runtime.close()
         finally:
-            if postgres_store is not None:
-                postgres_store.close()
+            try:
+                if publisher_db is not None:
+                    publisher_db.close()
+            finally:
+                if postgres_store is not None:
+                    postgres_store.close()
 
 
 def main() -> None:
@@ -7009,22 +7029,31 @@ def main() -> None:
     generator = DeepSeekGenerator(config)
     postgres_store = _create_runtime_postgres_store(config)
     publisher_db = None
+    onchain_aggregation_runtime = None
     try:
         publisher = PostPublisher(config, postgres_store=postgres_store)
         publisher_db = publisher.db
+        onchain_aggregation_runtime = _create_onchain_aggregation_runtime(config)
         posted_symbols = publisher_db.get_posted_symbols(hours=48)
         run_once(
             config, scanner, announcement_engine, research, generator, publisher, posted_symbols,
             hot_search_engine=hot_search_engine,
+            onchain_aggregation_builder=(
+                onchain_aggregation_runtime.builder if onchain_aggregation_runtime else None
+            ),
         )
     except Exception as exc:
         _log_iteration_failure(1, exc)
         raise SystemExit(1) from None
     finally:
-        if publisher_db is not None:
-            publisher_db.close()
-        if postgres_store is not None:
-            postgres_store.close()
+        try:
+            if onchain_aggregation_runtime is not None:
+                onchain_aggregation_runtime.close()
+        finally:
+            if publisher_db is not None:
+                publisher_db.close()
+            if postgres_store is not None:
+                postgres_store.close()
 
 
 if __name__ == "__main__":

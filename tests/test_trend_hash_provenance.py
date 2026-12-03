@@ -203,6 +203,7 @@ class TrendHashProvenanceTests(unittest.TestCase):
             patch.object(main, "ResearchEngine"),
             patch.object(main, "DeepSeekGenerator"),
             patch.object(main, "_create_runtime_postgres_store", return_value=None),
+            patch.object(main, "_create_onchain_aggregation_runtime", return_value=None),
             patch.object(main, "PostPublisher", return_value=publisher),
             patch.object(main, "run_once") as run_once,
         ):
