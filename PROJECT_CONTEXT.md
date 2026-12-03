@@ -9500,3 +9500,8 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Focused role-audit, runtime-preflight, worker-runtime and aggregation-runtime suites: **59 tests passed**. `compileall` for `main.py`, `image_engine.py`, `layer1`, and `scripts`: PASS. `git diff --check`: PASS.
 - A fresh full-suite rerun was started but the remote runner stalled in an uninterruptible filesystem wait after partial output; no final count is claimed for this rerun. The previously completed full suite at the unchanged base was 1,794 passed / 104 skipped; the latest source change is covered by the 59 focused tests and will also run in hosted CI.
 - No database roles, memberships, grants, migrations, mappings, secrets, Render services, providers or publisher activation were changed. This code change strengthens the read-only startup gate only.
+
+## 2026-12-04 continuation — hosted CI closure for role LOGIN/NOLOGIN guard
+
+- GitHub Actions for source commit `ff13ea96b8e15f0d6f43615274fb8872e752d529` completed: **13 SUCCESS, 1 SKIPPED, 0 failures** across the duplicated workflow checks. `run-agent` was intentionally SKIPPED; mocked safety, Module 9 safe validation, Python Layer 1, announcement, PostgreSQL security and isolated PostgreSQL acceptance all passed.
+- PR #27 remains OPEN / DRAFT / UNMERGED. Local branch/remote match exactly at `ff13ea9`; worktree clean. Focused local 59-test batch and compile/diff checks passed. A separate full-suite rerun stalled in RDC filesystem wait, so no new local full-suite total is claimed for this revision.

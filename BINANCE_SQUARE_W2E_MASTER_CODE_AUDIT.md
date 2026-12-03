@@ -10000,3 +10000,8 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - TDD found a role-audit omission: `rolcanlogin` was selected but not enforced. New RED regression test reproduced false PASS for both an interactive migration owner and a NOLOGIN app role. The audit now fails closed with `MIGRATION_ROLE_MUST_NOT_LOGIN` and `APPLICATION_ROLE_MUST_LOGIN`.
 - Focused role-audit, runtime-preflight, worker-runtime and aggregation-runtime suites: **59 passed**. `compileall` (`main.py`, `image_engine.py`, `layer1`, `scripts`) PASS; `git diff --check` PASS. A full-suite rerun was attempted but stalled in a remote filesystem wait after partial output; no final full-suite count is claimed for this new source revision. Previous completed base full suite was 1,794 passed / 104 skipped. Hosted CI for the new commit remains required.
 - No database or deployment mutations were performed. This is a code-level fail-closed guard improvement only.
+
+## Section 473 — hosted CI closure for role LOGIN/NOLOGIN guard (4 December 2026)
+
+- Exact source commit `ff13ea96b8e15f0d6f43615274fb8872e752d529` hosted GitHub Actions completed with **13 SUCCESS, 1 SKIPPED, 0 failures** across duplicate workflow checks. `run-agent` was intentionally SKIPPED; mocked safety, Module 9 safe validation, Python Layer 1, announcement tests, PostgreSQL security integration and isolated PostgreSQL acceptance all passed.
+- PR #27 remains OPEN / DRAFT / UNMERGED. Local focused role-audit/runtime-preflight/worker-runtime/aggregation-runtime batch: 59 passed; compileall and diff-check passed. A separate full local suite rerun stalled in remote filesystem wait; no full-suite count is claimed for this source revision.
