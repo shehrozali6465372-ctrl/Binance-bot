@@ -3325,3 +3325,13 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - TDD RED/GREEN: centralized the supported network IDs by worker chain and reject any freshness key outside the supported Module 9 network set during `load_worker_config()`. Added regression `test_rejects_unsupported_network_freshness_policy_before_runtime_setup`.
 - Focused worker runtime config: **16 passed**; worker budget + all chain worker suites: **140 passed**; full repository suite: **1,781 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` passed.
 - This prevents malformed network policy reaching runtime DB setup; it does not validate owner-selected freshness durations. No production DB/config/provider/Render/publishing operation occurred.
+
+
+## 2026-12-03 — AUD-ONCHAIN-107 chain-limit preflight validation (IMPLEMENTED / LOCAL VALIDATION PASS)
+
+- Audit found `load_worker_config()` checked chain-specific fields for presence and scope count, but did not validate numeric bounds before `build_worker()` performed PostgreSQL migration verification, role audit, and store setup. Invalid values such as EVM `max_blocks_per_run=0`, Bitcoin `page_size=1001`, Solana `page_size=101`, or XRPL `max_pages_per_run=21` could therefore progress to DB setup before worker constructors rejected them.
+- TDD RED/GREEN: added `_validate_chain_limits()` and a shared strict integer-range validator to the pure configuration-loading stage. It now validates per-chain numeric limits, retry counts, seed/start-position object shapes, mapping-key parity, unique non-empty seed strings, and non-negative/valid start positions before any DB/provider setup. It mirrors existing worker constructor bounds; it does not invent operational policy values.
+- Regression: the four invalid chain-limit cases failed before the fix and pass after it. Worker runtime config suite: **17 passed**. Full repository suite: **1,782 passed, 104 skipped, 0 failures/errors**.
+- The first full-suite attempt used an environment missing Pillow and produced dependency-import errors; installed the repository-pinned `requirements-onchain-postgres.txt` into the isolated review venv and reran. The final full-suite run above is clean.
+- Scratch-disk capacity remains intentionally unresolved: current temporary SQLite indexes/spools and fingerprint tempfiles are cleaned up, but no global per-run byte ceiling/low-disk alert exists. A reliable shared ceiling must account for all scratch files together; no arbitrary cap was introduced.
+- No production DB, secrets, provider, Render worker, migration, publishing, or PR merge changed. Module 9 remains **NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO**.

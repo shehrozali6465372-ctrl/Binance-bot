@@ -2003,3 +2003,12 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 - Final full repository suite: **1,778 passed, 104 skipped, 0 failures**. The 104 skips include environment-gated integrations; no live production provider, Render worker or production database was contacted.
 - PostgreSQL worker-runtime + PostgreSQL store suite: 83 tests passed, 31 skipped. Focused provider/XRPL suites: 178 passed. Focused source/aggregation/Bitcoin/ingestion/PostgreSQL acceptance regression batch: 211 passed.
 - `compileall` and `git diff --check` passed after the implementation and documentation changes.
+
+
+## Section 1999 — chain worker config bounds validated before DB setup (3 December 2026)
+
+- Pure config preflight previously accepted out-of-range chain limits because it only checked required-field presence and scope count; worker constructors rejected them later, after DB migration/role checks and store initialization.
+- Added `_validate_chain_limits()` to `scripts/run_onchain_worker.py` and invoke it inside `load_worker_config()`. It mirrors EVM, Bitcoin, Solana and XRPL constructor bounds for run spans, page sizes, reorg lookbacks, retries, XRPL page count, plus seed/start-position structure and mapping-key parity.
+- Regression cases for EVM zero blocks, Bitcoin page size 1001, Solana page size 101, and XRPL max pages 21 failed before the fix and pass after. Config suite **17 passed**; full repository suite **1,782 passed, 104 skipped, 0 failures/errors**.
+- No operational budget numbers were invented. Scratch disk still has cleanup but no shared global byte ceiling or low-disk alert; requires an approved, enforceable shared budget.
+- No production changes. Module 9 remains disabled and NO-GO.

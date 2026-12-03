@@ -9374,3 +9374,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - TDD RED/GREEN: centralized supported network IDs per worker chain and reject unsupported freshness network IDs in the pure config phase. Regression: `test_rejects_unsupported_network_freshness_policy_before_runtime_setup`.
 - Focused runtime config 16 PASS; worker budget + four chain worker suites 140 PASS; full repository **1,781 passed, 104 skipped, 0 failures**; compileall/diff-check PASS.
 - Current worktree includes this change after `df06f2b`; not yet committed/pushed at this checkpoint. No production resources or settings changed.
+
+
+## 2026-12-03 continuation — chain-specific worker config preflight
+
+- Starting point verified: branch `work/main-reconciliation-2026-12-03`, HEAD/remote `e5eed1e8e2c1056eee157c0b60ff43cd80303bac`, clean worktree.
+- Found and fixed a pure-config validation gap: invalid EVM/Bitcoin/Solana/XRPL numeric limits were rejected by worker constructors only after `build_worker()` had performed DB migration/role checks and opened stores. `load_worker_config()` now validates chain-specific numeric bounds, retry limits, seed/start-position structures, matching mapping IDs, unique seed strings, and start positions before any DB/provider setup.
+- TDD RED/GREEN: four invalid limit fixtures failed before implementation and pass after. Worker runtime config suite **17 passed**. Full repository suite **1,782 passed, 104 skipped, 0 failures/errors** using repository-pinned on-chain requirements in isolated venv. `compileall` and `git diff --check` pending final pre-commit.
+- Scratch-disk: aggregation temp SQLite files and fingerprint tempfiles have cleanup paths but no global scratch-byte ceiling/low-disk alert. A correct global ceiling must cover all scratch artifacts collectively; no arbitrary value or bypassable per-file cap was added.
+- Production remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production DB, secret, provider, Render worker, deployment, migration, or publication action was performed.

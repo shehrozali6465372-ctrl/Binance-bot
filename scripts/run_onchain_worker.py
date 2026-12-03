@@ -66,6 +66,62 @@ _REQUIRED_CHAIN_FIELDS = {
 }
 
 
+def _require_integer_range(value, *, name: str, minimum: int, maximum: int | None = None) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum or (maximum is not None and value > maximum):
+        bound = f"between {minimum} and {maximum}" if maximum is not None else f"at least {minimum}"
+        raise ValueError(f"{name} must be an integer {bound}")
+
+
+def _validate_chain_limits(chain: str, selected: dict) -> None:
+    """Reject malformed chain-specific bounds before any DB or provider setup."""
+    common_retry = selected.get("retry_attempts")
+    _require_integer_range(common_retry, name="retry_attempts", minimum=1, maximum=5)
+    if chain == "evm":
+        _require_integer_range(selected.get("max_blocks_per_run"), name="max_blocks_per_run", minimum=1, maximum=1000)
+        _require_integer_range(selected.get("reorg_lookback_blocks"), name="reorg_lookback_blocks", minimum=0)
+        starts = selected.get("start_blocks")
+        if not isinstance(starts, dict) or not starts:
+            raise ValueError("start_blocks must explicitly map verified mapping IDs to non-negative heights")
+        for mapping_id, height in starts.items():
+            if not isinstance(mapping_id, str) or not mapping_id.strip():
+                raise ValueError("start_blocks mapping IDs must be non-empty strings")
+            _require_integer_range(height, name="start_blocks heights", minimum=0)
+        return
+
+    seeds_key = "monitored_accounts" if chain == "xrpl" else "monitored_addresses"
+    starts_key = {"bitcoin": "start_blocks", "solana": "start_slots", "xrpl": "start_ledgers"}[chain]
+    seeds, starts = selected.get(seeds_key), selected.get(starts_key)
+    if not isinstance(seeds, dict) or not seeds or not isinstance(starts, dict) or not starts:
+        raise ValueError(f"{seeds_key} and {starts_key} must be explicit non-empty mapping objects")
+    if set(seeds) != set(starts):
+        raise ValueError(f"{seeds_key} and {starts_key} must cover the same mapping IDs")
+    for mapping_id, items in seeds.items():
+        if not isinstance(mapping_id, str) or not mapping_id.strip() or not isinstance(items, (list, tuple)) or not items:
+            raise ValueError(f"every {seeds_key} mapping must contain a non-empty seed list")
+        if any(not isinstance(item, str) or not item.strip() for item in items) or len(set(items)) != len(items):
+            raise ValueError(f"every {seeds_key} mapping must contain unique non-empty string seeds")
+    for mapping_id, position in starts.items():
+        if not isinstance(mapping_id, str) or not mapping_id.strip():
+            raise ValueError(f"{starts_key} mapping IDs must be non-empty strings")
+        _require_integer_range(position, name=f"{starts_key} positions", minimum=1 if chain == "xrpl" else 0,
+                               maximum=0xFFFFFFFF if chain == "xrpl" else None)
+
+    if chain == "bitcoin":
+        _require_integer_range(selected.get("minimum_confirmations"), name="minimum_confirmations", minimum=1)
+        _require_integer_range(selected.get("max_blocks_per_run"), name="max_blocks_per_run", minimum=1, maximum=1000)
+        _require_integer_range(selected.get("page_size"), name="page_size", minimum=1, maximum=1000)
+        _require_integer_range(selected.get("reorg_lookback_blocks"), name="reorg_lookback_blocks", minimum=0)
+    elif chain == "solana":
+        _require_integer_range(selected.get("max_slots_per_run"), name="max_slots_per_run", minimum=1, maximum=1000)
+        _require_integer_range(selected.get("page_size"), name="page_size", minimum=1, maximum=100)
+        _require_integer_range(selected.get("reorg_lookback_slots"), name="reorg_lookback_slots", minimum=0, maximum=10000)
+    else:
+        _require_integer_range(selected.get("max_ledgers_per_run"), name="max_ledgers_per_run", minimum=1, maximum=100)
+        _require_integer_range(selected.get("page_size"), name="page_size", minimum=1, maximum=1000)
+        _require_integer_range(selected.get("max_pages_per_run"), name="max_pages_per_run", minimum=1, maximum=20)
+        _require_integer_range(selected.get("reorg_lookback_ledgers"), name="reorg_lookback_ledgers", minimum=0, maximum=1000)
+
+
 def load_worker_config(environ: dict[str, str], chain: str) -> dict:
     """Validate the explicit, non-secret workload configuration without I/O."""
     if chain not in _REQUIRED_CHAIN_FIELDS:
@@ -124,6 +180,7 @@ def load_worker_config(environ: dict[str, str], chain: str) -> dict:
     missing = [name for name in _REQUIRED_CHAIN_FIELDS[chain] if name not in selected]
     if missing:
         raise ValueError("chain configuration is missing required fields: " + ", ".join(missing))
+    _validate_chain_limits(chain, selected)
     alchemy_quota = None
     if chain != "xrpl":
         alchemy_quota = config.get("alchemy_quota")

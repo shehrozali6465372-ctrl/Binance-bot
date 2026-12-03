@@ -150,6 +150,20 @@ class OnChainWorkerRuntimeConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exceed max_scopes_per_run"):
             load_worker_config(self.env(config), "bitcoin")
 
+    def test_rejects_invalid_chain_limits_before_database_runtime_setup(self):
+        cases = (
+            ("evm", "max_blocks_per_run", 0, "max_blocks_per_run"),
+            ("bitcoin", "page_size", 1001, "page_size"),
+            ("solana", "page_size", 101, "page_size"),
+            ("xrpl", "max_pages_per_run", 21, "max_pages_per_run"),
+        )
+        for chain, field, value, message in cases:
+            with self.subTest(chain=chain, field=field):
+                config = valid_config(chain)
+                config["chains"][chain][field] = value
+                with self.assertRaisesRegex(ValueError, message):
+                    load_worker_config(self.env(config), chain)
+
     def test_requires_explicit_freshness_and_chain_workload_limits(self):
         config = valid_config(); config["freshness_limits_seconds"] = {}
         with self.assertRaisesRegex(ValueError, "freshness_limits_seconds"):

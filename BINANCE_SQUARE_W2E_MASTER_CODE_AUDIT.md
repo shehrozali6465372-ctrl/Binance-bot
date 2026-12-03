@@ -9882,3 +9882,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - TDD RED/GREEN: centralized the supported network ID sets by worker chain and reject unknown freshness keys in the pure config loader. Added a regression test for an unsupported `ethereum-sepolia` key.
 - Focused runtime config: 16 PASS; worker budget + Bitcoin/EVM/Solana/XRPL suites: 140 PASS; full repository: **1,781 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` PASS.
 - No freshness durations were invented; no production DB/config/provider/Render/worker/publication state changed. Module 9 remains **NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO**.
+
+
+## Section 463 — chain-specific worker config rejected before DB setup (3 December 2026)
+
+- `scripts/run_onchain_worker.py::load_worker_config()` previously checked that required chain-specific fields existed, then validated only monitored-scope count. It did not mirror worker constructor numeric bounds. `build_worker()` verifies PostgreSQL migration state and roles and opens stores before constructing the selected worker, so malformed values could cause DB setup work before deterministic config rejection.
+- TDD RED/GREEN regression cases: EVM `max_blocks_per_run=0`; Bitcoin `page_size=1001`; Solana `page_size=101`; XRPL `max_pages_per_run=21`. All four were accepted by the old pure config loader; all four are rejected now.
+- Added pre-DB validation for each chain's numeric run/page/reorg/retry bounds, seed/start-position shape, matching mapping IDs, unique non-empty string seeds, and valid non-negative/start ledger positions. Validation follows existing worker constructor contracts and does not set owner-specific numeric freshness, concurrency, or scratch budgets.
+- Worker config suite: **17 passed**. Full repository suite: **1,782 passed, 104 skipped, 0 failures/errors**. The final run used the repository's pinned `requirements-onchain-postgres.txt`; an initial run without Pillow was discarded as an incomplete environment run.
+- Scratch-disk audit: disk-backed aggregation indexes/spools and fingerprint temporary files are cleaned up, but there is no shared global scratch-byte cap or low-disk alert. Per-file SQLite caps would not guarantee a combined ceiling across multiple temp databases/files, so no partial cap or guessed value was introduced.
+- No production DB/config/secrets/provider/Render/publishing changes; no migration or PR merge. Module 9 remains **NO-GO**.
