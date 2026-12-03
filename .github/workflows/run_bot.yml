@@ -39,7 +39,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -eu
-          git diff --check "${BASE_SHA}...HEAD"
+          # Markdown hard line breaks intentionally use trailing spaces; enforce whitespace cleanliness on code/config artifacts.
+          git diff --check "${BASE_SHA}...HEAD" -- . ":!*.md"
 
   run-agent:
     if: github.event_name != 'pull_request' && vars.BINANCE_AGENT_ENABLED == 'true' && vars.PERSISTENCE_BACKEND == 'postgresql'
