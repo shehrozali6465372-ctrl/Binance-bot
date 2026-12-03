@@ -11,17 +11,21 @@ import main
 
 class MainDryRunSafetyTests(unittest.TestCase):
     def test_dry_run_skips_image_generation_and_binance_upload(self):
-        with patch("builtins.__import__", wraps=__import__) as importer:
-            result = main._generate_image_list(
-                SimpleNamespace(dry_run=True, publisher_enabled=True, square_api_key="test-key"),
-                {"symbol": "BTC"},
+        cached = sys.modules.pop("image_engine", None)
+        try:
+            with patch("builtins.__import__", wraps=__import__) as importer:
+                result = main._generate_image_list(
+                    SimpleNamespace(dry_run=True, publisher_enabled=True, square_api_key="test-key"),
+                    {"symbol": "BTC"},
+                )
+            self.assertEqual(result, [])
+            self.assertFalse(
+                any(call.args and call.args[0] == "image_engine" for call in importer.call_args_list)
             )
-
-        self.assertEqual(result, [])
-        self.assertFalse(
-            any(call.args and call.args[0] == "image_engine" for call in importer.call_args_list)
-        )
-        self.assertNotIn("image_engine", sys.modules)
+            self.assertNotIn("image_engine", sys.modules)
+        finally:
+            if cached is not None:
+                sys.modules["image_engine"] = cached
 
     def test_live_mode_generates_and_uploads_image(self):
         image_path = Path("/tmp/test-post-image.png")

@@ -8,112 +8,96 @@ on:
     branches: [main]
     paths:
       - "main.py"
-      - "tests/**"
+      - "image_engine.py"
       - "layer1/**"
-      - "announcement-worker/**"
-      - "requirements-announcement-importer.txt"
-      - "scripts/reconcile_publications.py"
+      - "tests/**"
       - ".github/workflows/**"
 
+permissions:
+  contents: read
+
+concurrency:
+  group: binance-square-bot
+  cancel-in-progress: false
+
 jobs:
-  dry-run-safety-tests:
+  pull-request-safety:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     permissions:
       contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout pull request with full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Run isolated safety regression tests
-        run: python -m unittest discover -s tests -v
-      - name: Compile changed Python modules
-        run: python -m compileall -q main.py tests
-      - name: Check whitespace errors
+          persist-credentials: false
+      - name: Check the actual pull request diff
+        shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: git diff --check "${BASE_SHA}...HEAD"
+        run: |
+          set -eu
+          git diff --check "${BASE_SHA}...HEAD"
 
   run-agent:
-    if: github.event_name != 'pull_request' && vars.BINANCE_AGENT_ENABLED == 'true'
+    if: github.event_name != 'pull_request' && vars.BINANCE_AGENT_ENABLED == 'true' && vars.PERSISTENCE_BACKEND == 'postgresql'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-
     permissions:
       contents: read
-
-    concurrency:
-      group: binance-square-bot
-      cancel-in-progress: false
-
     steps:
+      - name: Guard manual dispatch to default branch
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::Manual Binance Square runs are restricted to the repository default branch"
+            exit 2
+          fi
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
-
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install Pillow
-          pip install -r requirements-announcement-importer.txt
-
-      - name: Restore post history cache
-        uses: actions/cache/restore@v4
-        with:
-          path: published_posts.jsonl
-          key: post-history-${{ github.ref_name }}
-
-      - name: Run Binance Square Agent
+          python -m pip install --disable-pip-version-check --upgrade pip
+          pip install -r requirements-onchain-postgres.txt
+      - name: Run Binance Square Agent in non-publishing mode
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          DRY_RUN: "1"
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          ANNOUNCEMENT_DATABASE_URL: ${{ secrets.ANNOUNCEMENT_DATABASE_URL }}
+          BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON }}
+          BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS: ${{ vars.BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS }}
+          PERSISTENCE_BACKEND: ${{ vars.PERSISTENCE_BACKEND || 'sqlite' }}
+          POSTGRES_DSN: ${{ secrets.POSTGRES_DSN }}
           AGENT_ENABLED: ${{ vars.BINANCE_AGENT_ENABLED }}
+          DRY_RUN: "1"
           PUBLISHER_ENABLED: "0"
           GIT_HISTORY_PUSH_ENABLED: "0"
           LIVE_MARKET_DATA: "1"
-
-          # Single-run mode
           POST_INTERVAL: "0"
           MAX_ITERATIONS: "1"
-
-          GEMINI_MODEL: "gemini-2.5-flash"
-
-          # Safety
+          DEEPSEEK_MODEL: "deepseek-flash"
+          DEEPSEEK_MAX_RESPONSE_BYTES: "65536"
           MAX_DAILY_POSTS: "6"
           REPETITION_HARD_HOURS: "12"
           REPETITION_SOFT_HOURS: "24"
-
-        run: python main.py
-
-      - name: Save post history cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: published_posts.jsonl
-          key: post-history-${{ github.ref_name }}
-
-      - name: Upload artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: agent-output-${{ github.run_id }}
-          path: |
-            posts/
-            research/
-            prompts/
-            drafts/
-            images/
-            agent.db
-            published_posts.jsonl
+        run: |
+          set -eu
+          if [ "$PERSISTENCE_BACKEND" != "postgresql" ] || [ -z "$(printf '%s' "$POSTGRES_DSN" | tr -d '[:space:]')" ]; then
+            echo "::error::Scheduled run requires durable PostgreSQL; refusing ephemeral SQLite"
+            exit 1
+          fi
+          python main.py

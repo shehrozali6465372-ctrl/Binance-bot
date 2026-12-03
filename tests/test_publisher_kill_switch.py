@@ -22,7 +22,7 @@ class PublisherKillSwitchTests(unittest.TestCase):
             publisher, "_save_locally"
         ) as save_locally:
             result = publisher.publish({"symbol": "BTC"}, "valid post body")
-        self.assertEqual(result.status, "DISABLED")
+        self.assertEqual(result.status, "PUBLISHER_DISABLED")
         square_api.assert_not_called()
         save_locally.assert_not_called()
         publisher.db.save_post.assert_not_called()
@@ -33,7 +33,7 @@ class PublisherKillSwitchTests(unittest.TestCase):
             publisher = main.PostPublisher(config)
         with patch.object(publisher, "_save_locally") as save_locally:
             result = publisher.publish({"symbol": "BTC"}, "[DRAFT_TEMPLATE]draft")
-        self.assertEqual(result.status, "DISABLED")
+        self.assertEqual(result.status, "PUBLISHER_DISABLED")
         save_locally.assert_not_called()
         self.assertIsNone(publisher._db)
         database_factory.assert_not_called()
@@ -125,7 +125,7 @@ class PublisherKillSwitchTests(unittest.TestCase):
         ) as scanner, patch("main.BinanceAnnouncementEngine") as announcements, patch(
             "main.HotSearchEngine"
         ) as hot_search, patch("main.ResearchEngine") as research, patch(
-            "main.GeminiGenerator"
+            "main.DeepSeekGenerator"
         ) as generator, patch("main.Database") as database:
             main.main()
             main.main_loop()

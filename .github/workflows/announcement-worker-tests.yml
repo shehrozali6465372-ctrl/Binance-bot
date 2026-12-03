@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - feature/binance-cms-announcement-worker
+      - integration/main-reconciliation-2026-12-03
+      - layer-1/module9-onchain-intelligence
     paths:
       - "announcement-worker/**"
       - "layer1/**"
@@ -30,15 +32,29 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Verify announcement worker package exists
+        id: worker_package
+        shell: bash
+        run: |
+          set -euo pipefail
+          [ -f announcement-worker/package.json ]
+          [ -f announcement-worker/package-lock.json ]
+          if [ -f announcement-worker/package.json ] && [ -f announcement-worker/package-lock.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22.12.0"
       - name: Install locked worker dependencies
+        if: steps.worker_package.outputs.present == 'true'
         working-directory: announcement-worker
         run: npm ci
       - name: Run offline mocked tests and SDK contract test
+        if: steps.worker_package.outputs.present == 'true'
         working-directory: announcement-worker
         run: npm test
 
@@ -47,13 +63,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.11"
-      - name: Install existing image dependency
-        run: python -m pip install Pillow
+      - name: Install Python test dependencies
+        run: |
+          python -m pip install --disable-pip-version-check Pillow
+          python -m pip install --disable-pip-version-check -r requirements-onchain-postgres.txt -r requirements-announcement-importer.txt
       - name: Compile Python sources
         run: python -m compileall -q main.py image_engine.py layer1
       - name: Run full mocked Python test suite
@@ -65,12 +83,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22.12.0"
       - name: Install locked worker dependencies
+        if: steps.worker_package.outputs.present == 'true'
         working-directory: announcement-worker
         run: npm ci
       - name: Create disposable PostgreSQL TLS certificates
