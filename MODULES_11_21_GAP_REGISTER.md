@@ -3387,3 +3387,9 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Added regressions proving the batch query no longer selects full payloads, one-at-a-time material reads, and preserved 237-page reorg invalidation across multiple keyset batches. Focused ingestion + PostgreSQL modules: **135 passed, 31 skipped, 16 subtests passed**. Full repository suite via the workflow's `unittest discover` runner: **1,793 tests, 104 skipped, 0 failures/errors**. `compileall` and `git diff --check`: PASS.
 - The 1.6 GiB figure is a conservative raw-payload upper bound based on 100 × 16 MiB; Python object overhead could increase peak memory. This change bounds the batch payload residency to one page at a time, not all memory used by the overall reorg transaction or driver/runtime.
 - No migration or production DB/provider/Render/deployment/secret/publisher changes. Module 9 remains NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO pending owner and production acceptance gates.
+
+### Latest-head hosted CI closure — `ef3ee25` (3 December 2026)
+
+- Exact code head `ef3ee251d3df6a2fd4b2f5447484a37aca96e592`: push Module 9 Safe Validation #87, Phase 1 Safety Tests #691 (isolated PostgreSQL integration), and CMS Announcement Worker Tests #272 all SUCCESS.
+- Exact PR head: Module 9 Safe Validation #88, Phase 1 Safety Tests #692 (isolated PostgreSQL integration), CMS Announcement Worker Tests #273 and Binance Square Auto Poster #1880 all SUCCESS. Auto Poster scheduled `run-agent` was SKIPPED as required.
+- Hosted PostgreSQL adapter/security integration passed on push and PR. This is disposable CI acceptance only; production DB, providers and Render were not contacted.

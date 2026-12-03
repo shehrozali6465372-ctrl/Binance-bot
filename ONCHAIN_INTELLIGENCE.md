@@ -2046,3 +2046,8 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 - SQLite checks the actual stored text bytes; PostgreSQL checks the JSONB text representation. Persisted over-limit material and missing rows under lock fail closed.
 - This removes the previous worst-case 100 × 16 MiB raw batch payload exposure (1.6 GiB, excluding Python overhead). It does not claim a bound on the entire reorg transaction, a single page's parsed-object overhead, or the separate invalidated-acceptance list API.
 - Local validation: focused ingestion/PostgreSQL modules 135 passed, 31 skipped, 16 subtests; full workflow-equivalent suite 1,793 tests, 104 skipped, OK. Hosted CI is pending for this commit. No production migration or runtime activation.
+
+### Hosted CI closure — `ef3ee25` (3 December 2026)
+
+- Exact-SHA push and PR Module 9 Safe Validation passed; Phase 1 Safety Tests passed including isolated PostgreSQL integration on both events; CMS worker tests passed including PostgreSQL security integration on both events. PR Auto Poster safety passed and its scheduled agent job was skipped.
+- These workflows validate mocked and disposable PostgreSQL behavior only; no production database, live provider or Render service was accessed.

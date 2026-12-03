@@ -9432,3 +9432,9 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - SQLite/PostgreSQL now batch only page IDs and payload byte sizes, then fetch one page material at a time while retaining the existing transaction/row-lock boundary. SQLite measures BLOB bytes; PostgreSQL measures JSONB text bytes. Invalid size metadata and missing rows fail closed.
 - Focused ingestion/PostgreSQL modules: 135 passed, 31 skipped, 16 subtests passed. Full `unittest discover -s tests -q`: 1,793 tests, 104 skipped, OK. `compileall` and `git diff --check`: PASS.
 - No production changes or migrations. Module 9 remains NO-GO pending owner-controlled policy and production acceptance.
+
+### Hosted CI closure — reorg page-material memory fix (`ef3ee25`, 3 December 2026)
+
+- Exact commit push CI: Module 9 Safe Validation #87, Phase 1 Safety Tests #691 (isolated PostgreSQL integration), CMS Announcement Worker Tests #272 (PostgreSQL security integration) all SUCCESS.
+- Exact PR CI: Module 9 Safe Validation #88, Phase 1 Safety Tests #692 (isolated PostgreSQL integration), CMS Announcement Worker Tests #273 (PostgreSQL security integration), Binance Square Auto Poster #1880 all SUCCESS. Scheduled `run-agent` was skipped as required.
+- No production DB/provider/Render activation or deployment. PR #27 remains draft/unmerged; Module 9 remains NO-GO.
