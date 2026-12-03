@@ -77,6 +77,25 @@ class OnChainWorkerRuntimeConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "64 KiB"):
             load_worker_config(env, "evm")
 
+    def test_rejects_duplicate_json_keys_at_every_worker_config_depth(self):
+        raw = json.dumps(valid_config())
+        duplicate_top = raw[:-1] + ', "max_runtime_seconds": 120}'
+        with self.assertRaisesRegex(ValueError, "duplicate JSON object key"):
+            load_worker_config({
+                "ONCHAIN_WORKER_ENABLED": "true",
+                "ONCHAIN_WORKER_CONFIG_JSON": duplicate_top,
+            }, "evm")
+        duplicate_nested = raw.replace(
+            '"max_blocks_per_run": 10',
+            '"max_blocks_per_run": 10, "max_blocks_per_run": 20',
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate JSON object key"):
+            load_worker_config({
+                "ONCHAIN_WORKER_ENABLED": "true",
+                "ONCHAIN_WORKER_CONFIG_JSON": duplicate_nested,
+            }, "evm")
+
     def test_requires_lease_ttl_longer_than_provider_request_timeout(self):
         config = valid_config(); config["lease_seconds"] = 10
         with self.assertRaisesRegex(ValueError, "above the provider's 10-second"):

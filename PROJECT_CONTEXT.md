@@ -9351,3 +9351,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Added PostgreSQL mocked acceptance parity regression for a persisted `eth_sendRawTransaction` receipt with valid endpoint fingerprint; it is rejected before signing.
 - Final full repository suite using an isolated temporary venv for optional dependencies: **1,778 passed, 104 skipped, 0 failures**. PostgreSQL runtime/store focused suite: 83 tests, 31 skipped. Provider/XRPL focused suite: 178 passed. `compileall` and `git diff --check` passed.
 - 104 skipped are environment-gated tests; no live production DB, provider, Render worker or publishing flow was touched. This is not production acceptance.
+
+## 2026-12-03 continuation — strict Module 9 worker-config JSON
+
+- Reverified active PR #27 integration checkout `/tmp/binance-main-integration`: clean at `897d7f143677a034e8f29ada6f6b2738430726e0`, exactly matching remote `integration/main-reconciliation-2026-12-03`; no existing work was overwritten.
+- Audit of `scripts/run_onchain_worker.py` found `json.loads()` accepted duplicate object keys (Python keeps the last value), including duplicate top-level budgets and nested chain limits. This is ambiguous configuration and can make operator review differ from actual runtime interpretation.
+- TDD RED/GREEN: added `_unique_worker_config_pairs` object-pairs hook and explicit duplicate-key rejection at every JSON object depth. Added top-level and nested regression test `test_rejects_duplicate_json_keys_at_every_worker_config_depth`.
+- Focused runtime config suite: 14 passed. Worker budget + Bitcoin/EVM/Solana/XRPL suites: 140 passed. Full repository suite: **1,779 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` passed.
+- Existing operational gap register understated some already-implemented global per-run budgets. The active one-shot worker config requires explicit scope/request/runtime/freshness/quota/lease limits, and the worker mixin enforces them before requests/scopes/commits. The genuine remaining AUD-ONCHAIN-107 owner decisions are cross-process concurrency, scratch disk byte ceiling/low-disk alert, backlog/recovery/retention/compaction and accountable operations. No numerical budget was invented.
+- No production settings, secrets, DB, provider, Render resource, publisher, deployment, merge or live chain operation changed.

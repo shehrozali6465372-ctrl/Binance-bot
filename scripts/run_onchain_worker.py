@@ -22,6 +22,21 @@ if __package__ in (None, ""):
 
 _PROVIDER_TIMEOUT_SECONDS = 10  # Alchemy/XRPL read-only adapters' current constructor default.
 _MAX_CONFIG_BYTES = 64 * 1024
+
+
+class _DuplicateWorkerConfigKey(ValueError):
+    pass
+
+
+def _unique_worker_config_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateWorkerConfigKey("duplicate JSON object key in ONCHAIN_WORKER_CONFIG_JSON")
+        result[key] = value
+    return result
+
+
 _ALCHEMY_METHODS_BY_CHAIN = {
     "evm": ("eth_chainId", "eth_getBlockByNumber", "alchemy_getAssetTransfers",
             "eth_getLogs", "eth_getFinalizedHeader"),
@@ -58,7 +73,9 @@ def load_worker_config(environ: dict[str, str], chain: str) -> dict:
     if not raw.strip():
         raise ValueError("ONCHAIN_WORKER_CONFIG_JSON is required")
     try:
-        config = json.loads(raw)
+        config = json.loads(raw, object_pairs_hook=_unique_worker_config_pairs)
+    except _DuplicateWorkerConfigKey as exc:
+        raise ValueError(str(exc)) from None
     except (TypeError, ValueError) as exc:
         raise ValueError("ONCHAIN_WORKER_CONFIG_JSON must be valid JSON") from exc
     if not isinstance(config, dict):
