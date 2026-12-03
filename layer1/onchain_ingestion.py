@@ -1195,7 +1195,7 @@ class OnChainIngestionStore:
         invalidated = 0
         after_page_id = None
         while True:
-            query = """SELECT p.page_id, p.page_material_json
+            query = """SELECT p.page_id, length(CAST(p.page_material_json AS BLOB))
                        FROM layer1_onchain_ingestion_pages AS p
                        LEFT JOIN layer1_onchain_ingestion_page_acceptance_lifecycle AS l ON l.page_id=p.page_id
                        WHERE (CASE WHEN json_valid(p.scope_identity_json) THEN json_extract(p.scope_identity_json, '$[0]') END)=?
@@ -1211,7 +1211,17 @@ class OnChainIngestionStore:
             rows = self.conn.execute(query, params).fetchall()
             if not rows:
                 return invalidated
-            for page_id, material_json in rows:
+            for page_id, material_bytes in rows:
+                if (isinstance(material_bytes, bool) or not isinstance(material_bytes, int)
+                        or material_bytes < 0 or material_bytes > MAX_ONCHAIN_PAGE_MATERIAL_BYTES):
+                    raise ValueError("persisted ingestion page material exceeds configured byte limit")
+                material_row = self.conn.execute(
+                    "SELECT page_material_json FROM layer1_onchain_ingestion_pages WHERE page_id=?",
+                    (page_id,),
+                ).fetchone()
+                if material_row is None:
+                    raise RuntimeError("reorg page disappeared while transaction lock was held")
+                material_json = material_row[0]
                 try:
                     material = json.loads(material_json)
                 except (TypeError, ValueError):

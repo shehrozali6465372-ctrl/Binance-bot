@@ -9424,3 +9424,11 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Exact-SHA hosted workflows all SUCCESS: Module 9 Safe Validation #84 (`47167668660`), CMS Announcement Worker Tests #270 (`47167668748`), Binance Square Auto Poster #1878 (`47167668841`), and Phase 1 Safety Tests #688 (`47167668687`). CI success is not production acceptance.
 - PR #27 remains OPEN / DRAFT / UNMERGED. No submitted reviews or inline review threads are present. Do not treat `mergeable=true` as independent review or authorization to merge.
 - No source code or production configuration changed in this revalidation. No production DB/migration/role/secret, live provider, Render service/deployment, worker/publisher activation or publication action occurred. Module 9 remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## 2026-12-03 — reorg invalidation payload memory hardening
+
+- New AUD-ONCHAIN-107 defect: bounded reorg keyset batches selected 100 full `page_material_json` payloads at once. With a 16 MiB per-page material ceiling, raw batch payload could reach 1.6 GiB before Python object overhead.
+- SQLite/PostgreSQL now batch only page IDs and payload byte sizes, then fetch one page material at a time while retaining the existing transaction/row-lock boundary. SQLite measures BLOB bytes; PostgreSQL measures JSONB text bytes. Invalid size metadata and missing rows fail closed.
+- Focused ingestion/PostgreSQL modules: 135 passed, 31 skipped, 16 subtests passed. Full `unittest discover -s tests -q`: 1,793 tests, 104 skipped, OK. `compileall` and `git diff --check`: PASS.
+- No production changes or migrations. Module 9 remains NO-GO pending owner-controlled policy and production acceptance.

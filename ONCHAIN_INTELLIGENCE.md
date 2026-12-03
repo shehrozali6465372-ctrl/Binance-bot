@@ -2038,3 +2038,11 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 ### Section 2000 follow-up — scratch cap respects SQLite's actual hard maximum (3 December 2026)
 
 - Verified the runtime SQLite `PRAGMA max_page_count` ceiling is 4,294,967,294 pages. Scratch DBs explicitly set 4,096-byte pages, so runtime/preflight reject configured values above **17,592,186,036,224 bytes** and reject leading-zero non-canonical integers. This is a technical maximum only; the operational value remains owner-selected.
+
+
+## 3 December 2026 — reorg invalidation batch payload bound
+
+- SQLite and PostgreSQL reorg invalidation no longer fetch 100 full page-material JSON documents into one batch. The keyset query returns page IDs and payload byte sizes; each page's JSON material is fetched and processed individually under the existing transaction/row-lock boundary.
+- SQLite checks the actual stored text bytes; PostgreSQL checks the JSONB text representation. Persisted over-limit material and missing rows under lock fail closed.
+- This removes the previous worst-case 100 × 16 MiB raw batch payload exposure (1.6 GiB, excluding Python overhead). It does not claim a bound on the entire reorg transaction, a single page's parsed-object overhead, or the separate invalidated-acceptance list API.
+- Local validation: focused ingestion/PostgreSQL modules 135 passed, 31 skipped, 16 subtests; full workflow-equivalent suite 1,793 tests, 104 skipped, OK. Hosted CI is pending for this commit. No production migration or runtime activation.

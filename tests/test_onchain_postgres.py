@@ -2214,12 +2214,16 @@ class PostgresRecanonicalizationInvalidationContractTests(unittest.TestCase):
         class Result:
             def __init__(self, rows=()): self.rows = rows
             def fetchall(self): return self.rows
+            def fetchone(self): return self.rows[0] if self.rows else None
         class Connection:
-            def __init__(self): self.insert = None
+            def __init__(self): self.insert = None; self.material_reads = 0
             def execute(self, query, params=()):
-                if "SELECT p.page_id, p.page_material_json" in query:
+                if "SELECT p.page_id, octet_length(p.page_material_json::text)" in query:
                     self.selection = (query, params)
-                    return Result([("page-id", material)])
+                    return Result([("page-id", 256)])
+                if "SELECT page_material_json FROM layer1_onchain_ingestion_pages" in query:
+                    self.material_reads += 1
+                    return Result([(material,)])
                 if "INSERT INTO layer1_onchain_ingestion_page_acceptance_lifecycle" in query:
                     self.insert = (query, params)
                     return Result()
@@ -2231,6 +2235,8 @@ class PostgresRecanonicalizationInvalidationContractTests(unittest.TestCase):
             identity[0], identity[1], identity[2], 100, "c" * 64,
         )
         self.assertEqual(changed, 1)
+        self.assertEqual(store.conn.material_reads, 1)
+        self.assertNotIn("SELECT p.page_id, p.page_material_json", store.conn.selection[0])
         query, params = store.conn.insert
         self.assertIn("CANONICAL_EVIDENCE_REORGED", query)
         self.assertEqual(params[0], "page-id")

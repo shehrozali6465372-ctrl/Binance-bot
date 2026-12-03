@@ -1921,6 +1921,8 @@ class OnChainReorgPageKeysetTests(unittest.TestCase):
             )
         self.store.conn.commit()
 
+        statements = []
+        self.store.conn.set_trace_callback(statements.append)
         self.store.conn.execute("BEGIN IMMEDIATE")
         invalidated = self.store._invalidate_page_acceptances_for_reorg(
             network, provider, scope, 42, "b" * 64, "2026-12-02T00:00:00+00:00",
@@ -1928,6 +1930,14 @@ class OnChainReorgPageKeysetTests(unittest.TestCase):
         self.store.conn.commit()
 
         self.assertEqual(invalidated, 237)
+        page_batch_queries = [sql for sql in statements
+                              if "FROM layer1_onchain_ingestion_pages AS p" in sql
+                              and "ORDER BY p.page_id LIMIT" in sql]
+        self.assertTrue(page_batch_queries)
+        self.assertTrue(all("SELECT p.page_id, p.page_material_json" not in sql for sql in page_batch_queries))
+        material_reads = [sql for sql in statements
+                          if "SELECT page_material_json FROM layer1_onchain_ingestion_pages" in sql]
+        self.assertEqual(len(material_reads), 237)
         first = self.store.list_invalidated_page_acceptances(limit=100)
         second = self.store.list_invalidated_page_acceptances(
             limit=100, after_page_id=first[-1]["page_id"],
