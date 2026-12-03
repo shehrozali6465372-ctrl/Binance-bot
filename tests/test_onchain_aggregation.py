@@ -545,6 +545,29 @@ class CanonicalEventKeysetIterationTests(unittest.TestCase):
         self.assertEqual(len(store.calls), 3)
         self.assertEqual([call[1] for call in store.calls], [100, 100, 100])
 
+    def test_canonical_event_iteration_defaults_to_single_row_for_payload_memory_bound(self):
+        from layer1.onchain_aggregation import iter_all_events
+
+        events = [type("Event", (), {"network_id": "network", "block_number": i,
+                  "transaction_hash": f"tx-{i}", "event_id": f"event-{i}",
+                  "provider": "provider", "scope": "scope"})() for i in range(3)]
+        cursors = [
+            (event.network_id, event.block_number, event.transaction_hash,
+             event.event_id, event.provider, event.scope) for event in events
+        ]
+
+        class Store:
+            def __init__(self): self.calls = []
+            def event_page_cursor(self, event): return cursors[events.index(event)]
+            def list_all_events_page(self, *, canonical_only, limit, after):
+                self.calls.append(limit)
+                start = 0 if after is None else cursors.index(after) + 1
+                return events[start:start + limit]
+
+        store = Store()
+        self.assertEqual(tuple(iter_all_events(store)), tuple(events))
+        self.assertEqual(store.calls, [1, 1, 1, 1])
+
     def test_canonical_event_iteration_rejects_non_advancing_keyset(self):
         from layer1.onchain_aggregation import iter_all_events
         event = type("Event", (), {"network_id": "network", "block_number": 0,

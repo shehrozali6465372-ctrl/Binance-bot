@@ -458,8 +458,15 @@ def iter_ingestion_pages(ingestion_store, *, page_size: int = DEFAULT_ONCHAIN_RE
 
 
 def iter_all_events(ingestion_store, *, canonical_only: bool = True,
-                    page_size: int = DEFAULT_ONCHAIN_READ_PAGE_SIZE):
-    """Yield event rows through bounded, deterministic keyset queries."""
+                    page_size: int = 1):
+    """Yield events one row at a time by default to bound variable-size payload memory.
+
+    Each persisted event is part of an ingestion page whose complete material is
+    capped at MAX_ONCHAIN_PAGE_MATERIAL_BYTES. A row-count batch of 100 could
+    therefore retain roughly 100 times that payload ceiling before object overhead.
+    Callers may explicitly opt into larger batches when their event-size profile is
+    independently constrained; production aggregation uses this safe default.
+    """
     if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
         raise ValueError("event read page size must be a positive integer")
     after = None
