@@ -250,23 +250,31 @@ class SolanaAddressIngestionWorker(OnChainWorkerBudgetMixin):
     def _replay_pending_quarantine(self, mapping, address: str, scope: str,
                                    cursor_key: str, cursor, summary: dict):
         replay_after = (cursor or {}).get("quarantine_replay_after")
-        pending = self.ingestion_store.list_pending_solana_quarantine(
-            "solana-mainnet", "alchemy", scope, limit=self.page_size, after=replay_after)
-        if not pending and replay_after is not None:
-            replay_after = None
-            pending = self.ingestion_store.list_pending_solana_quarantine(
-                "solana-mainnet", "alchemy", scope, limit=self.page_size)
-        if not pending:
-            return cursor
         current_cursor = dict(cursor) if isinstance(cursor, dict) else {
             "next_slot": self.start_slots[mapping.mapping_id], "from_slot": None,
             "to_slot": None, "pagination_token": None, "seen_tokens": [],
             "last_position": None, "exhausted": False,
         }
-        if replay_after is None:
-            current_cursor.pop("quarantine_replay_after", None)
         expected_checkpoint = cursor
-        for item in pending:
+        processed = 0
+        restarted_from_start = False
+        while processed < self.page_size:
+            # A quarantine payload can approach the 16 MiB ingestion-page cap.
+            # Fetch one record at a time; retain the existing per-run item budget
+            # and durable keyset checkpoint so throughput and recovery semantics
+            # stay independent from the in-memory payload batch size.
+            pending = self.ingestion_store.list_pending_solana_quarantine(
+                "solana-mainnet", "alchemy", scope, limit=1, after=replay_after,
+            )
+            if not pending and replay_after is not None and not restarted_from_start and processed == 0:
+                replay_after = None
+                restarted_from_start = True
+                pending = self.ingestion_store.list_pending_solana_quarantine(
+                    "solana-mainnet", "alchemy", scope, limit=1,
+                )
+            if not pending:
+                break
+            item = pending[0]
             states = self._slot_state(item["slot"], item["slot"])
             state = states[item["slot"]]
             # Block identity is authoritative even while timestamp enrichment is
@@ -288,6 +296,8 @@ class SolanaAddressIngestionWorker(OnChainWorkerBudgetMixin):
                 )
                 current_cursor = next_cursor
                 expected_checkpoint = next_cursor
+                replay_after = position
+                processed += 1
                 drain_provider_run_receipts()
                 continue
             signatures = state["transaction_signatures"]
@@ -333,13 +343,15 @@ class SolanaAddressIngestionWorker(OnChainWorkerBudgetMixin):
             )
             current_cursor = next_cursor
             expected_checkpoint = next_cursor
+            replay_after = position
+            processed += 1
             summary["events_inserted"] += committed["inserted"]
             summary["duplicates"] += committed["duplicates"]
             summary["tombstoned"] += committed["tombstoned"]
             summary["quarantine_replayed"] += 1
             summary["pages_committed"] += 1
 
-        return current_cursor
+        return current_cursor if processed else cursor
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
         self._check_worker_runtime_budget()

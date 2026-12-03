@@ -374,6 +374,14 @@ class SolanaAddressIngestionWorkerTests(unittest.TestCase):
             return {slot: {"block_hash": BLOCKHASH, "block_time": None,
                            "transaction_signatures": ()}}
         self.worker._slot_state = unresolved_slot
+        read_limits = []
+        original_list_pending = self.worker.ingestion_store.list_pending_solana_quarantine
+        def tracked_list_pending(network_id, provider, requested_scope, *, limit=100, after=None):
+            read_limits.append(limit)
+            return original_list_pending(
+                network_id, provider, requested_scope, limit=limit, after=after,
+            )
+        self.worker.ingestion_store.list_pending_solana_quarantine = tracked_list_pending
         summary = {"events_inserted": 0, "duplicates": 0, "tombstoned": 0,
                    "quarantine_replayed": 0, "pages_committed": 0}
 
@@ -392,6 +400,8 @@ class SolanaAddressIngestionWorkerTests(unittest.TestCase):
             second_cursor = self.worker._replay_pending_quarantine(
                 self.mapping, WALLET, scope, cursor_key, persisted_cursor, summary)
 
+        self.assertGreater(len(read_limits), 100)
+        self.assertEqual(set(read_limits), {1})
         self.assertEqual(len(visited), 101)
         self.assertEqual(visited[0], 1)
         self.assertEqual(visited[-1], 101)
