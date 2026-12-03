@@ -1986,3 +1986,20 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 ## 3 December 2026 — production source-authority fail-closed guard
 
 `OnChainIntelligenceEngine.from_env()` now enables strict source-attestation enforcement. `OFFICIAL_NETWORK` and `OFFICIAL_REGISTRY` mappings cannot be promoted by a source-class label plus arbitrary HTTPS URL; they return `UNAVAILABLE / MAPPING_SOURCE_AUTHORITY_UNAVAILABLE` until exact approved source host/path contracts and a reproducible attestation verifier exist. `OFFICIAL_PROJECT` remains blocked by the existing project-domain association gate. This is a production-composition guard, not a source verifier or allowlist. Direct engine construction remains available to isolated synthetic tests. Production worker and aggregation composition must use `from_env()`.
+
+## Section 1990 — persisted provider receipt method revalidation (3 December 2026)
+
+- Repository audit corrected the status description in `ONCHAIN_PROVIDER_RESPONSE_ATTESTATION_DESIGN.md`: the transport already captures request/response digests, endpoint-origin and verified TLS leaf-certificate observations; adapters attach ordered receipts; SQLite/PostgreSQL persist receipt collections and HMAC acceptance binds page material plus receipts.
+- Found a durable-read gap: page acceptance revalidated the endpoint profile and scope but did not revalidate the persisted receipt's RPC method against the provider/network read-only method matrix. A stored receipt with a recomputed collection digest could therefore name a method that the live adapter would never issue.
+- TDD RED reproduced the acceptance boundary accepting a mutated `eth_sendRawTransaction` receipt. GREEN added a single provider/network method matrix, reused by Alchemy's adapter allowlist, and read-time method checks in both SQLite and PostgreSQL page acceptance material validation. The signing boundary now rejects unapproved methods.
+- Focused SQLite ingestion suite: 96 tests passed, including the new regression. Provider and XRPL worker suites were run alongside worker-runtime tests; the combined invocation had 191 tests and 2 environment errors because `psycopg` is not installed in this RDC Python environment. The provider/XRPL tests themselves completed without reported failures; worker-runtime PostgreSQL DSN tests could not import the optional driver. This is an environment limitation, not a code PASS.
+- Remaining provenance gap: receipts are page/run-level, not field-level per-event derivation manifests. TLS fingerprints are observations, not pins or provider signatures. AUD-ONCHAIN-001 remains HIGH / PARTIALLY REMEDIATED / OPEN; source mapping policy and production activation remain NO-GO.
+
+### Section 1990 addendum — final regression validation (3 December 2026)
+
+- The initial broad-suite attempt exposed two classes of fixture/environment issues after the new durable-method gate: test-only pseudo-method labels were not real adapter methods, and this RDC's system Python lacked optional `psycopg`/Pillow packages.
+- Corrected the test fixtures to use the existing approved read-only method names for each network, and included the actual Bitcoin REST read methods (`GET api/v2/address`, `GET api/v2/tx`) in the Alchemy/Bitcoin matrix. No write RPC methods were added.
+- Installed optional test dependencies into an isolated `/tmp/module9-venv` and used that site-packages path for validation; repository dependency files and system Python were not modified.
+- Final full repository suite: **1,778 passed, 104 skipped, 0 failures**. The 104 skips include environment-gated integrations; no live production provider, Render worker or production database was contacted.
+- PostgreSQL worker-runtime + PostgreSQL store suite: 83 tests passed, 31 skipped. Focused provider/XRPL suites: 178 passed. Focused source/aggregation/Bitcoin/ingestion/PostgreSQL acceptance regression batch: 211 passed.
+- `compileall` and `git diff --check` passed after the implementation and documentation changes.

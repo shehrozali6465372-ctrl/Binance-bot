@@ -35,6 +35,17 @@ SOLANA_MAINNET_GENESIS_HASH = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
 # protocol-u64 slots that cannot be represented by the durable journal schema.
 SOLANA_MAX_PERSISTABLE_SLOT = 0x7FFFFFFFFFFFFFFF
 
+_PROVIDER_READ_METHODS = {
+    "alchemy": {
+        "bitcoin-mainnet": frozenset({"getblockcount", "getblockhash", "getblockheader", "GET api/v2/address", "GET api/v2/tx"}),
+        "ethereum-mainnet": frozenset({"eth_chainId", "eth_getBlockByNumber", "alchemy_getAssetTransfers", "eth_getLogs"}),
+        "solana-mainnet": frozenset({"getGenesisHash", "getSlot", "getBlock", "getBlocks", "getTransactionsForAddress"}),
+        "bnb-smart-chain-mainnet": frozenset({"eth_chainId", "eth_getFinalizedHeader", "eth_getLogs", "eth_getBlockByNumber"}),
+    },
+    "chainstack": {"xrpl-mainnet": frozenset({"account_tx", "ledger", "server_info"})},
+    "xrplcluster": {"xrpl-mainnet": frozenset({"account_tx", "ledger", "server_info"})},
+}
+
 
 def _endpoint_profile_sha256(endpoint: str) -> str:
     """Hash only the canonical HTTPS origin; never include path credentials or query."""
@@ -96,6 +107,17 @@ def _approved_endpoint_id(provider: str, network_id: str) -> Optional[str]:
     if provider in {"chainstack", "xrplcluster"} and network_id == "xrpl-mainnet":
         return f"{provider}:xrpl-mainnet"
     return None
+
+
+def _approved_provider_method(provider: str, network_id: str, method: str) -> bool:
+    """Return whether a persisted receipt names a read-only adapter method.
+
+    This is rechecked at durable acceptance time; transport-time allowlisting
+    alone is insufficient when persisted receipt material is replayed later.
+    """
+    if not all(isinstance(value, str) and value for value in (provider, network_id, method)):
+        return False
+    return method in _PROVIDER_READ_METHODS.get(provider, {}).get(network_id, frozenset())
 
 
 def _approved_endpoint_profile_sha256(provider: str, network_id: str) -> Optional[str]:
@@ -861,12 +883,7 @@ def _parse_hex_quantity(value: Any, field: str) -> int:
 class AlchemyReadOnlyAdapter:
     """Read-only chain-head probes for BTC, ETH, SOL and BNB Smart Chain."""
 
-    _READ_METHODS = {
-        "bitcoin-mainnet": frozenset({"getblockcount", "getblockhash", "getblockheader"}),
-        "ethereum-mainnet": frozenset({"eth_chainId", "eth_getBlockByNumber", "alchemy_getAssetTransfers", "eth_getLogs"}),
-        "solana-mainnet": frozenset({"getGenesisHash", "getSlot", "getBlock", "getBlocks", "getTransactionsForAddress"}),
-        "bnb-smart-chain-mainnet": frozenset({"eth_chainId", "eth_getFinalizedHeader", "eth_getLogs", "eth_getBlockByNumber"}),
-    }
+    _READ_METHODS = _PROVIDER_READ_METHODS["alchemy"]
 
     def __init__(self, api_key: str, timeout_seconds: int = 10,
                  transport_factory: Optional[Callable[[str, int], ReadOnlyJsonRpcTransport]] = None,

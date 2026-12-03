@@ -85,9 +85,16 @@ def seed_accepted_observation_page(ingestion_store, mapping_store, eligibility, 
     else:
         raise ValueError("unsupported test observation network")
 
+    receipt_method = {
+        "bitcoin-mainnet": "getblockheader",
+        "ethereum-mainnet": "eth_getBlockByNumber",
+        "bnb-smart-chain-mainnet": "eth_getBlockByNumber",
+        "solana-mainnet": "getBlock",
+        "xrpl-mainnet": "ledger",
+    }[network]
     receipt = ProviderResponseReceipt(
         sequence=1, provider=provider, network_id=network,
-        method="get_anchor_observation", request_sha256="a" * 64,
+        method=receipt_method, request_sha256="a" * 64,
         response_sha256="b" * 64, response_bytes=128, http_status=200,
         received_at=observation.observed_at,
         endpoint_profile_sha256=_approved_endpoint_profile_sha256(provider, network),

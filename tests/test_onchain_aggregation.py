@@ -162,9 +162,16 @@ class OnChainTransferAggregatorTests(unittest.TestCase):
         identity = (first.network_id, first.provider, first.scope)
         if any((row.network_id, row.provider, row.scope) != identity for row in events):
             raise ValueError("test helper creates one page per provider scope")
+        receipt_method = {
+            "bitcoin-mainnet": "getblockheader",
+            "ethereum-mainnet": "eth_getLogs",
+            "bnb-smart-chain-mainnet": "eth_getLogs",
+            "solana-mainnet": "getTransactionsForAddress",
+            "xrpl-mainnet": "account_tx",
+        }[first.network_id]
         receipt = ProviderResponseReceipt(
             sequence=1, provider=first.provider, network_id=first.network_id,
-            method="test_getTransfers", request_sha256="a" * 64,
+            method=receipt_method, request_sha256="a" * 64,
             response_sha256="b" * 64, response_bytes=128, http_status=200,
             received_at=NOW.isoformat(),
             endpoint_profile_sha256=_approved_endpoint_profile_sha256(first.provider, first.network_id),

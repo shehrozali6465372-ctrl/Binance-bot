@@ -40,7 +40,13 @@ def _attach_test_provider_receipt_capture(provider, provider_name, network_id):
                     sequence=len(collector) + 1,
                     provider=provider_name,
                     network_id=network_id,
-                    method="test:" + _method_name,
+                    method={
+                        "bitcoin-mainnet": "getblockheader",
+                        "ethereum-mainnet": "eth_getBlockByNumber",
+                        "bnb-smart-chain-mainnet": "eth_getBlockByNumber",
+                        "solana-mainnet": "getBlock",
+                        "xrpl-mainnet": "ledger",
+                    }[network_id],
                     request_sha256="a" * 64,
                     response_sha256="b" * 64,
                     response_bytes=128,
@@ -398,7 +404,7 @@ class PostgresAdapterContractTests(unittest.TestCase):
         )
         receipt = ProviderResponseReceipt(
             sequence=1, provider="alchemy", network_id="bnb-smart-chain-mainnet",
-            method="get_anchor_observation", request_sha256="a" * 64,
+            method="eth_getBlockByNumber", request_sha256="a" * 64,
             response_sha256="b" * 64, response_bytes=128, http_status=200,
             received_at="2026-11-26T12:00:00+00:00",
             endpoint_profile_sha256=_approved_endpoint_profile_sha256(
@@ -2269,6 +2275,44 @@ class PostgresLegacyReceiptFingerprintAcceptanceTests(unittest.TestCase):
         store = object.__new__(PostgresOnChainIngestionStore)
         store.conn = Connection()
         with self.assertRaisesRegex(ValueError, "endpoint profile fingerprint"):
+            store.get_page_acceptance_material(material["cursor_key"], page_id)
+
+    def test_postgres_page_material_rejects_unapproved_persisted_rpc_method(self):
+        import hashlib
+        from layer1.onchain_ingestion import OnChainIngestionStore
+        from layer1.onchain_postgres import PostgresOnChainIngestionStore
+        from layer1.onchain_providers import ProviderResponseReceipt, _approved_endpoint_profile_sha256
+        identity = ["ethereum-mainnet", "alchemy", "contract:0x" + "1" * 40]
+        material = {
+            "cursor_key": "alchemy:ethereum:unapproved-method",
+            "scope_identity": identity, "events": [], "canonical_blocks": [{
+                "network_id": identity[0], "provider": identity[1], "scope": identity[2],
+                "block_number": 10, "block_hash": "b" * 64,
+                "block_time": "2026-11-11T12:00:00+00:00",
+            }], "canonical_slots": [],
+        }
+        receipt = ProviderResponseReceipt(
+            sequence=1, provider="alchemy", network_id=identity[0],
+            method="eth_sendRawTransaction", request_sha256="a" * 64,
+            response_sha256="b" * 64, response_bytes=32, http_status=200,
+            received_at="2026-11-26T12:00:00+00:00",
+            endpoint_profile_sha256=_approved_endpoint_profile_sha256("alchemy", identity[0]),
+        )
+        receipts = [receipt.__dict__]
+        receipt_digest = hashlib.sha256(OnChainIngestionStore._canonical(receipts).encode("utf-8")).hexdigest()
+        page_id = hashlib.sha256(OnChainIngestionStore._canonical(material).encode("utf-8")).hexdigest()
+        class Result:
+            def fetchone(self): return (material["cursor_key"], material, receipt_digest, receipts)
+        class Connection:
+            def execute(self, query, params):
+                if "layer1_onchain_ingestion_page_acceptance_lifecycle" in query:
+                    class Empty:
+                        def fetchone(self): return None
+                    return Empty()
+                return Result()
+        store = object.__new__(PostgresOnChainIngestionStore)
+        store.conn = Connection()
+        with self.assertRaisesRegex(ValueError, "unapproved provider method"):
             store.get_page_acceptance_material(material["cursor_key"], page_id)
 
 

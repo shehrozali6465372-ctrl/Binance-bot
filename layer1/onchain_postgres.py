@@ -23,7 +23,7 @@ from .onchain_ingestion import (
 )
 from .onchain_providers import (
     CapturedProviderReceiptBatch, ProviderResponseReceipt,
-    _approved_endpoint_profile_sha256, _approved_endpoint_id, _solana_base58_decode,
+    _approved_endpoint_profile_sha256, _approved_endpoint_id, _approved_provider_method, _solana_base58_decode,
 )
 
 _UNSET = object()
@@ -840,6 +840,9 @@ class PostgresOnChainIngestionStore:
         receipts = tuple(ProviderResponseReceipt(**item) for item in receipts_payload)
         if not receipts or any(item.sequence != index for index, item in enumerate(receipts, 1)):
             raise ValueError("ingestion page has no complete captured provider receipt lineage")
+        if any(not _approved_provider_method(item.provider, item.network_id, item.method)
+               for item in receipts):
+            raise ValueError("persisted provider receipt contains an unapproved provider method")
         if any(
             item.endpoint_profile_sha256 is None
             or _approved_endpoint_profile_sha256(item.provider, item.network_id) is None

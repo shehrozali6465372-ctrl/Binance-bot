@@ -609,6 +609,22 @@ class OnChainIngestionStoreTests(unittest.TestCase):
         )
         return key, page_id, event, engine
 
+    def test_page_acceptance_rejects_persisted_receipt_for_unapproved_rpc_method(self):
+        key, page_id, _event, _engine = self._commit_signable_page()
+        payload = json.loads(self.store.conn.execute(
+            "SELECT receipts_json FROM layer1_onchain_ingestion_pages WHERE page_id=?",
+            (page_id,),
+        ).fetchone()[0])
+        payload[0]["method"] = "eth_sendRawTransaction"
+        canonical = self.store._canonical(payload)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        self.store.conn.execute(
+            "UPDATE layer1_onchain_ingestion_pages SET receipts_json=?, receipt_sha256=? WHERE page_id=?",
+            (canonical, digest, page_id),
+        )
+        with self.assertRaisesRegex(ValueError, "unapproved provider method"):
+            self.store.get_page_acceptance_material(key, page_id)
+
     def test_ingestion_page_acceptance_is_store_derived_persisted_and_reverified_after_reopen(self):
         from layer1.onchain import OnChainIntelligenceEngine
         key, page_id, event, engine = self._commit_signable_page()
