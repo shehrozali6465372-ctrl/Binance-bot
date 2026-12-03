@@ -150,7 +150,10 @@ class OnChainCandidateIntegrationTests(unittest.TestCase):
 
     def test_main_pipeline_has_explicit_optional_aggregation_injection_and_rejects_invalid_input(self):
         self.assertIn("onchain_aggregation_by_asset", inspect.signature(main.run_once).parameters)
+        self.assertIn("onchain_aggregation_builder", inspect.signature(main.run_once).parameters)
+        self.assertIn("onchain_aggregation_builder", inspect.signature(main._run_once_impl).parameters)
         self.assertIn("onchain_aggregation_by_asset", inspect.signature(main._persist_layer1_market_intelligence).parameters)
+        self.assertIn("onchain_aggregation_builder", inspect.signature(main._persist_layer1_market_intelligence).parameters)
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(ValueError, "invalid canonical asset/result pair"):
                 main._persist_layer1_market_intelligence(
@@ -171,6 +174,46 @@ class OnChainCandidateIntegrationTests(unittest.TestCase):
         engine = RelevanceScoringEngine()
         self.assertEqual(engine.score(without, components).score,
                          engine.score(with_onchain, components).score)
+
+
+class OnChainEligibilityAggregationContractTests(unittest.TestCase):
+    def test_aggregation_builder_receives_the_single_current_eligibility_snapshot(self):
+        eligibility = {ASSET: decision()}
+        expected = aggregation(summary())
+        calls = []
+
+        def build(current_eligibility):
+            calls.append(current_eligibility)
+            return {ASSET: expected}
+
+        result = main._build_onchain_aggregation_after_eligibility(eligibility, build)
+
+        self.assertEqual(result, {ASSET: expected})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0], eligibility)
+
+    def test_aggregation_builder_rejects_non_mapping_results(self):
+        with self.assertRaisesRegex(ValueError, "must return a mapping"):
+            main._build_onchain_aggregation_after_eligibility({ASSET: decision()}, lambda _: [])
+
+    def test_aggregation_builder_rejects_invalid_eligibility_snapshot_before_call(self):
+        called = []
+        with self.assertRaisesRegex(ValueError, "eligibility snapshot"):
+            main._build_onchain_aggregation_after_eligibility({"not-canonical": decision()}, lambda _: called.append(True) or {})
+        self.assertEqual(called, [])
+
+    def test_aggregation_builder_rejects_invalid_aggregation_result(self):
+        with self.assertRaisesRegex(ValueError, "invalid canonical asset/result pair"):
+            main._build_onchain_aggregation_after_eligibility(
+                {ASSET: decision()}, lambda _: {"not-canonical": object()}
+            )
+
+    def test_aggregation_builder_rejects_assets_without_a_current_eligibility_decision(self):
+        other_asset = "coingecko:ethereum"
+        with self.assertRaisesRegex(ValueError, "not present in current eligibility snapshot"):
+            main._build_onchain_aggregation_after_eligibility(
+                {ASSET: decision()}, lambda _: {other_asset: aggregation(summary(asset_id=other_asset))}
+            )
 
 
 if __name__ == "__main__":

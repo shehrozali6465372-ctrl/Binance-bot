@@ -5157,7 +5157,8 @@ def _upload_persisted_authorized_image(
 
 
 def _run_once_impl(config, scanner, announcement_engine, research, generator, publisher,
-                   posted_symbols, hot_search_engine=None, onchain_aggregation_by_asset=None) -> bool:
+                   posted_symbols, hot_search_engine=None, onchain_aggregation_by_asset=None,
+                   onchain_aggregation_builder=None) -> bool:
     """Run one iteration using Opportunity Intelligence Architecture.
 
     Flow:
@@ -5261,6 +5262,7 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
             raw_candidates, config.database_path, trend_records,
             onchain_aggregation_by_asset=onchain_aggregation_by_asset,
             postgres_store=getattr(publisher, "postgres_store", None),
+            onchain_aggregation_builder=onchain_aggregation_builder,
         )
         ready_asset_ids = set(layer1_summary.get("ready_asset_ids", []))
         layer1_candidates = [
@@ -6177,8 +6179,35 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
 
 
 
+def _build_onchain_aggregation_after_eligibility(eligibility_by_asset, builder):
+    """Build on-chain corroboration only from this run's current eligibility snapshot."""
+    from layer1.foundation import EligibilityDecision
+    from layer1.onchain_aggregation import TransferAggregationResult
+
+    if not isinstance(eligibility_by_asset, Mapping):
+        raise ValueError("current Binance eligibility snapshot must be a mapping")
+    for asset_id, decision in eligibility_by_asset.items():
+        if (not isinstance(asset_id, str) or not asset_id.startswith("coingecko:")
+                or not isinstance(decision, EligibilityDecision) or decision.asset_id != asset_id):
+            raise ValueError("invalid current eligibility snapshot for on-chain aggregation")
+    if not callable(builder):
+        raise ValueError("on-chain aggregation builder must be callable")
+
+    results = builder(dict(eligibility_by_asset))
+    if not isinstance(results, Mapping):
+        raise ValueError("on-chain aggregation builder must return a mapping")
+    for asset_id, result in results.items():
+        if (not isinstance(asset_id, str) or not asset_id.startswith("coingecko:")
+                or not isinstance(result, TransferAggregationResult)):
+            raise ValueError("on-chain runtime injection contains an invalid canonical asset/result pair")
+        if asset_id not in eligibility_by_asset:
+            raise ValueError("on-chain aggregation result asset is not present in current eligibility snapshot")
+    return dict(results)
+
+
 def _persist_layer1_market_intelligence(candidates, database_path: str, trend_records=None,
-                                        onchain_aggregation_by_asset=None, postgres_store=None) -> dict:
+                                        onchain_aggregation_by_asset=None, postgres_store=None,
+                                        onchain_aggregation_builder=None) -> dict:
     """Persist real market evidence and auditable candidate decisions; never fabricate scores."""
     global _LAYER1_LAST_SUMMARY
     from layer1.foundation import (
@@ -6192,6 +6221,8 @@ def _persist_layer1_market_intelligence(candidates, database_path: str, trend_re
         onchain_aggregation_by_asset = {}
     if not isinstance(onchain_aggregation_by_asset, Mapping):
         raise ValueError("onchain_aggregation_by_asset must map canonical asset IDs to aggregation results")
+    if onchain_aggregation_builder is not None and onchain_aggregation_by_asset:
+        raise ValueError("supply either precomputed on-chain aggregation or an eligibility-aware builder, not both")
     for asset_id, result in onchain_aggregation_by_asset.items():
         if (not isinstance(asset_id, str) or not asset_id.startswith("coingecko:")
                 or not isinstance(result, TransferAggregationResult)):
@@ -6229,6 +6260,8 @@ def _persist_layer1_market_intelligence(candidates, database_path: str, trend_re
     }
     trend_signals = []
     onchain_graph_refs = []
+    prepared_candidates = []
+    eligibility_by_asset = {}
     for record in (trend_records or []):
         asset_id = record.get("asset_id")
         source = record.get("source")
@@ -6525,6 +6558,28 @@ def _persist_layer1_market_intelligence(candidates, database_path: str, trend_re
                 for cluster in asset_trend_clusters
             }
             asset_announcements = [event for event in announcement_events if asset_id in event.asset_ids]
+            if asset_id in eligibility_by_asset:
+                raise ValueError("duplicate canonical asset ID in current eligibility snapshot")
+            eligibility_by_asset[asset_id] = eligibility
+            prepared_candidates.append((
+                asset_id, identity, eligibility, market, asset_announcements, asset_trends,
+            ))
+
+        # Phase 1 is complete: current Binance eligibility and identity proofs are
+        # computed exactly once. Only now may an injected Module 9 aggregator read
+        # accepted on-chain events using those decisions.
+        if onchain_aggregation_builder is not None:
+            onchain_aggregation_by_asset = _build_onchain_aggregation_after_eligibility(
+                eligibility_by_asset, onchain_aggregation_builder,
+            )
+            summary["onchain_aggregation_status"] = (
+                "PROVIDED" if onchain_aggregation_by_asset else "AVAILABLE_EMPTY"
+            )
+        summary["onchain_eligibility_asset_count"] = len(eligibility_by_asset)
+
+        # Phase 2 attaches the resulting corroboration to the already prepared
+        # candidates; it does not re-fetch identity proofs or re-evaluate eligibility.
+        for asset_id, identity, eligibility, market, asset_announcements, asset_trends in prepared_candidates:
             candidate = candidate_engine.build(
                 identity, eligibility, [market], asset_announcements, asset_trends,
                 onchain_aggregation=onchain_aggregation_by_asset.get(asset_id),
@@ -6704,7 +6759,8 @@ def _layer1_run_summary_for_persistence(summary: Dict[str, Any]) -> Dict[str, An
 
 
 def run_once(config, scanner, announcement_engine, research, generator, publisher,
-             posted_symbols, hot_search_engine=None, onchain_aggregation_by_asset=None) -> bool:
+             posted_symbols, hot_search_engine=None, onchain_aggregation_by_asset=None,
+             onchain_aggregation_builder=None) -> bool:
     """Execute one Layer 1+ downstream cycle under a durable run lease."""
     global _LAYER1_LAST_SUMMARY
     if not getattr(config, "agent_enabled", True):
@@ -6764,6 +6820,7 @@ def run_once(config, scanner, announcement_engine, research, generator, publishe
         outcome = _run_once_impl(
             config, scanner, announcement_engine, research, generator,
             publisher, posted_symbols, hot_search_engine, onchain_aggregation_by_asset,
+            onchain_aggregation_builder,
         )
         status = "SUCCEEDED" if outcome else "NO_CANDIDATE_OR_BLOCKED"
         summary["cycle_result"] = status

@@ -152,5 +152,64 @@ class AnnouncementLayer1IntegrationTests(unittest.TestCase):
             self.assertEqual(summary["candidates"], 1)
 
 
+class EligibilityAwareOnChainRuntimeIntegrationTests(unittest.TestCase):
+    def test_aggregation_builder_runs_after_current_eligibility_and_reuses_identity_proof(self):
+        from datetime import timedelta
+        from layer1.onchain_aggregation import NetworkTransferSummary, TransferAggregationResult
+
+        now = datetime.now(timezone.utc).isoformat()
+        coin = make_coin(now)
+        pair, snapshot = spot_snapshot(now)
+        last = datetime.now(timezone.utc) - timedelta(minutes=2)
+        first = last - timedelta(minutes=3)
+        network_summary = NetworkTransferSummary(
+            summary_id="a" * 64, asset_id="coingecko:bitcoin", binance_symbol="BTC",
+            network_id="bitcoin-mainnet", mapping_id="btc-native-v1", representation="NATIVE",
+            decimals=8, transfer_count=4, total_amount="2.5", minimum_amount="1",
+            threshold_met=True, unique_source_address_count=2, unique_destination_address_count=4,
+            first_block_time=first.isoformat(), last_block_time=last.isoformat(),
+        )
+        result = TransferAggregationResult(
+            generated_at=now, assets=(), network_summaries=(network_summary,),
+            deduplicated_events=0, rejected_events=0, rejection_counts=(),
+        )
+        received = []
+
+        def build(current_eligibility):
+            received.append(dict(current_eligibility))
+            self.assertEqual(set(current_eligibility), {"coingecko:bitcoin"})
+            self.assertEqual(current_eligibility["coingecko:bitcoin"].status, "ELIGIBLE")
+            return {"coingecko:bitcoin": result}
+
+        with tempfile.TemporaryDirectory() as directory:
+            database_path = os.path.join(directory, "layer1-two-phase.sqlite")
+            with (
+                patch.dict(os.environ, {"ANNOUNCEMENT_DATABASE_URL": ""}),
+                patch.object(main, "_binance_spot_pairs_cache", {"BTC": [pair]}),
+                patch.object(main, "_binance_spot_snapshot_observed_at", now),
+                patch.object(main, "_binance_spot_exchange_info_snapshot", snapshot),
+                patch("main._fetch_coingecko_binance_identity_proof", return_value=proof_for(now)) as proof_fetch,
+            ):
+                summary = main._persist_layer1_market_intelligence(
+                    [coin], database_path, [], onchain_aggregation_builder=build,
+                )
+
+            self.assertEqual(len(received), 1)
+            proof_fetch.assert_called_once()
+            self.assertEqual(summary["onchain_aggregation_status"], "PROVIDED")
+            self.assertEqual(summary["onchain_eligibility_asset_count"], 1)
+            self.assertEqual(summary["onchain_summaries_attached"], 1)
+            store = Layer1Store(database_path)
+            try:
+                row = store.conn.execute(
+                    "SELECT evidence_refs_json FROM layer1_candidates WHERE asset_id=?",
+                    ("coingecko:bitcoin",),
+                ).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(json.loads(row[0])["onchain_transfer_summaries"], ["a" * 64])
+            finally:
+                store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
