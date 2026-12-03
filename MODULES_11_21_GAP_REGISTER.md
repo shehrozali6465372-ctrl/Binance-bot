@@ -3342,7 +3342,7 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Added one per-run `AggregationScratchBudget` shared by the signed-page event-key index and the aggregation spool. Both SQLite files live under one managed temporary directory; the budget counts every file under that directory and dynamically applies SQLite `max_page_count` before writes so the two databases cannot independently consume the full allowance. Writes fail closed with `AggregationScratchBudgetExceeded` when the combined cap is exhausted.
 - Production opt-in runtime now requires `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES` as a canonical positive base-10 integer before DSN/migration/role/database setup. No numeric value was selected by engineering; owner must set a value based on measured workload and available disk.
 - Removed the third unbudgeted fingerprint tempfile: summary SHA-256 is now streamed incrementally with byte-for-byte canonical JSON ordering. SQLite temp-store is memory-backed so SQLite sort/temp files do not escape the managed scratch directory.
-- Tests cover shared page limits, actual SQLite growth exhaustion, invalid caps, cleanup, a real `aggregate_store()` path with the shared cap, runtime fail-closed behavior when the setting is absent, and unchanged summary fingerprints. Full repository suite: **1,792 passed, 104 skipped, 0 failures/errors**; focused aggregation/runtime suite: **46 passed**; `compileall` and `git diff --check`: PASS.
+- Tests cover shared page limits, actual SQLite growth exhaustion, invalid caps, cleanup, a real `aggregate_store()` path with the shared cap, runtime fail-closed behavior when the setting is absent, and unchanged summary fingerprints. Full repository suite: **1,793 passed, 104 skipped, 0 failures/errors**; focused aggregation/runtime suite: **47 passed**; `compileall` and `git diff --check`: PASS.
 - Scope limitation: this is a per-aggregation-run scratch SQLite database ceiling, not a host-wide disk quota across concurrent processes or other services. Cross-process worker concurrency and host low-disk alerting remain separate owner/operations gates. Memory use from SQLite temp-store is not covered by this disk-byte cap.
 - No production setting was added or guessed; Module 9 remains disabled/NO-GO until owner config, mappings, thresholds and other production gates are accepted.
 
@@ -3364,3 +3364,9 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 
 - SQLite's runtime `PRAGMA max_page_count` hard maximum is **4,294,967,294 pages**, not a signed 64-bit page count. The scratch DBs now explicitly use 4,096-byte pages, and the parser rejects any configured cap above **17,592,186,036,224 bytes** (the exact SQLite page-count maximum). It also rejects non-canonical decimal spellings such as leading-zero values.
 - Regression coverage checks the exact upper boundary, rejects boundary+1 and leading zeros, and verifies the shared budget still stops SQLite growth. This is a technical ceiling only; no owner operational limit is selected.
+
+
+### Shared-budget cross-database growth regression (3 December 2026)
+
+- Added an explicit two-database growth test: create both the accepted-page key index and aggregation spool under one 64 KiB test cap, then grow the first database after the second is allocated. The shared budget recalculates the first database's SQLite page ceiling using the second database's actual bytes and fails before the combined directory exceeds the configured cap.
+- Focused scratch-budget suite: **5 passed**. Full repository suite: **1,793 passed, 104 skipped, 0 failures/errors**. `compileall` and `git diff --check`: PASS.

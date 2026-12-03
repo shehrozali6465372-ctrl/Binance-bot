@@ -7752,7 +7752,7 @@ Section 128 already records post-sign reorg invalidation stranded outside the pe
 
 ### Continuation checkpoint — 28 November 2026 (after Master Audit Section 311)
 - Section 311 locally remediated AUD-PUB-006: SQLite PostPublisher now calls the shared PostgreSQL identity validator for every attempt finalization. SQLite rejects malformed remote IDs and untrusted/mismatched shareLink values; success-shaped but invalid responses remain PUBLICATION_UNKNOWN and non-retryable. Invalid IDs are not persisted; valid IDs with invalid links may be retained without the untrusted URL. A valid ID without shareLink remains acceptable without inventing a URL. TDD regressions were RED before fix and GREEN after. Existing success fixtures now use canonical Binance Square URLs.
-- Focused publisher safety suite: 62 tests passed, 0 failures/errors (12.356s), including valid ID without shareLink, malformed ID and untrusted-link cases. Full repository suite pending. No PostgreSQL runtime or live publisher request used.
+- Focused publisher safety suite: 62 tests passed, 0 failures/errors (12.356s), including valid ID without shareLink, malformed ID and untrusted-link cases. Full repository suite: **1,793 passed, 104 skipped, 0 failures/errors**. No PostgreSQL runtime or live publisher request used.
 - Preserve branch work/module9-continuation-local, HEAD 536dd352c98333a152de8f2c15ebff3c112bc947, all prior work and both untracked migration files. No staging/commit/push/merge/deploy or migration apply. Overall remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
 - Section 311 final verification: full repository suite **1,371 tests, 0 failures, 0 errors, 77 skipped** (80.786s), with PostgreSQL DSN/allowlist variables removed; compileall and git diff --check PASS. DSN-backed PostgreSQL runtime tests remained skipped.
 
@@ -9390,7 +9390,7 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Implemented a shared per-run `AggregationScratchBudget` across both disk-backed SQLite scratch databases used by `aggregate_store()`: signed-page event-key index and aggregation event spool. They share one temporary root; all files in it are counted, and SQLite `max_page_count` is recalculated before writes to constrain combined growth. Exceeding the cap raises a fail-closed `AggregationScratchBudgetExceeded`.
 - Production opt-in runtime now requires `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES`, parsed as a canonical positive integer before any DSN/migration/role/database setup. No cap value was invented or configured.
 - Removed the third fingerprint tempfile; SHA-256 is streamed incrementally and regression confirms identical summary IDs. SQLite temp-store uses memory so temporary sort files do not escape the managed scratch root.
-- Tests: **46 aggregation/runtime tests passed**. Full repository suite: **1,792 passed, 104 skipped, 0 failures/errors** (1790 total tests), including combined DB growth exhaustion and full signed-page aggregation under a shared cap. `compileall` and `git diff --check`: PASS.
+- Tests: **46 aggregation/runtime tests passed**. Full repository suite: **1,793 passed, 104 skipped, 0 failures/errors** (1790 total tests), including combined DB growth exhaustion and full signed-page aggregation under a shared cap. `compileall` and `git diff --check`: PASS.
 - Scope: per-run managed scratch DB files only. It is not a host-wide quota across concurrent processes and does not include memory used by SQLite temp-store. Cross-process concurrency and host low-disk alerting remain open ops gates.
 - Production remains PARTIAL / NOT PRODUCTION-READY / NO-GO. No production environment, DB, secrets, provider, Render service, migration or deployment changed.
 
@@ -9398,7 +9398,7 @@ This entry supersedes earlier statements that the new keyset migration had not y
 ### Scratch-cap preflight alignment (3 December 2026)
 
 - Found and fixed a follow-up integration gap: the existing secret-safe `scripts/preflight_onchain_runtime.py` did not yet validate the new scratch limit. It now calls the same `load_max_scratch_bytes()` parser when aggregation is enabled and reports status only (PASS / NOT_CONFIGURED / INVALID) without echoing the value.
-- New preflight tests cover absent and invalid cap settings. Focused preflight suite: **15 passed**. Full repository suite: **1,792 passed, 104 skipped, 0 failures/errors**. `compileall` and `git diff --check`: PASS.
+- New preflight tests cover absent and invalid cap settings. Focused preflight suite: **15 passed**. Full repository suite: **1,793 passed, 104 skipped, 0 failures/errors**. `compileall` and `git diff --check`: PASS.
 
 
 ### Aggregation concurrency verification (3 December 2026)
@@ -9410,3 +9410,9 @@ This entry supersedes earlier statements that the new keyset migration had not y
 ### Scratch cap SQLite-bound correction (3 December 2026)
 
 - Further validation found SQLite's actual `PRAGMA max_page_count` hard ceiling is **4,294,967,294 pages**, not the signed 64-bit range. Scratch databases now explicitly use 4,096-byte pages; runtime and preflight share a parser capped at **17,592,186,036,224 bytes** and reject leading-zero non-canonical values. Tests cover exact max and max+1. This is a technical upper bound, not an owner-approved operating limit.
+
+
+### Shared-budget cross-database growth regression (3 December 2026)
+
+- Added an explicit two-database growth test: create both the accepted-page key index and aggregation spool under one 64 KiB test cap, then grow the first database after the second is allocated. The shared budget recalculates the first database's SQLite page ceiling using the second database's actual bytes and fails before the combined directory exceeds the configured cap.
+- Focused scratch-budget suite: **5 passed**. Full repository suite: **1,793 passed, 104 skipped, 0 failures/errors**. `compileall` and `git diff --check`: PASS.

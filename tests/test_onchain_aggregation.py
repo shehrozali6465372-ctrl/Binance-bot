@@ -591,6 +591,27 @@ class AggregationScratchBudgetTests(unittest.TestCase):
                         index.add_many([(token, "network", "provider", "scope")])
                 self.assertLessEqual(budget.used_bytes(), budget.max_bytes)
 
+    def test_combined_scratch_budget_limits_index_growth_after_spool_is_allocated(self):
+        from layer1.onchain_aggregation import (
+            AggregationScratchBudget, AggregationScratchBudgetExceeded,
+            AcceptedEventKeyIndex, AggregationEventSpool,
+        )
+        with AggregationScratchBudget(64 * 1024) as budget:
+            with AcceptedEventKeyIndex(scratch_budget=budget) as index:
+                with AggregationEventSpool(scratch_budget=budget):
+                    initial_bytes = budget.used_bytes()
+                    exhausted = False
+                    for number in range(1000):
+                        token = f"combined-{number}-" + ("z" * 1800)
+                        try:
+                            index.add_many([(token, "network", "provider", "scope")])
+                        except AggregationScratchBudgetExceeded:
+                            exhausted = True
+                            break
+                    self.assertTrue(exhausted)
+                    self.assertGreater(budget.used_bytes(), initial_bytes)
+                    self.assertLessEqual(budget.used_bytes(), budget.max_bytes)
+
     def test_scratch_budget_rejects_non_positive_or_boolean_limits(self):
         from layer1.onchain_aggregation import AggregationScratchBudget, MAX_AGGREGATION_SCRATCH_BYTES
         for value in (0, -1, True, 1.5, "1024", MAX_AGGREGATION_SCRATCH_BYTES + 1):
