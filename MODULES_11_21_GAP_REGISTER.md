@@ -3370,3 +3370,11 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 
 - Added an explicit two-database growth test: create both the accepted-page key index and aggregation spool under one 64 KiB test cap, then grow the first database after the second is allocated. The shared budget recalculates the first database's SQLite page ceiling using the second database's actual bytes and fails before the combined directory exceeds the configured cap.
 - Focused scratch-budget suite: **5 passed**. Full repository suite: **1,793 passed, 104 skipped, 0 failures/errors**. `compileall` and `git diff --check`: PASS.
+
+
+## 2026-12-03 — exact-head continuation verification (`edb0bf8`)
+
+- Re-verified the authorized checkout `/tmp/binance-main-integration`: branch `work/main-reconciliation-2026-12-03`, clean worktree, HEAD `edb0bf860ae9116447b656c76533bfe29a04c4d5`; remote `integration/main-reconciliation-2026-12-03` resolves to the same SHA.
+- GitHub exact-commit workflow query returned four completed successful runs: Module 9 Safe Validation #84 (`47167668660`), Binance CMS Announcement Worker Tests #270 (`47167668748`), Binance Square Auto Poster #1878 (`47167668841`), and Phase 1 Safety Tests #688 (`47167668687`). The latter includes the isolated PostgreSQL integration workflow; no live provider or production database acceptance is inferred from CI.
+- PR #27 was re-read: OPEN / DRAFT / UNMERGED, head SHA matches `edb0bf8`; no submitted PR reviews and no inline review threads are currently recorded. Mergeability metadata is not a review or production acceptance.
+- This is verification/documentation only. No code, production database, migration, role/grant, secret, provider, Render service, deployment, worker activation or publishing setting changed. Module 9 remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

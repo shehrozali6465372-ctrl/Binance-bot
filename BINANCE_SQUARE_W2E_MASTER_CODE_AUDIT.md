@@ -9919,3 +9919,11 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 - Corrected the upper-bound assumption using the runtime SQLite result: `PRAGMA max_page_count` clamps at **4,294,967,294 pages**. Both scratch DBs explicitly use 4,096-byte pages; `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES` is now capped at **17,592,186,036,224 bytes** and accepts only canonical positive decimal integer notation (no leading zeros).
 - Boundary and boundary+1 regressions added. This is SQLite's technical maximum, not an operationally recommended cap; the owner still chooses a measured production value.
+
+
+## Section 465 — exact-head and PR review-state revalidation (3 December 2026)
+
+- Re-verified `/tmp/binance-main-integration`: branch `work/main-reconciliation-2026-12-03`, clean worktree, HEAD `edb0bf860ae9116447b656c76533bfe29a04c4d5`; remote `integration/main-reconciliation-2026-12-03` resolves to the identical SHA.
+- GitHub exact-commit workflow runs: Module 9 Safe Validation #84 (`47167668660`) SUCCESS; Binance CMS Announcement Worker Tests #270 (`47167668748`) SUCCESS; Binance Square Auto Poster #1878 (`47167668841`) SUCCESS; Phase 1 Safety Tests #688 (`47167668687`) SUCCESS. These are hosted CI results only, not live provider or production acceptance.
+- PR #27 re-read: OPEN / DRAFT / UNMERGED, head SHA matches the verified integration branch. GitHub currently reports no submitted PR reviews and no inline review threads. `mergeable=true` is metadata only and does not satisfy independent review or release gates.
+- No application code or production configuration changed. No production database/migration/role/secret, provider, Render service/deployment, worker activation, publisher activation, or Binance Square publication occurred. Module 9 remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
