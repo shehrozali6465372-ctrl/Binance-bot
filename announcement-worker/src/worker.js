@@ -1,4 +1,5 @@
-import { Cms, CMS_WS_STREAMS_PROD_URL } from "@binance/cms";
+import { CmsWebsocketStreams, CMS_WS_STREAMS_PROD_URL } from "@binance/cms";
+import { WebsocketStreamsBase } from "@binance/common";
 import pg from "pg";
 import { createServer } from "node:http";
 import { normalizeAnnouncementMessage } from "./normalize.js";
@@ -72,7 +73,15 @@ export async function startAnnouncementWorker({
   apiKey = requiredEnv("BINANCE_API_KEY"),
   apiSecret = requiredEnv("BINANCE_API_SECRET"),
   databaseUrl = requiredEnv("DATABASE_URL"),
-  cmsFactory = (configuration) => new Cms({ configurationWebsocketStreams: configuration }),
+  cmsFactory,
+  transportFactory = (configuration) => {
+    const websocketBase = new WebsocketStreamsBase(configuration);
+    websocketBase.signedStreams = true;
+    return {
+      connection: new CmsWebsocketStreams.WebsocketStreamsConnection(websocketBase),
+      connect: () => websocketBase.connect(),
+    };
+  },
   poolFactory = (options) => new Pool(options),
   logger = console,
   shutdownTimeoutMs = 30_000,
@@ -142,7 +151,7 @@ export async function startAnnouncementWorker({
   };
 
   const markDegraded = async (kind, error, fields = {}) => {
-    const message = String(error?.message || error).slice(0, 500);
+    const message = String(error?.message || error).replace(/wss?:\/\/\S+/gi, "[REDACTED_URL]").slice(0, 500);
     degradationReasons.set(kind, message);
     try {
       await persistOperationalState(fields);
@@ -176,13 +185,67 @@ export async function startAnnouncementWorker({
     await store.initialize();
     await store.setState("STARTING", { startedAt: new Date().toISOString() });
 
-    const client = cmsFactory({
+    const configuration = {
       apiKey,
       apiSecret,
       wsURL: process.env.BINANCE_CMS_WS_URL || CMS_WS_STREAMS_PROD_URL,
       reconnectDelay: 5000,
+    };
+    let connectTransport;
+    if (cmsFactory) {
+      // Backward-compatible test seam. Production uses the low-level transport
+      // so lifecycle handlers can be attached before the SDK handshake starts.
+      const client = cmsFactory(configuration);
+      connection = await client.websocketStreams.connect();
+      connectTransport = async () => {};
+    } else {
+      const transport = transportFactory(configuration);
+      connection = transport.connection;
+      connectTransport = transport.connect;
+    }
+
+    // Register transport listeners before the handshake. The high-level
+    // Cms.connect() awaits the handshake and can otherwise emit an unhandled
+    // EventEmitter "error" before the caller receives the connection object.
+    connection.on("open", () => {
+      if (!closed) {
+        clearPendingHeartbeat();
+        degradationReasons.delete("transport");
+        degradationReasons.delete("heartbeat");
+        void persistOperationalState().catch((error) => {
+          logger.error("Could not persist recovered WebSocket state", {
+            error: String(error?.message || error).replace(/wss?:\/\/\S+/gi, "[REDACTED_URL]").slice(0, 500),
+          });
+        });
+      }
     });
-    connection = await client.websocketStreams.connect();
+    connection.on("error", (error) => {
+      const message = String(error?.message || error).replace(/wss?:\/\/\S+/gi, "[REDACTED_URL]").slice(0, 500);
+      const statusMatch = message.match(/(?:server response|status(?: code)?)\s*[:=]?\s*(\d{3})/i);
+      logger.error("Binance CMS connection error", {
+        errorName: String(error?.name || "Error").slice(0, 80),
+        status: statusMatch?.[1] || null,
+        error: message,
+      });
+      if (!closed) void markDegraded("transport", message);
+    });
+    connection.on("close", (code, reason) => {
+      const safeReason = String(reason ?? "").replace(/wss?:\/\/\S+/gi, "[REDACTED_URL]").slice(0, 200);
+      const message = `WebSocket closed (code=${code ?? "unknown"}, reason=${safeReason})`;
+      logger.warn("Binance CMS connection closed", { code, reason: safeReason });
+      if (!closed) {
+        clearPendingHeartbeat();
+        void markDegraded("transport", message);
+      }
+    });
+    connection.on("pong", () => {
+      if (closed || !awaitingHeartbeatPong) return;
+      clearPendingHeartbeat();
+      void clearDegraded("heartbeat");
+      logger.info("Binance CMS heartbeat pong received");
+    });
+
+    await connectTransport();
     stream = connection.comAnnouncementEn();
     await persistOperationalState({}, "LISTENING");
     if (!receiptSigningConfig) {
@@ -270,40 +333,6 @@ export async function startAnnouncementWorker({
           error: String(error?.message || error).slice(0, 500),
         });
       });
-    });
-
-    // The SDK's stream handler only supports "message". Transport-level
-    // lifecycle events belong to WebsocketStreamsConnection.on().
-    connection.on("open", () => {
-      if (!closed) {
-        clearPendingHeartbeat();
-        degradationReasons.delete("transport");
-        degradationReasons.delete("heartbeat");
-        void persistOperationalState().catch((error) => {
-          logger.error("Could not persist recovered WebSocket state", {
-            error: String(error?.message || error).slice(0, 500),
-          });
-        });
-      }
-    });
-    connection.on("error", (error) => {
-      const message = String(error?.message || error).slice(0, 500);
-      logger.error("Binance CMS connection error", { error: message });
-      if (!closed) void markDegraded("transport", message);
-    });
-    connection.on("close", (code, reason) => {
-      const message = `WebSocket closed (code=${code ?? "unknown"}, reason=${String(reason ?? "").slice(0, 200)})`;
-      logger.warn("Binance CMS connection closed", { code, reason: String(reason ?? "").slice(0, 200) });
-      if (!closed) {
-        clearPendingHeartbeat();
-        void markDegraded("transport", message);
-      }
-    });
-    connection.on("pong", () => {
-      if (closed || !awaitingHeartbeatPong) return;
-      clearPendingHeartbeat();
-      void clearDegraded("heartbeat");
-      logger.info("Binance CMS heartbeat pong received");
     });
 
     heartbeatInterval = setInterval(() => {

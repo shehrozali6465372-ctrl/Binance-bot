@@ -470,6 +470,52 @@ test("startup failure after websocket connect disconnects the opened connection"
   assert.equal(pool.ended, true);
 });
 
+test("registers transport error handlers before the SDK handshake and first state write", async () => {
+  const pool = new FakePool();
+  const connection = new FakeConnection();
+  const originalQuery = pool.query.bind(pool);
+  pool.query = async (sql, values = []) => {
+    if (sql.includes("binance_announcement_worker_state") && values[0] === "LISTENING") {
+      assert.ok(connection.listeners.has("error"), "error handler must exist before the first post-connect state write");
+    }
+    return originalQuery(sql, values);
+  };
+  let handshakeStarted = false;
+  const logEntries = [];
+  const testLogger = {
+    info(...args) { logEntries.push(args); },
+    warn(...args) { logEntries.push(args); },
+    error(...args) { logEntries.push(args); },
+  };
+
+  const worker = await startAnnouncementWorker({
+    apiKey: "offline-test-key",
+    apiSecret: "offline-test-secret",
+    databaseUrl: "postgresql://offline.invalid/db?sslmode=verify-full",
+    cmsFactory: null,
+    transportFactory: () => ({
+      connection,
+      connect: async () => {
+        handshakeStarted = true;
+        assert.ok(connection.listeners.has("error"), "error handler must exist before the SDK handshake");
+        connection.emit("error", Object.assign(
+          new Error("Unexpected server response: 451 wss://example.invalid/signed?signature=secret"),
+          { statusCode: 451 },
+        ));
+      },
+    }),
+    poolFactory: () => pool,
+    logger: testLogger,
+  });
+
+  assert.equal(handshakeStarted, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(pool.queries.some(({ sql, values }) => sql.includes("binance_announcement_worker_state") && values[0] === "DEGRADED"));
+  assert.equal(JSON.stringify(logEntries).includes("signature=secret"), false, "signed WebSocket URLs must not enter logs");
+  assert.equal(JSON.stringify(pool.queries).includes("signature=secret"), false, "signed WebSocket URLs must not enter persisted state");
+  await worker.shutdown("test");
+});
+
 test("transport errors mark DEGRADED and reconnect open restores LISTENING", async () => {
   const { worker, pool, connection } = await startWithFakes();
   connection.emit("error", new Error("offline simulated socket error"));
