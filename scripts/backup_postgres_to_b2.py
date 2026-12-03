@@ -64,7 +64,7 @@ def validate_config(cfg: BackupConfig) -> None:
 
 
 def _pgpass_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace(":", "\\:")
+    return value.replace("\\", "\\\\").replace(":", "\\:").replace("*", "\\*")
 
 
 def _write_pgpass(cfg: BackupConfig, path: Path) -> dict[str, str]:

@@ -39,6 +39,10 @@ class BackupConfigTests(unittest.TestCase):
     def test_filename_is_utc_timestamped_and_custom_format(self):
         self.assertRegex(build_backup_filename(), r'^binance_publisher_production-\d{8}T\d{6}Z\.dump\.age$')
 
+    def test_pgpass_escapes_wildcard_password_characters(self):
+        from scripts.backup_postgres_to_b2 import _pgpass_escape
+        self.assertEqual(_pgpass_escape('a*b\\c:d'), r'a\*b\\c\:d')
+
 
 class BackupWorkflowSafetyTests(unittest.TestCase):
     def test_backup_workflow_is_schedule_and_manual_only_with_least_privilege(self):
@@ -52,10 +56,6 @@ class BackupWorkflowSafetyTests(unittest.TestCase):
         self.assertIn("BACKUP_AGE_RECIPIENT:", workflow)
         self.assertIn("B2_APPLICATION_KEY_ID:", workflow)
         self.assertIn("B2_APPLICATION_KEY:", workflow)
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class BackupCredentialHandlingTests(unittest.TestCase):
@@ -89,3 +89,7 @@ class BackupCredentialHandlingTests(unittest.TestCase):
             run_backup(cfg)
         self.assertEqual([call[0][0] for call in calls], ['pg_dump', 'age', 'rclone', 'rclone'])
         self.assertNotIn(cfg.dsn, str(calls[0][0]))
+
+
+if __name__ == '__main__':
+    unittest.main()
