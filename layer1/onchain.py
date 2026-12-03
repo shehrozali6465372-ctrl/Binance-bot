@@ -197,7 +197,8 @@ class OnChainIntelligenceEngine:
 
     def __init__(self, freshness_limits_seconds: Optional[Mapping[str, int]] = None,
                  minimum_confirmations_by_network: Optional[Mapping[str, int]] = None,
-                 receipt_signing_key: Optional[bytes] = None, receipt_key_id: str = ""):
+                 receipt_signing_key: Optional[bytes] = None, receipt_key_id: str = "",
+                 require_source_attestation: bool = False):
         if receipt_signing_key is not None and (not isinstance(receipt_signing_key, bytes) or len(receipt_signing_key) < 32):
             raise ValueError("on-chain receipt signing key must contain at least 32 bytes")
         if receipt_signing_key is not None and (not isinstance(receipt_key_id, str) or not receipt_key_id.strip()):
@@ -224,6 +225,9 @@ class OnChainIntelligenceEngine:
                 raise ValueError("confirmation-count policy is currently defined only for Bitcoin mainnet")
             if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
                 raise ValueError("minimum confirmations must be a positive integer")
+        if not isinstance(require_source_attestation, bool):
+            raise ValueError("source-attestation enforcement must be an explicit boolean")
+        self.require_source_attestation = require_source_attestation
         self.freshness_limits_seconds = limits
         self.minimum_confirmations_by_network = confirmations
 
@@ -244,6 +248,10 @@ class OnChainIntelligenceEngine:
             minimum_confirmations_by_network=minimum_confirmations_by_network,
             receipt_signing_key=config.active_signing_key,
             receipt_key_id=config.active_key_id,
+            # Production composition must not treat source-class labels and
+            # arbitrary HTTPS URLs as source authority. No exact host/path
+            # contracts have been approved or implemented yet.
+            require_source_attestation=True,
         )
         engine.receipt_verification_keys = dict(config.keyring)
         engine.trusted_receipt_key_ids = config.trusted_key_ids
@@ -602,8 +610,7 @@ class OnChainIntelligenceEngine:
         ).hexdigest()
         return replace(result, receipt_signature=signature)
 
-    @staticmethod
-    def _validate_mapping(mapping: OnChainAssetMapping) -> Optional[OnChainValidationResult]:
+    def _validate_mapping(self, mapping: OnChainAssetMapping) -> Optional[OnChainValidationResult]:
         if not isinstance(mapping, OnChainAssetMapping):
             return OnChainValidationResult("UNVERIFIED", "INVALID_ASSET_MAPPING", "mapping object is invalid")
         required = (mapping.mapping_id, mapping.asset_id, mapping.binance_symbol,
@@ -628,6 +635,17 @@ class OnChainIntelligenceEngine:
             return OnChainValidationResult(
                 "UNAVAILABLE", "PROJECT_DOMAIN_ASSOCIATION_UNAVAILABLE",
                 "no verified, policy-approved project-domain association is available for this mapping",
+            )
+        if self.require_source_attestation and mapping.source_type in {
+            "OFFICIAL_NETWORK", "OFFICIAL_REGISTRY",
+        }:
+            # The production engine cannot promote these labels to authority:
+            # exact source hosts, paths, source contracts, payload binding and
+            # freshness rules remain unapproved/unimplemented. Test engines
+            # constructed directly may still exercise synthetic fixtures.
+            return OnChainValidationResult(
+                "UNAVAILABLE", "MAPPING_SOURCE_AUTHORITY_UNAVAILABLE",
+                "no approved source host/path contract and reproducible source attestation is configured",
             )
         if not isinstance(mapping.source_url, str):
             return OnChainValidationResult("UNVERIFIED", "MAPPING_SOURCE_URL_INVALID", "mapping provenance must be an HTTPS source URL")
