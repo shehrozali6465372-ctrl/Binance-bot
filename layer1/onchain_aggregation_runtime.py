@@ -15,6 +15,7 @@ from .foundation import EligibilityDecision
 from .onchain_aggregation import OnChainTransferAggregator, TransferAggregationResult
 
 _THRESHOLD_ENV = "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON"
+_SCRATCH_BYTES_ENV = "ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES"
 _MAX_CONFIG_BYTES = 64 * 1024
 
 
@@ -56,6 +57,19 @@ def load_minimum_amount_by_mapping(environ: Optional[Mapping[str, str]] = None) 
             raise ValueError(f"threshold for {mapping_id} must be an explicit decimal string")
         normalized[mapping_id] = amount.strip()
     return normalized
+
+
+def load_max_scratch_bytes(environ: Optional[Mapping[str, str]] = None) -> int:
+    """Load the owner-selected per-run scratch database byte ceiling."""
+    source = os.environ if environ is None else environ
+    raw = source.get(_SCRATCH_BYTES_ENV, "")
+    if (not isinstance(raw, str) or not raw or raw != raw.strip()
+            or not raw.isascii() or not raw.isdigit()):
+        raise ValueError(f"{_SCRATCH_BYTES_ENV} must be an explicit positive base-10 integer")
+    value = int(raw)
+    if not 1 <= value <= 2**63 - 1:
+        raise ValueError(f"{_SCRATCH_BYTES_ENV} must be between 1 and {2**63 - 1}")
+    return value
 
 
 def build_eligibility_aware_aggregation_builder(
@@ -131,6 +145,7 @@ def build_postgres_onchain_aggregation_runtime(
         raise ValueError("on-chain aggregation requires PERSISTENCE_BACKEND=postgresql")
 
     thresholds = load_minimum_amount_by_mapping(source)
+    max_scratch_bytes = load_max_scratch_bytes(source)
     dsn = str(source.get("POSTGRES_DSN", "")).strip()
     from scripts.run_onchain_worker import (
         validate_runtime_dsn, validate_runtime_role_boundary,
@@ -170,6 +185,7 @@ def build_postgres_onchain_aggregation_runtime(
         mapping_store.conn.execute("SET default_transaction_read_only = on")
         aggregator = OnChainTransferAggregator(
             mapping_store, minimum_amount_by_mapping=thresholds,
+            max_scratch_bytes=max_scratch_bytes,
         )
         builder = build_eligibility_aware_aggregation_builder(aggregator, ingestion_store)
         return OnChainAggregationRuntime(builder, mapping_store, ingestion_store)

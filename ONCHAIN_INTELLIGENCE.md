@@ -2012,3 +2012,13 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 - Regression cases for EVM zero blocks, Bitcoin page size 1001, Solana page size 101, and XRPL max pages 21 failed before the fix and pass after. Config suite **17 passed**; full repository suite **1,782 passed, 104 skipped, 0 failures/errors**.
 - No operational budget numbers were invented. Scratch disk still has cleanup but no shared global byte ceiling or low-disk alert; requires an approved, enforceable shared budget.
 - No production changes. Module 9 remains disabled and NO-GO.
+
+
+## Section 2000 — shared per-run aggregation scratch cap (3 December 2026)
+
+- Production `aggregate_store()` now shares one `AggregationScratchBudget` between its signed-page event-key index and event spool. The two SQLite databases share one temporary root; the budget counts all files there and recalculates SQLite `max_page_count` before writes based on remaining combined capacity. Exhaustion fails closed.
+- Production opt-in runtime requires `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES`, an owner-selected positive integer parsed before DSN/database/migration/role setup. No default or numeric cap is invented.
+- Fingerprint generation no longer creates a third tempfile; it streams canonical JSON bytes into SHA-256 and preserves existing summary IDs. SQLite temp-store is memory-backed to avoid untracked temp files outside the scratch root.
+- Tests cover cap parsing, shared SQLite limits, growth exhaustion, cleanup and a signed-page end-to-end aggregation run. Focused aggregation/runtime suite: **46 passed**; full repository suite: **1,790 passed, 104 skipped, 0 failures/errors**; `compileall` and `git diff --check`: PASS.
+- The cap is per run and only covers files in the managed scratch directory; it is not a host-wide multi-process disk quota and does not cap SQLite temp-store memory. Cross-process concurrency and host low-disk alerts still need operational acceptance.
+- No production configuration was changed. Module 9 remains disabled and NO-GO.

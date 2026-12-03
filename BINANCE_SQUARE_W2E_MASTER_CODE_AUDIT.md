@@ -9892,3 +9892,13 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Worker config suite: **17 passed**. Full repository suite: **1,782 passed, 104 skipped, 0 failures/errors**. The final run used the repository's pinned `requirements-onchain-postgres.txt`; an initial run without Pillow was discarded as an incomplete environment run.
 - Scratch-disk audit: disk-backed aggregation indexes/spools and fingerprint temporary files are cleaned up, but there is no shared global scratch-byte cap or low-disk alert. Per-file SQLite caps would not guarantee a combined ceiling across multiple temp databases/files, so no partial cap or guessed value was introduced.
 - No production DB/config/secrets/provider/Render/publishing changes; no migration or PR merge. Module 9 remains **NO-GO**.
+
+
+## Section 464 — shared aggregation scratch-byte enforcement (3 December 2026)
+
+- Replaced the previously unbounded per-file scratch behavior in the production aggregation path with one shared per-run `AggregationScratchBudget` across the signed-page event-key SQLite index and aggregation spool. Both databases share one temporary root; every file under that root is counted. SQLite page ceilings are recalculated before writes based on remaining combined capacity, and exhaustion fails closed.
+- New required production runtime setting: `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES`. Parser accepts only canonical positive base-10 integers up to SQLite's signed 64-bit page-count domain and is evaluated before DSN/migration/role/database setup. No value is hardcoded or inferred; owner must choose and configure it.
+- Summary fingerprint SHA-256 is streamed directly rather than written to a third temporary file. SQLite `temp_store=MEMORY` prevents internal sort/temp files from escaping the managed scratch directory. Existing canonical summary hash is preserved by regression test.
+- Verification covers combined DB page limits, actual growth exhaustion, invalid/missing configuration, cleanup, and a complete signed-page `aggregate_store()` execution with the shared budget. Focused aggregation/runtime suite: **46 passed**; full repository suite: **1,790 passed, 104 skipped, 0 failures/errors**; `compileall` and `git diff --check`: PASS.
+- Explicit limits: the cap is per aggregation run and covers managed scratch-directory files. It does not provide a host-wide quota across concurrent worker processes, host low-disk alerts, or an in-memory temp-store budget. Concurrency and infrastructure alerting remain separate operational gates.
+- No production environment setting, DB, secret, provider, Render service or deployment changed. Module 9 remains **NO-GO**.

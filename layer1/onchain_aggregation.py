@@ -31,6 +31,88 @@ from .onchain_protocols import (
 MAX_AGGREGATION_MAPPING_CACHE_ENTRIES = 128
 
 
+class AggregationScratchBudgetExceeded(RuntimeError):
+    """Raised when aggregation scratch storage cannot remain within its configured cap."""
+
+
+class AggregationScratchBudget:
+    """One shared SQLite page budget for every temporary DB in one aggregation run."""
+
+    def __init__(self, max_bytes: int):
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+            raise ValueError("max_scratch_bytes must be a positive integer")
+        self.max_bytes = max_bytes
+        self._temporary_directory = tempfile.TemporaryDirectory(prefix="onchain-aggregation-run-")
+        self.database_paths: list[str] = []
+
+    def database_path(self, filename: str) -> str:
+        if (not isinstance(filename, str) or not filename or os.path.basename(filename) != filename):
+            raise ValueError("scratch database filename must be a plain filename")
+        path = os.path.join(self._temporary_directory.name, filename)
+        self.database_paths.append(path)
+        return path
+
+    def used_bytes(self) -> int:
+        total = 0
+        root = getattr(self._temporary_directory, "name", None)
+        if root is None:
+            return total
+        for directory, _, filenames in os.walk(root):
+            for filename in filenames:
+                try:
+                    total += os.path.getsize(os.path.join(directory, filename))
+                except FileNotFoundError:
+                    continue
+        return total
+
+    def register_connection(self, connection: sqlite3.Connection, path: str) -> None:
+        self.prepare_write(connection, path)
+        self.check()
+
+    def prepare_write(self, connection: sqlite3.Connection, path: str) -> None:
+        page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
+        current_pages = int(connection.execute("PRAGMA page_count").fetchone()[0])
+        other_bytes = self.used_bytes() - (os.path.getsize(path) if os.path.exists(path) else 0)
+        available = self.max_bytes - other_bytes
+        maximum_pages = available // page_size
+        if maximum_pages < current_pages or maximum_pages < 1:
+            raise AggregationScratchBudgetExceeded(
+                "Module 9 aggregation scratch-byte budget exhausted"
+            )
+        connection.execute(f"PRAGMA max_page_count = {maximum_pages}")
+        actual_limit = int(connection.execute("PRAGMA max_page_count").fetchone()[0])
+        if actual_limit < current_pages:
+            raise AggregationScratchBudgetExceeded(
+                "Module 9 aggregation scratch-byte budget exhausted"
+            )
+
+    def check(self) -> None:
+        if self.used_bytes() > self.max_bytes:
+            raise AggregationScratchBudgetExceeded(
+                "Module 9 aggregation scratch-byte budget exhausted"
+            )
+
+    def handle_sqlite_error(self, error: sqlite3.Error) -> None:
+        if "full" in str(error).lower() or "max_page_count" in str(error).lower():
+            raise AggregationScratchBudgetExceeded(
+                "Module 9 aggregation scratch-byte budget exhausted"
+            ) from error
+        raise error
+
+    def close(self) -> None:
+        directory = getattr(self, "_temporary_directory", None)
+        if directory is not None:
+            directory.cleanup()
+            self._temporary_directory = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()
+        return False
+
+
 class AcceptedEventKeyIndex:
     """Disk-backed membership index for signed page event lineage.
 
@@ -40,14 +122,25 @@ class AcceptedEventKeyIndex:
     when aggregation completes or fails.
     """
 
-    def __init__(self):
-        self._temporary_directory = tempfile.TemporaryDirectory(prefix="onchain-accepted-event-keys-")
-        self.database_path = os.path.join(self._temporary_directory.name, "accepted-event-keys.sqlite3")
+    def __init__(self, *, scratch_budget: Optional[AggregationScratchBudget] = None):
+        self._scratch_budget = scratch_budget
+        self._temporary_directory = (
+            None if scratch_budget is not None
+            else tempfile.TemporaryDirectory(prefix="onchain-accepted-event-keys-")
+        )
+        self.database_path = (
+            scratch_budget.database_path("accepted-event-keys.sqlite3")
+            if scratch_budget is not None
+            else os.path.join(self._temporary_directory.name, "accepted-event-keys.sqlite3")
+        )
         self._connection = None
         try:
             self._connection = sqlite3.connect(self.database_path)
+            if scratch_budget is not None:
+                scratch_budget.register_connection(self._connection, self.database_path)
             self._connection.execute("PRAGMA journal_mode=OFF")
             self._connection.execute("PRAGMA synchronous=OFF")
+            self._connection.execute("PRAGMA temp_store=MEMORY")
             self._connection.execute(
                 """CREATE TABLE accepted_event_keys (
                        event_id TEXT NOT NULL,
@@ -57,12 +150,17 @@ class AcceptedEventKeyIndex:
                        PRIMARY KEY (event_id, network_id, provider, scope)
                    )"""
             )
-        except Exception:
+            if self._scratch_budget is not None:
+                self._scratch_budget.check()
+        except Exception as exc:
             if self._connection is not None:
                 self._connection.close()
                 self._connection = None
-            self._temporary_directory.cleanup()
-            self._temporary_directory = None
+            if self._temporary_directory is not None:
+                self._temporary_directory.cleanup()
+                self._temporary_directory = None
+            if self._scratch_budget is not None and isinstance(exc, sqlite3.Error):
+                self._scratch_budget.handle_sqlite_error(exc)
             raise
 
     def add_many(self, keys):
@@ -73,10 +171,19 @@ class AcceptedEventKeyIndex:
                 raise ValueError("accepted event key must contain four non-empty identity strings")
             rows.append(tuple(key))
         if rows:
-            self._connection.executemany(
-                "INSERT OR IGNORE INTO accepted_event_keys VALUES (?, ?, ?, ?)", rows,
-            )
-            self._connection.commit()
+            try:
+                if self._scratch_budget is not None:
+                    self._scratch_budget.prepare_write(self._connection, self.database_path)
+                self._connection.executemany(
+                    "INSERT OR IGNORE INTO accepted_event_keys VALUES (?, ?, ?, ?)", rows,
+                )
+                self._connection.commit()
+                if self._scratch_budget is not None:
+                    self._scratch_budget.check()
+            except sqlite3.Error as exc:
+                if self._scratch_budget is not None:
+                    self._scratch_budget.handle_sqlite_error(exc)
+                raise
 
     def contains(self, key) -> bool:
         if not isinstance(key, (tuple, list)) or len(key) != 4:
@@ -109,14 +216,25 @@ class AcceptedEventKeyIndex:
 class AggregationEventSpool:
     """Temporary SQLite spool for deduplicated aggregation input and rollups."""
 
-    def __init__(self):
-        self._temporary_directory = tempfile.TemporaryDirectory(prefix="onchain-aggregation-spool-")
-        self.database_path = os.path.join(self._temporary_directory.name, "aggregation.sqlite3")
+    def __init__(self, *, scratch_budget: Optional[AggregationScratchBudget] = None):
+        self._scratch_budget = scratch_budget
+        self._temporary_directory = (
+            None if scratch_budget is not None
+            else tempfile.TemporaryDirectory(prefix="onchain-aggregation-spool-")
+        )
+        self.database_path = (
+            scratch_budget.database_path("aggregation.sqlite3")
+            if scratch_budget is not None
+            else os.path.join(self._temporary_directory.name, "aggregation.sqlite3")
+        )
         self.connection = None
         try:
             self.connection = sqlite3.connect(self.database_path)
+            if scratch_budget is not None:
+                scratch_budget.register_connection(self.connection, self.database_path)
             self.connection.execute("PRAGMA journal_mode=OFF")
             self.connection.execute("PRAGMA synchronous=OFF")
+            self.connection.execute("PRAGMA temp_store=MEMORY")
             self.connection.executescript("""
                 CREATE TABLE events (
                     network_id TEXT NOT NULL, mapping_id TEXT NOT NULL, event_id TEXT NOT NULL,
@@ -138,12 +256,17 @@ class AggregationEventSpool:
                     PRIMARY KEY(asset_id, network_id, mapping_id, block_hash)
                 );
             """)
-        except Exception:
+            if scratch_budget is not None:
+                scratch_budget.check()
+        except Exception as exc:
             if self.connection is not None:
                 self.connection.close()
                 self.connection = None
-            self._temporary_directory.cleanup()
-            self._temporary_directory = None
+            if self._temporary_directory is not None:
+                self._temporary_directory.cleanup()
+                self._temporary_directory = None
+            if scratch_budget is not None and isinstance(exc, sqlite3.Error):
+                scratch_budget.handle_sqlite_error(exc)
             raise
 
     def add(self, event: NormalizedTransferEvent) -> bool:
@@ -167,28 +290,38 @@ class AggregationEventSpool:
         }
         block_time = _parse_timestamp(event.block_time)
         group = (event.asset_id, event.network_id, event.mapping_id)
-        self.connection.execute(
-            """INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (*identity, event.asset_id, fingerprint,
-             json.dumps(event_data, sort_keys=True, separators=(",", ":")),
-             event.amount_raw, block_time.timestamp(), block_time.isoformat(), event.block_hash,
-             event.from_address, json.dumps(list(event.from_addresses), separators=(",", ":")),
-             int(event.from_addresses_complete), event.to_address),
-        )
-        if event.from_addresses_complete:
-            senders = event.from_addresses or ((event.from_address,) if event.from_address else ())
-            self.connection.executemany(
-                "INSERT OR IGNORE INTO group_addresses VALUES (?, ?, ?, 'sender', ?)",
-                ((*group, address) for address in senders if address.strip()),
+        try:
+            if self._scratch_budget is not None:
+                self._scratch_budget.prepare_write(self.connection, self.database_path)
+            self.connection.execute(
+                """INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (*identity, event.asset_id, fingerprint,
+                 json.dumps(event_data, sort_keys=True, separators=(",", ":")),
+                 event.amount_raw, block_time.timestamp(), block_time.isoformat(), event.block_hash,
+                 event.from_address, json.dumps(list(event.from_addresses), separators=(",", ":")),
+                 int(event.from_addresses_complete), event.to_address),
             )
-        self.connection.execute(
-            "INSERT OR IGNORE INTO group_addresses VALUES (?, ?, ?, 'receiver', ?)",
-            (*group, event.to_address),
-        )
-        self.connection.execute(
-            "INSERT OR IGNORE INTO group_block_hashes VALUES (?, ?, ?, ?)",
-            (*group, event.block_hash),
-        )
+            if event.from_addresses_complete:
+                senders = event.from_addresses or ((event.from_address,) if event.from_address else ())
+                self.connection.executemany(
+                    "INSERT OR IGNORE INTO group_addresses VALUES (?, ?, ?, 'sender', ?)",
+                    ((*group, address) for address in senders if address.strip()),
+                )
+            self.connection.execute(
+                "INSERT OR IGNORE INTO group_addresses VALUES (?, ?, ?, 'receiver', ?)",
+                (*group, event.to_address),
+            )
+            self.connection.execute(
+                "INSERT OR IGNORE INTO group_block_hashes VALUES (?, ?, ?, ?)",
+                (*group, event.block_hash),
+            )
+            if self._scratch_budget is not None:
+                self.connection.commit()
+                self._scratch_budget.check()
+        except sqlite3.Error as exc:
+            if self._scratch_budget is not None:
+                self._scratch_budget.handle_sqlite_error(exc)
+            raise
         return True
 
     def groups(self):
@@ -208,60 +341,58 @@ class AggregationEventSpool:
         first_epoch = None
         last_epoch = None
         first_iso = last_iso = None
-        with tempfile.TemporaryFile(mode="w+b") as fingerprint_file:
-            def write_value(value):
-                fingerprint_file.write(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-            fingerprint_file.write(b'{"asset_id":')
-            write_value(asset_id)
-            fingerprint_file.write(b',"block_hashes":[')
-            first = True
-            for (block_hash,) in self.connection.execute(
-                """SELECT block_hash FROM group_block_hashes
-                   WHERE asset_id=? AND network_id=? AND mapping_id=? ORDER BY block_hash""", group,
-            ):
-                if not first:
-                    fingerprint_file.write(b",")
-                write_value(block_hash)
-                first = False
-            fingerprint_file.write(b'],"decimals":')
-            write_value(mapping.decimals)
-            fingerprint_file.write(b',"events":[')
-            first = True
-            for event_json, amount_raw, epoch, stamp in rows:
-                if not first:
-                    fingerprint_file.write(b",")
-                fingerprint_file.write(event_json.encode("utf-8"))
-                first = False
-                transfer_count += 1
-                total_raw += int(amount_raw)
-                if first_epoch is None or epoch < first_epoch:
-                    first_epoch, first_iso = epoch, stamp
-                if last_epoch is None or epoch > last_epoch:
-                    last_epoch, last_iso = epoch, stamp
-            fingerprint_file.write(b'],"first_block_time":')
-            write_value(first_iso)
-            fingerprint_file.write(b',"last_block_time":')
-            write_value(last_iso)
-            fingerprint_file.write(b',"mapping_id":')
-            write_value(mapping_id)
-            fingerprint_file.write(b',"minimum_amount":')
-            write_value(format(threshold.normalize(), "f"))
-            fingerprint_file.write(b',"network_id":')
-            write_value(network_id)
-            with localcontext() as context:
-                context.prec = max(80, len(str(total_raw)) + mapping.decimals + 8)
-                total = Decimal(total_raw).scaleb(-mapping.decimals)
-            total_text = format(total.normalize(), "f")
-            fingerprint_file.write(b',"total_amount":')
-            write_value(total_text)
-            fingerprint_file.write(b',"transfer_count":')
-            write_value(transfer_count)
-            fingerprint_file.write(b"}")
-            fingerprint_file.seek(0)
-            digest = hashlib.sha256()
-            while chunk := fingerprint_file.read(1024 * 1024):
-                digest.update(chunk)
-            summary_id = digest.hexdigest()
+        digest = hashlib.sha256()
+        def write_bytes(value: bytes):
+            digest.update(value)
+        def write_value(value):
+            write_bytes(json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        write_bytes(b'{"asset_id":')
+        write_value(asset_id)
+        write_bytes(b',"block_hashes":[')
+        first = True
+        for (block_hash,) in self.connection.execute(
+            """SELECT block_hash FROM group_block_hashes
+               WHERE asset_id=? AND network_id=? AND mapping_id=? ORDER BY block_hash""", group,
+        ):
+            if not first:
+                write_bytes(b",")
+            write_value(block_hash)
+            first = False
+        write_bytes(b'],"decimals":')
+        write_value(mapping.decimals)
+        write_bytes(b',"events":[')
+        first = True
+        for event_json, amount_raw, epoch, stamp in rows:
+            if not first:
+                write_bytes(b",")
+            write_bytes(event_json.encode("utf-8"))
+            first = False
+            transfer_count += 1
+            total_raw += int(amount_raw)
+            if first_epoch is None or epoch < first_epoch:
+                first_epoch, first_iso = epoch, stamp
+            if last_epoch is None or epoch > last_epoch:
+                last_epoch, last_iso = epoch, stamp
+        write_bytes(b'],"first_block_time":')
+        write_value(first_iso)
+        write_bytes(b',"last_block_time":')
+        write_value(last_iso)
+        write_bytes(b',"mapping_id":')
+        write_value(mapping_id)
+        write_bytes(b',"minimum_amount":')
+        write_value(format(threshold.normalize(), "f"))
+        write_bytes(b',"network_id":')
+        write_value(network_id)
+        with localcontext() as context:
+            context.prec = max(80, len(str(total_raw)) + mapping.decimals + 8)
+            total = Decimal(total_raw).scaleb(-mapping.decimals)
+        total_text = format(total.normalize(), "f")
+        write_bytes(b',"total_amount":')
+        write_value(total_text)
+        write_bytes(b',"transfer_count":')
+        write_value(transfer_count)
+        write_bytes(b"}")
+        summary_id = digest.hexdigest()
         sender_count = self.connection.execute(
             """SELECT count(*) FROM group_addresses
                WHERE asset_id=? AND network_id=? AND mapping_id=? AND kind='sender'""", group,
@@ -402,6 +533,7 @@ class OnChainTransferAggregator:
         minimum_amount_by_mapping: Mapping[str, str | int | Decimal],
         eligibility_max_age_seconds: int = 300,
         identity_proof_max_age_seconds: int = 900,
+        max_scratch_bytes: Optional[int] = None,
     ):
         require_mapping_store(mapping_store)
         if (isinstance(eligibility_max_age_seconds, bool)
@@ -464,6 +596,11 @@ class OnChainTransferAggregator:
         self._ingestion_store: Optional[OnChainIngestionStoreProtocol] = None
         self.eligibility_max_age_seconds = eligibility_max_age_seconds
         self.identity_proof_max_age_seconds = identity_proof_max_age_seconds
+        if max_scratch_bytes is not None and (
+                isinstance(max_scratch_bytes, bool) or not isinstance(max_scratch_bytes, int)
+                or max_scratch_bytes < 1):
+            raise ValueError("max_scratch_bytes must be a positive integer when configured")
+        self.max_scratch_bytes = max_scratch_bytes
 
     @staticmethod
     def _now(value: Optional[datetime]) -> datetime:
@@ -550,6 +687,7 @@ class OnChainTransferAggregator:
         eligibility_by_asset: Mapping[str, EligibilityDecision],
         *,
         now: Optional[datetime] = None,
+        scratch_budget: Optional[AggregationScratchBudget] = None,
     ) -> TransferAggregationResult:
         current = self._now(now)
         if self._ingestion_store is None:
@@ -558,7 +696,7 @@ class OnChainTransferAggregator:
             raise ValueError("current Binance eligibility decisions must be supplied by canonical asset ID")
         mapping_cache: OrderedDict[str, OnChainAssetMapping] = OrderedDict()
         eligibility_cache: OrderedDict[str, Optional[str]] = OrderedDict()
-        spool = AggregationEventSpool()
+        spool = AggregationEventSpool(scratch_budget=scratch_budget)
         deduplicated = 0
         rejected: dict[str, int] = {}
 
@@ -729,30 +867,43 @@ class OnChainTransferAggregator:
         if not callable(acceptance_verifier):
             raise ValueError("trusted ingestion page acceptance verifier is required before aggregation")
 
-        with AcceptedEventKeyIndex() as accepted_event_keys:
-            for cursor_key, page_id in iter_ingestion_pages(ingestion_store):
-                if not acceptance_verifier(ingestion_store, cursor_key, page_id):
-                    continue
-                material = ingestion_store.get_page_acceptance_material(cursor_key, page_id)
-                page_material = material.get("page_material")
-                page_events = page_material.get("events") if isinstance(page_material, dict) else None
-                if not isinstance(page_events, list):
-                    raise ValueError("verified ingestion page acceptance has malformed event lineage")
-                accepted_event_keys.add_many(
-                    (page_event["event_id"], page_event["network_id"],
-                     page_event["provider"], page_event["scope"])
-                    for page_event in page_events
-                    if isinstance(page_event, dict)
+        scratch_budget_context = (
+            AggregationScratchBudget(self.max_scratch_bytes)
+            if self.max_scratch_bytes is not None else None
+        )
+        if scratch_budget_context is not None:
+            scratch_budget_context.__enter__()
+        try:
+            with AcceptedEventKeyIndex(scratch_budget=scratch_budget_context) as accepted_event_keys:
+                for cursor_key, page_id in iter_ingestion_pages(ingestion_store):
+                    if not acceptance_verifier(ingestion_store, cursor_key, page_id):
+                        continue
+                    material = ingestion_store.get_page_acceptance_material(cursor_key, page_id)
+                    page_material = material.get("page_material")
+                    page_events = page_material.get("events") if isinstance(page_material, dict) else None
+                    if not isinstance(page_events, list):
+                        raise ValueError("verified ingestion page acceptance has malformed event lineage")
+                    accepted_event_keys.add_many(
+                        (page_event["event_id"], page_event["network_id"],
+                         page_event["provider"], page_event["scope"])
+                        for page_event in page_events
+                        if isinstance(page_event, dict)
+                    )
+                    if any(not isinstance(page_event, dict) for page_event in page_events):
+                        raise ValueError("verified ingestion page acceptance has malformed event identity")
+
+                def verified_events():
+                    for event in iter_all_events(ingestion_store, canonical_only=True):
+                        event_key = (event.event_id, event.network_id, event.provider, event.scope)
+                        if not accepted_event_keys.contains(event_key):
+                            raise ValueError("canonical event lacks a valid signed ingestion page acceptance")
+                        yield event
+
+                self._ingestion_store = ingestion_store
+                return self.aggregate(
+                    verified_events(), eligibility_by_asset, now=now,
+                    scratch_budget=scratch_budget_context,
                 )
-                if any(not isinstance(page_event, dict) for page_event in page_events):
-                    raise ValueError("verified ingestion page acceptance has malformed event identity")
-
-            def verified_events():
-                for event in iter_all_events(ingestion_store, canonical_only=True):
-                    event_key = (event.event_id, event.network_id, event.provider, event.scope)
-                    if not accepted_event_keys.contains(event_key):
-                        raise ValueError("canonical event lacks a valid signed ingestion page acceptance")
-                    yield event
-
-            self._ingestion_store = ingestion_store
-            return self.aggregate(verified_events(), eligibility_by_asset, now=now)
+        finally:
+            if scratch_budget_context is not None:
+                scratch_budget_context.close()

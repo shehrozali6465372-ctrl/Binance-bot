@@ -453,6 +453,20 @@ class OnChainTransferAggregatorTests(unittest.TestCase):
             self.aggregator.aggregate_store(
                 self.ingestion_store, {ASSET: self.decision}, now=NOW)
 
+    def test_aggregate_store_enforces_one_shared_scratch_budget(self):
+        row = event(self.btc, event_id="budgeted-btc-out:0", amount_raw="100000000")
+        self.bind_and_sign_events([row])
+        aggregator = OnChainTransferAggregator(
+            self.mapping_store,
+            minimum_amount_by_mapping={"btc-native-v1": "0.75", "wbtc-ethereum-v1": "0.75", "sol-btc-v1": "0.75"},
+            eligibility_max_age_seconds=300, identity_proof_max_age_seconds=900,
+            max_scratch_bytes=64 * 1024,
+        )
+        result = aggregator.aggregate_store(
+            self.ingestion_store, {ASSET: self.decision}, now=NOW,
+        )
+        self.assertEqual(result.network_summaries[0].transfer_count, 1)
+
     def test_aggregate_store_reads_only_canonical_events(self):
         good = event(self.btc, event_id="btc-out:0", amount_raw="100000000")
         bad = event(self.btc, event_id="btc-out:1", amount_raw="100000000", status="REORGED")
@@ -547,6 +561,50 @@ class CanonicalEventKeysetIterationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "did not advance"):
             next(iterator)
 
+
+class AggregationScratchBudgetTests(unittest.TestCase):
+    def test_shared_budget_applies_sqlite_page_limit_across_databases(self):
+        from layer1.onchain_aggregation import (
+            AggregationScratchBudget, AggregationScratchBudgetExceeded,
+            AcceptedEventKeyIndex, AggregationEventSpool,
+        )
+        with AggregationScratchBudget(64 * 1024) as budget:
+            with AcceptedEventKeyIndex(scratch_budget=budget) as index:
+                with AggregationEventSpool(scratch_budget=budget) as spool:
+                    self.assertEqual(len(budget.database_paths), 2)
+                    self.assertLessEqual(budget.used_bytes(), budget.max_bytes)
+                    self.assertTrue(index.add_many([]) is None)
+                    self.assertLessEqual(budget.used_bytes(), budget.max_bytes)
+                    self.assertEqual(spool.connection.execute("PRAGMA max_page_count").fetchone()[0] *
+                                     spool.connection.execute("PRAGMA page_size").fetchone()[0] <=
+                                     budget.max_bytes, True)
+
+    def test_scratch_budget_stops_sqlite_growth_before_combined_files_exceed_cap(self):
+        from layer1.onchain_aggregation import (
+            AggregationScratchBudget, AggregationScratchBudgetExceeded, AcceptedEventKeyIndex,
+        )
+        with AggregationScratchBudget(32 * 1024) as budget:
+            with AcceptedEventKeyIndex(scratch_budget=budget) as index:
+                with self.assertRaises(AggregationScratchBudgetExceeded):
+                    for number in range(1000):
+                        token = f"event-{number}-" + ("x" * 1800)
+                        index.add_many([(token, "network", "provider", "scope")])
+                self.assertLessEqual(budget.used_bytes(), budget.max_bytes)
+
+    def test_scratch_budget_rejects_non_positive_or_boolean_limits(self):
+        from layer1.onchain_aggregation import AggregationScratchBudget
+        for value in (0, -1, True, 1.5, "1024"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                AggregationScratchBudget(value)
+
+    def test_scratch_budget_exhaustion_is_fail_closed(self):
+        from layer1.onchain_aggregation import (
+            AggregationScratchBudget, AggregationScratchBudgetExceeded,
+            AcceptedEventKeyIndex,
+        )
+        with AggregationScratchBudget(4096) as budget:
+            with self.assertRaises(AggregationScratchBudgetExceeded):
+                AcceptedEventKeyIndex(scratch_budget=budget)
 
 class AcceptedEventKeyDiskIndexTests(unittest.TestCase):
     def test_scratch_directories_are_removed_when_sqlite_initialization_fails(self):

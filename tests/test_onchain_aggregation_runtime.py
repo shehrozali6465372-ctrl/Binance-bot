@@ -56,6 +56,28 @@ class OnChainAggregationRuntimeConfigTests(unittest.TestCase):
                 {"ONCHAIN_AGGREGATION_ENABLED": "sometimes"}, persistence_backend="postgresql",
             )
 
+    def test_loads_explicit_positive_scratch_byte_limit(self):
+        from layer1.onchain_aggregation_runtime import load_max_scratch_bytes
+        self.assertEqual(load_max_scratch_bytes({"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "1048576"}), 1048576)
+
+    def test_rejects_missing_or_invalid_scratch_byte_limit(self):
+        from layer1.onchain_aggregation_runtime import load_max_scratch_bytes
+        for config in ({}, {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "0"},
+                       {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "-1"},
+                       {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "1.5"},
+                       {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": " 10"},
+                       {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": str(2**63)}):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                load_max_scratch_bytes(config)
+
+    def test_enabled_runtime_requires_scratch_byte_limit_before_database_setup(self):
+        with self.assertRaisesRegex(ValueError, "ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES"):
+            build_postgres_onchain_aggregation_runtime(
+                {"ONCHAIN_AGGREGATION_ENABLED": "true",
+                 "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON": '{"map-1":"1"}'},
+                persistence_backend="postgresql",
+            )
+
     def test_rejects_oversized_threshold_configuration(self):
         with self.assertRaisesRegex(ValueError, "64 KiB"):
             load_minimum_amount_by_mapping({
