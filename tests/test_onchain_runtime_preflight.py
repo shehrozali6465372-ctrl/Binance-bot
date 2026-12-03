@@ -82,6 +82,45 @@ class OnChainRuntimePreflightTests(unittest.TestCase):
         self.assertNotIn("password", repr(report))
         self.assertNotIn("private-token", repr(report))
 
+    def test_enabled_aggregation_requires_explicit_mapping_threshold_configuration(self):
+        report = audit_onchain_runtime_config({**VALID_ENV, "ONCHAIN_AGGREGATION_ENABLED": "true"})
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["ONCHAIN_AGGREGATION_ENABLED"], "PASS")
+        self.assertEqual(
+            report["checks"]["ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON"],
+            "NOT_CONFIGURED",
+        )
+        self.assertEqual(report["side_effects"]["database_connections"], 0)
+
+    def test_enabled_aggregation_validates_threshold_shape_without_echoing_values(self):
+        env = {
+            **VALID_ENV,
+            "ONCHAIN_AGGREGATION_ENABLED": "true",
+            "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON": '{"btc-native-v1":"0.25"}',
+        }
+        report = audit_onchain_runtime_config(env)
+        self.assertEqual(report["status"], "CONFIGURED_BUT_NOT_ACTIVATED")
+        self.assertEqual(report["checks"]["ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON"], "PASS")
+        self.assertNotIn("btc-native-v1", repr(report))
+        self.assertNotIn("0.25", repr(report))
+        self.assertEqual(report["runtime_activation"], "NOT_VERIFIED")
+
+    def test_enabled_aggregation_rejects_non_positive_thresholds_and_duplicate_mapping_ids(self):
+        for raw in ('{"btc-native-v1":"0"}', '{"btc-native-v1":"-1"}',
+                    '{"btc-native-v1":"1","btc-native-v1":"2"}'):
+            with self.subTest(raw=raw):
+                report = audit_onchain_runtime_config({
+                    **VALID_ENV, "ONCHAIN_AGGREGATION_ENABLED": "true",
+                    "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON": raw,
+                })
+                self.assertEqual(report["status"], "BLOCKED")
+                self.assertEqual(report["checks"]["ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON"], "INVALID")
+
+    def test_disabled_aggregation_does_not_require_thresholds(self):
+        report = audit_onchain_runtime_config({**VALID_ENV, "ONCHAIN_AGGREGATION_ENABLED": "false"})
+        self.assertEqual(report["status"], "CONFIGURED_BUT_NOT_ACTIVATED")
+        self.assertEqual(report["runtime_activation"], "NOT_VERIFIED")
+
     def test_verification_only_keyring_is_not_accepted_as_runtime_signer_configuration(self):
         env = {
             **VALID_ENV,

@@ -9314,3 +9314,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Hosted push workflow run 47140572743 (Module 9 Safe Validation) completed SUCCESS: source compile, fail-closed side-effect-free preflight, settings audit, and mocked provider/worker/receipt/ingestion tests passed. No live provider calls were made by this workflow.
 - These hosted checks supplement the local full-suite result of 1,770 passed, 104 skipped, 0 failures. They do not prove live production Neon schema/roles, Render runtime deployment, provider ingestion or publishing acceptance.
 - PR #27 remains OPEN / DRAFT / UNMERGED. No production deployment, migration, role/secret change, worker activation, or publication was performed.
+
+## 3 December 2026 — aggregation configuration added to fail-closed preflight
+
+- Extended scripts/preflight_onchain_runtime.py to validate the optional aggregation kill switch and threshold JSON when ONCHAIN_AGGREGATION_ENABLED=true.
+- When aggregation is enabled, preflight now requires a non-empty unique mapping-ID JSON object with positive finite bounded decimal-string thresholds. Missing/invalid values block preflight; valid values are reported only as PASS and never echoed.
+- When aggregation is disabled/unset, thresholds are not required and the existing worker preflight contract remains unchanged. Ambiguous enablement values fail closed.
+- Preflight remains environment-only: zero provider calls, DB connections or writes. It explicitly does not prove exact threshold coverage against the live verified-mapping inventory; runtime construction enforces that check against PostgreSQL.
+- TDD regression: 13 preflight tests pass. Focused combined regression set: 71 passed, 0 failures. Full repository suite: 1,774 passed, 104 skipped, 0 failures. compileall and git diff --check passed.
+- No deployment secrets, production environment variables, Neon schema/roles/mappings, Render services or worker switches were changed.

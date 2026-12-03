@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Mapping, Optional
 
@@ -112,6 +113,35 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
                 checks["XRPL_PUBLIC_ENDPOINT"] = "INVALID"
                 errors["XRPL_PUBLIC_ENDPOINT"] = "INVALID_APPROVED_ENDPOINT_PROFILE"
 
+    aggregation_flag = str(source.get("ONCHAIN_AGGREGATION_ENABLED", "")).strip().lower()
+    if aggregation_flag == "true":
+        checks["ONCHAIN_AGGREGATION_ENABLED"] = "PASS"
+        threshold_name = "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON"
+        try:
+            from layer1.onchain_aggregation_runtime import load_minimum_amount_by_mapping
+            thresholds = load_minimum_amount_by_mapping(source)
+            for amount_text in thresholds.values():
+                amount = Decimal(amount_text)
+                if not amount.is_finite() or amount <= 0 or len(amount_text) > 256:
+                    raise ValueError("invalid threshold")
+                _sign, digits, exponent = amount.as_tuple()
+                significant_digits = list(digits)
+                while len(significant_digits) > 1 and significant_digits[-1] == 0:
+                    significant_digits.pop()
+                    exponent += 1
+                if exponent < -36 or len(significant_digits) + exponent - 1 > 255:
+                    raise ValueError("threshold outside supported decimal bounds")
+        except (TypeError, ValueError, InvalidOperation):
+            raw_thresholds = str(source.get(threshold_name, "")).strip()
+            checks[threshold_name] = "NOT_CONFIGURED" if not raw_thresholds else "INVALID"
+            if raw_thresholds:
+                errors[threshold_name] = "INVALID_MAPPING_THRESHOLD_CONFIGURATION"
+        else:
+            checks[threshold_name] = "PASS"
+    elif aggregation_flag not in {"", "false", "0", "no"}:
+        checks["ONCHAIN_AGGREGATION_ENABLED"] = "INVALID"
+        errors["ONCHAIN_AGGREGATION_ENABLED"] = "INVALID_BOOLEAN_TOGGLE"
+
     key_settings = (
         "ONCHAIN_RECEIPT_HMAC_KEYRING_JSON",
         "ONCHAIN_RECEIPT_ACTIVE_KEY_ID",
@@ -153,6 +183,7 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
             "Checks only the current process environment; does not inspect Render or GitHub secret stores.",
             "Does not load .env files or print secret values, endpoint paths, or key IDs.",
             "Does not prove production runtime composition, network egress, key custody, or owner policy approval.",
+            "Does not compare aggregation thresholds with the live verified-mapping inventory; exact coverage is enforced by runtime construction.",
             "Does not contact providers or databases and does not activate Module 9.",
         ],
     }
