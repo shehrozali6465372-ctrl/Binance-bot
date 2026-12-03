@@ -200,6 +200,10 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
                     "status": "FAIL",
                     "violation": f"ROLE_HAS_ELEVATED_PRIVILEGE:{role_name}:{flag}",
                 })
+        if role_name == migration_role and role["rolcanlogin"]:
+            findings.append({"status": "FAIL", "violation": "MIGRATION_ROLE_MUST_NOT_LOGIN"})
+        if role_name == application_role and not role["rolcanlogin"]:
+            findings.append({"status": "FAIL", "violation": "APPLICATION_ROLE_MUST_LOGIN"})
     for table in AUDIT_TABLES:
         row = by_name.get(table)
         if row is None:

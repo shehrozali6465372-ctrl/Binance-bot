@@ -10,7 +10,7 @@ VALID_ENV = {
     "POSTGRES_DSN": "postgresql://worker:REDACTED@db.example.neon.tech/binance_publisher_production?sslmode=verify-full",
     "ONCHAIN_EXPECTED_DATABASE_NAME": "binance_publisher_production",
     "ONCHAIN_EXPECTED_DATABASE_HOST": "db.example.neon.tech",
-    "ONCHAIN_MIGRATION_ROLE": "binance_publisher_owner",
+    "ONCHAIN_MIGRATION_ROLE": "binance_publisher_migrator",
     "ONCHAIN_APPLICATION_ROLE": "binance_publisher_app",
     "ONCHAIN_MAX_PROVIDER_RESPONSE_BYTES": "1048576",
     "ALCHEMY_API_KEY": "test_alchemy_key",

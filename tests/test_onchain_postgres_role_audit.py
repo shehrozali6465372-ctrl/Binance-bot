@@ -28,9 +28,9 @@ class FakeConnection:
                  schema_usage=True, sequence_usage=True, sequence_select=True,
                  missing_privileges=(), missing_update_tables=(), migration_superuser=False,
                  migration_createdb=False, migration_createrole=False,
-                 migration_bypassrls=False, application_superuser=False,
+                 migration_bypassrls=False, migration_login=False, application_superuser=False,
                  application_createdb=False, application_createrole=False,
-                 application_bypassrls=False, public_grants=(),
+                 application_bypassrls=False, application_login=True, public_grants=(),
                  default_public_grants=()):
         self.owner = owner
         self.update = update
@@ -50,8 +50,8 @@ class FakeConnection:
         self.public_grants = list(public_grants)
         self.default_public_grants = list(default_public_grants)
         self.role_flags = {
-            "schema_migrator": (migration_superuser, migration_createdb, migration_createrole, migration_bypassrls),
-            "onchain_app": (application_superuser, application_createdb, application_createrole, application_bypassrls),
+            "schema_migrator": (migration_superuser, migration_createdb, migration_createrole, migration_bypassrls, migration_login),
+            "onchain_app": (application_superuser, application_createdb, application_createrole, application_bypassrls, application_login),
         }
         self.queries = []
 
@@ -61,7 +61,7 @@ class FakeConnection:
             return FakeResult([
                 {"rolname": name, "rolsuper": self.role_flags[name][0],
                  "rolcreatedb": self.role_flags[name][1], "rolcreaterole": self.role_flags[name][2],
-                 "rolbypassrls": self.role_flags[name][3], "rolcanlogin": True}
+                 "rolbypassrls": self.role_flags[name][3], "rolcanlogin": self.role_flags[name][4]}
                 for name in params[0] if name not in self.missing
             ])
         if "pg_has_role" in query:
@@ -193,6 +193,21 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
                     application_role="onchain_app",
                 )
                 self.assertEqual(report["status"], "FAIL")
+
+    def test_rejects_login_capable_migration_owner_and_non_login_application_role(self):
+        for connection in (FakeConnection(migration_login=True), FakeConnection(application_login=False)):
+            with self.subTest(connection=connection.role_flags):
+                report = audit_association_role_boundary(
+                    connection, migration_role="schema_migrator", application_role="onchain_app",
+                )
+                self.assertEqual(report["status"], "FAIL")
+                self.assertTrue(any(
+                    item.get("violation") in {
+                        "MIGRATION_ROLE_MUST_NOT_LOGIN",
+                        "APPLICATION_ROLE_MUST_LOGIN",
+                    }
+                    for item in report["tables"]
+                ))
 
     def test_rejects_missing_scoped_worker_lease_update_privilege(self):
         report = audit_association_role_boundary(

@@ -9991,3 +9991,12 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - Clone mapping count remains **0**. `binance_publisher_app` has no DELETE on audited Module 9 tables; asset mappings and observations are SELECT/INSERT only; mutable ingestion/event/quota tables have the intended SELECT/INSERT/UPDATE pattern. Runtime app role attributes are non-elevated.
 - Clone `binance_publisher_migrator` exists with NOLOGIN, owns 59 public objects, and has schema USAGE/CREATE. However `binance_publisher_owner` remains login-capable and has CREATEROLE, CREATEDB and BYPASSRLS; this fails the checked-in role matrix's migration-owner boundary. Do not declare clone role acceptance complete.
 - The existing production-derived clone can support further read-only/approved rehearsal after role-owner cleanup. No production or clone writes were made in this continuation. Production remains NO-GO pending migration application, owner role separation, verified mappings/thresholds, worker configuration and operational acceptance.
+
+
+## Section 472 — explicit migration-owner NOLOGIN and runtime LOGIN enforcement (4 December 2026)
+
+- Existing production-derived clone role rehearsal records `binance_publisher_migrator` as the dedicated NOLOGIN table owner, `binance_publisher_app` as LOGIN runtime principal (not a member of migrator), and `binance_publisher_owner` as a separate elevated administrative login used to assume the migrator role for DDL. The owner login is not the role passed as runtime migration-owner in `ONCHAIN_MIGRATION_ROLE`.
+- Corrected the runtime-preflight test fixture to use `binance_publisher_migrator`, matching the actual intended role contract.
+- TDD found a role-audit omission: `rolcanlogin` was selected but not enforced. New RED regression test reproduced false PASS for both an interactive migration owner and a NOLOGIN app role. The audit now fails closed with `MIGRATION_ROLE_MUST_NOT_LOGIN` and `APPLICATION_ROLE_MUST_LOGIN`.
+- Focused role-audit, runtime-preflight, worker-runtime and aggregation-runtime suites: **59 passed**. `compileall` (`main.py`, `image_engine.py`, `layer1`, `scripts`) PASS; `git diff --check` PASS. A full-suite rerun was attempted but stalled in a remote filesystem wait after partial output; no final full-suite count is claimed for this new source revision. Previous completed base full suite was 1,794 passed / 104 skipped. Hosted CI for the new commit remains required.
+- No database or deployment mutations were performed. This is a code-level fail-closed guard improvement only.
