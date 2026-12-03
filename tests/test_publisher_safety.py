@@ -37,6 +37,7 @@ class PublisherSafetyTests(unittest.TestCase):
             main.CONFIG,
             database_path=self.db_path,
             dry_run=False,
+            publisher_enabled=True,
             square_api_key="test-key-not-real",
             http_timeout_seconds=1,
         )

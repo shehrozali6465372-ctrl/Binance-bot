@@ -311,71 +311,38 @@ _POST_HISTORY_FILE = "published_posts.jsonl"
 
 
 def _load_post_history() -> dict:
-    """Load published posts from JSONL file.
-
-    Returns dict of symbol -> hours_ago for recently posted coins.
-    This survives GHA runs because the file is committed to the repo.
-
-    Safety: if the file is missing or corrupted, it is safely recreated.
-    All malformed lines are skipped and reported.
-    """
+    """Load complete published-post history; never silently discard records."""
     path = Path(_POST_HISTORY_FILE)
-
-    # Missing file is not an error; first run has no history
     if not path.exists():
         LOGGER.info("Post history file %s not found — starting fresh", _POST_HISTORY_FILE)
         return {}
 
-    posts: dict = {}
-    now = datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC for comparison with JSONL timestamps
-
-    try:
-        raw = path.read_text(encoding="utf-8", errors="replace").strip()
-    except Exception as e:
-        LOGGER.warning("Cannot read %s (%s) — recreating", _POST_HISTORY_FILE, e)
-        try:
-            path.write_text("", encoding="utf-8")
-        except Exception:
-            pass
-        return {}
-
+    raw = path.read_text(encoding="utf-8")
     if not raw:
         return {}
+    if not raw.strip():
+        raise ValueError("nonempty post history contains no records")
+    raw = raw.strip()
 
-    corrupt_lines = 0
-    valid_lines = 0
+    valid_lines = _validate_post_history_content(raw)
+    posts: dict = {}
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
 
-    for idx, line in enumerate(raw.split('\n'), 1):
+    for line in raw.splitlines():
         line = line.strip()
         if not line:
             continue
-        try:
-            record = json.loads(line)
-            symbol = record.get("symbol", "").upper().strip()
-            ts_str = record.get("timestamp", "")
-            if not symbol or not ts_str:
-                corrupt_lines += 1
-                continue
-            dt = datetime.fromisoformat(ts_str)
-            # Strip timezone if present (we compare against naive UTC)
-            if dt.tzinfo is not None:
-                dt = dt.replace(tzinfo=None)
-            hours_ago = (now - dt).total_seconds() / 3600.0
-            if symbol not in posts or hours_ago < posts[symbol]:
-                posts[symbol] = hours_ago
-            valid_lines += 1
-        except (json.JSONDecodeError, ValueError, TypeError):
-            corrupt_lines += 1
-            LOGGER.debug("Skipped corrupt JSONL line %d: %s", idx, line[:80])
-            continue
+        record = json.loads(line)
+        symbol = record["symbol"].upper().strip()
+        dt = datetime.fromisoformat(record["timestamp"])
+        if dt.tzinfo is not None:
+            dt = dt.replace(tzinfo=None)
+        hours_ago = (now - dt).total_seconds() / 3600.0
+        if symbol not in posts or hours_ago < posts[symbol]:
+            posts[symbol] = hours_ago
 
-    if corrupt_lines > 0:
-        LOGGER.warning("Post history loaded: %d valid, %d corrupt lines from %s",
-                       valid_lines, corrupt_lines, _POST_HISTORY_FILE)
-    else:
-        LOGGER.info("Post history loaded: %d coins from %s (%d lines)",
-                    len(posts), _POST_HISTORY_FILE, valid_lines)
-
+    LOGGER.info("Post history loaded: %d coins from %s (%d valid lines)",
+                len(posts), _POST_HISTORY_FILE, valid_lines)
     return posts
 
 
@@ -426,6 +393,32 @@ def _append_post_record(symbol: str, catalyst: str, link: str, image_url: str = 
     except Exception as e:
         LOGGER.error("Failed to append to %s: %s", _POST_HISTORY_FILE, e)
         return False
+
+
+def _validate_post_history_content(raw: str) -> int:
+    """Validate every nonblank JSONL record; partial history is unsafe."""
+    valid_lines = 0
+    for idx, line in enumerate(raw.splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+            if not isinstance(record, dict):
+                raise ValueError("record must be a JSON object")
+            symbol = record.get("symbol")
+            timestamp = record.get("timestamp")
+            if not isinstance(symbol, str) or not symbol.strip():
+                raise ValueError("record has no valid symbol")
+            if not isinstance(timestamp, str) or not timestamp.strip():
+                raise ValueError("record has no valid timestamp")
+            datetime.fromisoformat(timestamp)
+        except (json.JSONDecodeError, ValueError, TypeError) as exc:
+            raise ValueError(f"corrupt post history at line {idx}: {exc}") from exc
+        valid_lines += 1
+    if raw and not valid_lines:
+        raise ValueError("nonempty post history contains no records")
+    return valid_lines
 
 
 def _try_git_push(max_retries: int = 3) -> bool:
@@ -606,135 +599,85 @@ def _retry_pending_push() -> bool:
 
 
 def _verify_persistence_integrity() -> bool:
-    """Verify that the persistence layer is intact before publishing.
+    """Verify persisted post history; any uncertainty fails closed.
 
-    Returns True if history is reliable (safe to publish).
-    Returns False if integrity cannot be guaranteed (must fail CLOSED).
-
-    Failure scenarios:
-    - JSONL exists in git history but is missing from checkout → cache+git both failed
-    - JSONL exists but is empty and git had content → file was truncated/corrupted
-    - Any situation where we cannot guarantee we have the full post history
-
-    When this returns False, the system MUST NOT publish — it cannot
-    guarantee it won't repeat a recently posted coin.
+    A missing/untracked history file is treated as a first-run state and is
+    initialized locally. A tracked file may be restored from HEAD, but only
+    after both git commands complete successfully. I/O errors and git errors
+    never authorize publishing.
     """
     path = Path(_POST_HISTORY_FILE)
-
     import subprocess
 
-    if path.exists():
-        try:
-            size = path.stat().st_size
-            if size > 0:
-                LOGGER.info("INTEGRITY OK: %s has %d bytes (%d lines) — history loaded",
-                           _POST_HISTORY_FILE, size, len(path.read_text().strip().split(chr(10))) if size > 0 else 0)
-                return True  # Has content — history is usable
-
-            # File exists but is EMPTY — possibly truncated
-            LOGGER.warning("INTEGRITY: %s exists but is empty (0 bytes)", _POST_HISTORY_FILE)
-
-            # Check if git ever had this file with content
-            git_log = subprocess.run(
-                ["git", "log", "--oneline", "-1", "--", _POST_HISTORY_FILE],
-                capture_output=True, timeout=10
-            )
-            if git_log.stdout.strip():
-                # File exists in git but is empty locally.
-                # Check if git always had it empty (fresh deployment) or
-                # if content was lost (corruption).
-                import subprocess as _sp
-                _size_check = _sp.run(
-                    ["git", "show", "HEAD:published_posts.jsonl"],
-                    capture_output=True, timeout=10
-                )
-                _git_size = len(_size_check.stdout.strip())
-                if _git_size > 0:
-                    # Git has content — cache likely overwrote checkout with stale 0-byte.
-                    # Restore from git instead of failing closed.
-                    LOGGER.warning("INTEGRITY RESTORE: %s is empty locally but has %d bytes in git. "
-                                   "Restoring from git (cache overwrote checkout).",
-                                   _POST_HISTORY_FILE, _git_size)
-                    restored_content = _size_check.stdout
-                    if isinstance(restored_content, bytes):
-                        restored_content = restored_content.decode("utf-8", errors="replace")
-                    try:
-                        path.write_text(restored_content, encoding="utf-8")
-                        new_size = path.stat().st_size
-                        LOGGER.info("INTEGRITY RESTORE OK: Restored %s from git (%d bytes)",
-                                    _POST_HISTORY_FILE, new_size)
-                        return True
-                    except Exception as restore_err:
-                        LOGGER.warning("INTEGRITY RESTORE FAILED: Could not restore %s: %s. "
-                                       "Failing closed.", _POST_HISTORY_FILE, restore_err)
-                        return False
-                else:
-                    # File was always empty in git — fresh deployment, safe
-                    LOGGER.info("INTEGRITY: %s is empty in git too — fresh deployment, safe to proceed",
-                               _POST_HISTORY_FILE)
-                    path.write_text("", encoding="utf-8")
-                    return True
-            else:
-                # New file, never committed — first run scenario
-                LOGGER.info("INTEGRITY: %s is new (never committed) — safe to proceed",
-                           _POST_HISTORY_FILE)
-                return True
-        except subprocess.TimeoutExpired:
-            LOGGER.warning("INTEGRITY: git log check timed out — allowing (safe default)")
-            return True
-        except Exception as e:
-            LOGGER.warning("INTEGRITY: check error: %s — allowing", e)
-            return True
-
-    # File does NOT exist on disk
-    LOGGER.warning("INTEGRITY: %s does not exist on disk", _POST_HISTORY_FILE)
+    def run_git(*args):
+        result = subprocess.run(
+            ["git", *args], capture_output=True, timeout=10
+        )
+        if result.returncode != 0:
+            stderr = result.stderr
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode("utf-8", errors="replace")
+            raise RuntimeError(f"git {' '.join(args)} failed: {stderr}")
+        return result.stdout
 
     try:
-        # Check if git ever had this file
-        git_log = subprocess.run(
-            ["git", "log", "--oneline", "-1", "--", _POST_HISTORY_FILE],
-            capture_output=True, timeout=10
-        )
-        if git_log.stdout.strip():
-            # File existed in git but is not in checkout — cache or cache restore may have failed.
-            # Restore from git instead of failing closed.
-            LOGGER.warning("INTEGRITY RESTORE: %s exists in git history but is missing from checkout. "
-                           "Restoring from git.", _POST_HISTORY_FILE)
-            try:
-                git_content = subprocess.run(
-                    ["git", "show", "HEAD:published_posts.jsonl"],
-                    capture_output=True, timeout=10
+        if path.exists():
+            size = path.stat().st_size
+            if size > 0:
+                content = path.read_text(encoding="utf-8")
+                if not content:
+                    raise OSError("history became empty while being read")
+                _validate_post_history_content(content)
+                LOGGER.info(
+                    "INTEGRITY OK: %s has %d bytes (%d lines) — history loaded",
+                    _POST_HISTORY_FILE, size, len(content.strip().splitlines())
                 )
-                restored = git_content.stdout
-                if isinstance(restored, bytes):
-                    restored = restored.decode("utf-8", errors="replace")
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(restored, encoding="utf-8")
-                new_size = path.stat().st_size
-                LOGGER.info("INTEGRITY RESTORE OK: Restored %s from git (%d bytes)",
-                            _POST_HISTORY_FILE, new_size)
                 return True
-            except Exception as restore_err:
-                LOGGER.warning("INTEGRITY RESTORE FAILED: Could not restore %s: %s. "
-                               "Failing closed.", _POST_HISTORY_FILE, restore_err)
-                return False
-        else:
-            # Never committed — brand new repo, first run
-            LOGGER.info("INTEGRITY: %s has no git history — assuming first run ever", _POST_HISTORY_FILE)
-            # Create the file so subsequent runs have it
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("", encoding="utf-8")
-                LOGGER.info("INTEGRITY: Created empty %s for first run", _POST_HISTORY_FILE)
-            except Exception:
-                pass
+
+            LOGGER.warning("INTEGRITY: %s exists but is empty (0 bytes)", _POST_HISTORY_FILE)
+            git_log = run_git("log", "--oneline", "-1", "--", _POST_HISTORY_FILE)
+            if not git_log.strip():
+                LOGGER.info("INTEGRITY: %s is untracked — first-run empty history", _POST_HISTORY_FILE)
+                return True
+
+            git_content = run_git("show", f"HEAD:{_POST_HISTORY_FILE}")
+            if git_content:
+                restored_content = git_content.decode("utf-8", errors="strict") if isinstance(git_content, bytes) else git_content
+                _validate_post_history_content(restored_content)
+                path.write_text(restored_content, encoding="utf-8")
+                if path.stat().st_size == 0:
+                    raise OSError("restored history is unexpectedly empty")
+                LOGGER.info("INTEGRITY RESTORE OK: Restored %s from git (%d bytes)",
+                            _POST_HISTORY_FILE, path.stat().st_size)
+            else:
+                LOGGER.info("INTEGRITY: %s is empty in git too — safe empty history", _POST_HISTORY_FILE)
             return True
-    except subprocess.TimeoutExpired:
-        LOGGER.warning("INTEGRITY: git log check timed out — allowing")
+
+        LOGGER.warning("INTEGRITY: %s does not exist on disk", _POST_HISTORY_FILE)
+        git_log = run_git("log", "--oneline", "-1", "--", _POST_HISTORY_FILE)
+        if git_log.strip():
+            git_content = run_git("show", f"HEAD:{_POST_HISTORY_FILE}")
+            restored_content = git_content.decode("utf-8", errors="strict") if isinstance(git_content, bytes) else git_content
+            _validate_post_history_content(restored_content)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(restored_content, encoding="utf-8")
+            if git_content and path.stat().st_size == 0:
+                raise OSError("restored history is unexpectedly empty")
+            LOGGER.info("INTEGRITY RESTORE OK: Restored %s from git (%d bytes)",
+                        _POST_HISTORY_FILE, path.stat().st_size)
+            return True
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+        LOGGER.info("INTEGRITY: Initialized new first-run history file %s", _POST_HISTORY_FILE)
         return True
-    except Exception as e:
-        LOGGER.warning("INTEGRITY: git check error: %s — allowing", e)
-        return True
+
+    except Exception as exc:
+        LOGGER.critical(
+            "INTEGRITY FAILURE: cannot verify %s; failing closed: %s",
+            _POST_HISTORY_FILE, exc
+        )
+        return False
 
 
 def _check_jsonl_cooldown(symbol: str, catalyst_type: str = "") -> bool:
@@ -3528,9 +3471,24 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
                        "Skipping this cycle to prevent duplicate posts.")
         return False
 
-    # ─── STARTUP: RETRY PENDING GIT PUSH FROM PREVIOUS RUN ───
-    # If the previous workflow run failed to git-push the JSONL file,
-    # retry now so the repo is up to date before this run makes decisions.
+    # Load the complete durable history before any retry or provider activity.
+    # Partial/corrupt history must never fall back to an empty cooldown set.
+    try:
+        posted_hours_data = _load_post_history()
+        LOGGER.info("COOLDOWN HISTORY: loaded %d coins from %s", len(posted_hours_data), _POST_HISTORY_FILE)
+    except Exception as exc:
+        LOGGER.critical("Could not load complete post history; stopping this cycle: %s", exc)
+        return False
+
+    try:
+        db_hours = publisher.db.get_posted_hours_dict(hours=72)
+        for sym, hrs in db_hours.items():
+            if sym not in posted_hours_data or hrs < posted_hours_data[sym]:
+                posted_hours_data[sym] = hrs
+    except Exception as exc:
+        LOGGER.warning("Could not supplement cooldown history from SQLite: %s", exc)
+
+    # Retry only after durable history has passed validation.
     _retry_pending_push()
 
     # ─── FAST EXIT IF RECENTLY CHECKED ───
@@ -3563,16 +3521,6 @@ def _run_once_impl(config, scanner, announcement_engine, research, generator, pu
     except Exception as e:
         LOGGER.warning("Could not fetch announcements: %s", e)
 
-    # Get posted hours for repetition check
-    # Primary source: JSONL file (persists via git across GHA runs)
-    posted_hours_data = {}
-    try:
-        posted_hours_data = _load_post_history()
-        LOGGER.info("COOLDOWN HISTORY: loaded %d coins from %s (sample: %s)",
-                    len(posted_hours_data), _POST_HISTORY_FILE,
-                    str(list(posted_hours_data.items())[:5]) if posted_hours_data else "none")
-    except Exception as e:
-        LOGGER.debug("Could not load post history: %s", e)
     # Secondary source: SQLite (current run data)
     try:
         db_hours = publisher.db.get_posted_hours_dict(hours=72)
