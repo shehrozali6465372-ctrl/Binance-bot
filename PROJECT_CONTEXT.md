@@ -9405,3 +9405,8 @@ This entry supersedes earlier statements that the new keyset migration had not y
 
 - Verified `main.run_once()` acquires `PostgresRunLease` before the on-chain aggregation builder can execute. The PostgreSQL run lease uses the shared `layer1_run_lease` row plus transaction-scoped advisory lock, serializing competing app instances that share the same publication DB. Existing PostgreSQL integration tests `test_postgres_run_lease_serializes_competing_connections` and `test_postgres_run_lease_is_durable_and_fences_overlapping_runs` exercise it.
 - Standard production aggregation is therefore single-run per shared PostgreSQL database. The scratch cap is per-run, not a host-wide quota across other services or separate DBs; host low-disk alerting remains open. The independent chain-ingestion workers still need a global concurrency policy across distinct scopes/services.
+
+
+### Scratch cap SQLite-bound correction (3 December 2026)
+
+- Further validation found SQLite's actual `PRAGMA max_page_count` hard ceiling is **4,294,967,294 pages**, not the signed 64-bit range. Scratch databases now explicitly use 4,096-byte pages; runtime and preflight share a parser capped at **17,592,186,036,224 bytes** and reject leading-zero non-canonical values. Tests cover exact max and max+1. This is a technical upper bound, not an owner-approved operating limit.

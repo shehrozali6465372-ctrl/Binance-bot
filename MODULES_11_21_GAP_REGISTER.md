@@ -3358,3 +3358,9 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - Verified the production call path: `main.run_once()` acquires `PostgresRunLease` before `_run_once_impl()` can invoke the on-chain aggregation builder. `PostgresRunLease` uses the shared `layer1_run_lease` row plus a PostgreSQL transaction-scoped advisory lock (`layer1-run-lease:agent`) to serialize agent runs across application instances sharing the same PostgreSQL database. Existing disposable-PostgreSQL regressions `test_postgres_run_lease_serializes_competing_connections` and `test_postgres_run_lease_is_durable_and_fences_overlapping_runs` cover this behavior.
 - Therefore, the standard production pipeline has one active aggregation run at a time on its shared PostgreSQL backend; a separate aggregate-process concurrency number is not required for that standard path. The per-run scratch cap is still not a host-wide quota for other services, different database deployments, or non-standard direct invocations. Host low-disk alerting remains an operations requirement.
 - Chain ingestion workers remain a separate concern: their scope leases fence identical scopes but do not impose a single global cap across distinct scopes/worker services.
+
+
+### Scratch-limit parser hard-bound correction (3 December 2026)
+
+- SQLite's runtime `PRAGMA max_page_count` hard maximum is **4,294,967,294 pages**, not a signed 64-bit page count. The scratch DBs now explicitly use 4,096-byte pages, and the parser rejects any configured cap above **17,592,186,036,224 bytes** (the exact SQLite page-count maximum). It also rejects non-canonical decimal spellings such as leading-zero values.
+- Regression coverage checks the exact upper boundary, rejects boundary+1 and leading zeros, and verifies the shared budget still stops SQLite growth. This is a technical ceiling only; no owner operational limit is selected.

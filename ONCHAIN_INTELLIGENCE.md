@@ -2033,3 +2033,8 @@ No worker, provider, store, migration, role grant, database, workflow, deploymen
 
 - Production call-path inspection confirms `run_once()` acquires `PostgresRunLease` before invoking the aggregation builder. The PostgreSQL adapter serializes application instances sharing the same DB through the `layer1_run_lease` row and a transaction-scoped advisory lock. Existing PostgreSQL integration tests cover competing connections and overlapping runs.
 - Standard production aggregation therefore runs one at a time per shared publication database. The scratch cap remains per-run and is not a host-wide quota across other services or separate databases; host low-disk alerts remain an ops requirement. The separate chain-ingestion workers still require their own global concurrency policy across distinct scopes/services.
+
+
+### Section 2000 follow-up — scratch cap respects SQLite's actual hard maximum (3 December 2026)
+
+- Verified the runtime SQLite `PRAGMA max_page_count` ceiling is 4,294,967,294 pages. Scratch DBs explicitly set 4,096-byte pages, so runtime/preflight reject configured values above **17,592,186,036,224 bytes** and reject leading-zero non-canonical integers. This is a technical maximum only; the operational value remains owner-selected.

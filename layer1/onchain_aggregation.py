@@ -29,6 +29,9 @@ from .onchain_protocols import (
 
 
 MAX_AGGREGATION_MAPPING_CACHE_ENTRIES = 128
+AGGREGATION_SCRATCH_PAGE_SIZE = 4096
+SQLITE_MAX_PAGE_COUNT = 2**32 - 2
+MAX_AGGREGATION_SCRATCH_BYTES = AGGREGATION_SCRATCH_PAGE_SIZE * SQLITE_MAX_PAGE_COUNT
 
 
 class AggregationScratchBudgetExceeded(RuntimeError):
@@ -39,8 +42,11 @@ class AggregationScratchBudget:
     """One shared SQLite page budget for every temporary DB in one aggregation run."""
 
     def __init__(self, max_bytes: int):
-        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
-            raise ValueError("max_scratch_bytes must be a positive integer")
+        if (isinstance(max_bytes, bool) or not isinstance(max_bytes, int)
+                or not 1 <= max_bytes <= MAX_AGGREGATION_SCRATCH_BYTES):
+            raise ValueError(
+                "max_scratch_bytes must be a positive integer within SQLite's 4096-byte-page limit"
+            )
         self.max_bytes = max_bytes
         self._temporary_directory = tempfile.TemporaryDirectory(prefix="onchain-aggregation-run-")
         self.database_paths: list[str] = []
@@ -95,7 +101,7 @@ class AggregationScratchBudget:
     def handle_sqlite_error(self, error: sqlite3.Error) -> None:
         if "full" in str(error).lower() or "max_page_count" in str(error).lower():
             raise AggregationScratchBudgetExceeded(
-                "Module 9 aggregation scratch-byte budget exhausted"
+                "Module 9 aggregation scratch storage exhausted; check the configured byte cap and filesystem free space"
             ) from error
         raise error
 
@@ -136,6 +142,7 @@ class AcceptedEventKeyIndex:
         self._connection = None
         try:
             self._connection = sqlite3.connect(self.database_path)
+            self._connection.execute(f"PRAGMA page_size = {AGGREGATION_SCRATCH_PAGE_SIZE}")
             if scratch_budget is not None:
                 scratch_budget.register_connection(self._connection, self.database_path)
             self._connection.execute("PRAGMA journal_mode=OFF")
@@ -230,6 +237,7 @@ class AggregationEventSpool:
         self.connection = None
         try:
             self.connection = sqlite3.connect(self.database_path)
+            self.connection.execute(f"PRAGMA page_size = {AGGREGATION_SCRATCH_PAGE_SIZE}")
             if scratch_budget is not None:
                 scratch_budget.register_connection(self.connection, self.database_path)
             self.connection.execute("PRAGMA journal_mode=OFF")

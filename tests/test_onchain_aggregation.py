@@ -592,8 +592,8 @@ class AggregationScratchBudgetTests(unittest.TestCase):
                 self.assertLessEqual(budget.used_bytes(), budget.max_bytes)
 
     def test_scratch_budget_rejects_non_positive_or_boolean_limits(self):
-        from layer1.onchain_aggregation import AggregationScratchBudget
-        for value in (0, -1, True, 1.5, "1024"):
+        from layer1.onchain_aggregation import AggregationScratchBudget, MAX_AGGREGATION_SCRATCH_BYTES
+        for value in (0, -1, True, 1.5, "1024", MAX_AGGREGATION_SCRATCH_BYTES + 1):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 AggregationScratchBudget(value)
 

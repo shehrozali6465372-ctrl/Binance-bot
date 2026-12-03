@@ -59,14 +59,21 @@ class OnChainAggregationRuntimeConfigTests(unittest.TestCase):
     def test_loads_explicit_positive_scratch_byte_limit(self):
         from layer1.onchain_aggregation_runtime import load_max_scratch_bytes
         self.assertEqual(load_max_scratch_bytes({"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "1048576"}), 1048576)
+        from layer1.onchain_aggregation import MAX_AGGREGATION_SCRATCH_BYTES
+        self.assertEqual(
+            load_max_scratch_bytes({"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": str(MAX_AGGREGATION_SCRATCH_BYTES)}),
+            MAX_AGGREGATION_SCRATCH_BYTES,
+        )
 
     def test_rejects_missing_or_invalid_scratch_byte_limit(self):
+        from layer1.onchain_aggregation import MAX_AGGREGATION_SCRATCH_BYTES
         from layer1.onchain_aggregation_runtime import load_max_scratch_bytes
         for config in ({}, {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "0"},
                        {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "-1"},
                        {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "1.5"},
                        {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": " 10"},
-                       {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": str(2**63)}):
+                       {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": "0010"},
+                       {"ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES": str(MAX_AGGREGATION_SCRATCH_BYTES + 1)}):
             with self.subTest(config=config), self.assertRaises(ValueError):
                 load_max_scratch_bytes(config)
 

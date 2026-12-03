@@ -9897,7 +9897,7 @@ Over-limit state is fail-closed: the current page contributes no events and does
 ## Section 464 — shared aggregation scratch-byte enforcement (3 December 2026)
 
 - Replaced the previously unbounded per-file scratch behavior in the production aggregation path with one shared per-run `AggregationScratchBudget` across the signed-page event-key SQLite index and aggregation spool. Both databases share one temporary root; every file under that root is counted. SQLite page ceilings are recalculated before writes based on remaining combined capacity, and exhaustion fails closed.
-- New required production runtime setting: `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES`. Parser accepts only canonical positive base-10 integers up to SQLite's signed 64-bit page-count domain and is evaluated before DSN/migration/role/database setup. No value is hardcoded or inferred; owner must choose and configure it.
+- New required production runtime setting: `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES`. Parser accepts only canonical positive base-10 integers up to SQLite's 4,294,967,294-page hard maximum at 4,096 bytes/page and is evaluated before DSN/migration/role/database setup. No value is hardcoded or inferred; owner must choose and configure it.
 - Summary fingerprint SHA-256 is streamed directly rather than written to a third temporary file. SQLite `temp_store=MEMORY` prevents internal sort/temp files from escaping the managed scratch directory. Existing canonical summary hash is preserved by regression test.
 - Verification covers combined DB page limits, actual growth exhaustion, invalid/missing configuration, cleanup, and a complete signed-page `aggregate_store()` execution with the shared budget. Focused aggregation/runtime suite: **46 passed**; full repository suite: **1,792 passed, 104 skipped, 0 failures/errors**; `compileall` and `git diff --check`: PASS.
 - Explicit limits: the cap is per aggregation run and covers managed scratch-directory files. It does not provide a host-wide quota across concurrent worker processes, host low-disk alerts, or an in-memory temp-store budget. Concurrency and infrastructure alerting remain separate operational gates.
@@ -9913,3 +9913,9 @@ Over-limit state is fail-closed: the current page contributes no events and does
 
 - Verified that `run_once()` acquires the PostgreSQL `PostgresRunLease` before calling `_run_once_impl()` and the aggregation builder. The lease uses one shared `layer1_run_lease` row and a PostgreSQL transaction-scoped advisory lock, serializing concurrent agent instances that share the same PostgreSQL backend. Existing integration regressions cover competing connections and overlapping runs.
 - Thus standard production aggregation is single-run per shared publication database; the scratch-byte cap need not itself be a distributed semaphore. It remains per run, not a host-wide quota for other services, separate databases, or non-standard direct invocations. Host low-disk alerting and global concurrency policy for the separate chain-ingestion worker services remain operational concerns.
+
+
+### Section 464 follow-up — SQLite hard maximum and canonical integer parsing (3 December 2026)
+
+- Corrected the upper-bound assumption using the runtime SQLite result: `PRAGMA max_page_count` clamps at **4,294,967,294 pages**. Both scratch DBs explicitly use 4,096-byte pages; `ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES` is now capped at **17,592,186,036,224 bytes** and accepts only canonical positive decimal integer notation (no leading zeros).
+- Boundary and boundary+1 regressions added. This is SQLite's technical maximum, not an operationally recommended cap; the owner still chooses a measured production value.

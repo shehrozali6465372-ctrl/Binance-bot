@@ -12,7 +12,9 @@ from dataclasses import dataclass, replace
 from typing import Callable, Mapping, Optional
 
 from .foundation import EligibilityDecision
-from .onchain_aggregation import OnChainTransferAggregator, TransferAggregationResult
+from .onchain_aggregation import (
+    MAX_AGGREGATION_SCRATCH_BYTES, OnChainTransferAggregator, TransferAggregationResult,
+)
 
 _THRESHOLD_ENV = "ONCHAIN_AGGREGATION_MINIMUM_AMOUNT_BY_MAPPING_JSON"
 _SCRATCH_BYTES_ENV = "ONCHAIN_AGGREGATION_MAX_SCRATCH_BYTES"
@@ -65,10 +67,15 @@ def load_max_scratch_bytes(environ: Optional[Mapping[str, str]] = None) -> int:
     raw = source.get(_SCRATCH_BYTES_ENV, "")
     if (not isinstance(raw, str) or not raw or raw != raw.strip()
             or not raw.isascii() or not raw.isdigit()):
-        raise ValueError(f"{_SCRATCH_BYTES_ENV} must be an explicit positive base-10 integer")
+        raise ValueError(f"{_SCRATCH_BYTES_ENV} must be an explicit canonical positive base-10 integer")
     value = int(raw)
-    if not 1 <= value <= 2**63 - 1:
-        raise ValueError(f"{_SCRATCH_BYTES_ENV} must be between 1 and {2**63 - 1}")
+    if str(value) != raw:
+        raise ValueError(f"{_SCRATCH_BYTES_ENV} must use canonical base-10 integer notation")
+    if not 1 <= value <= MAX_AGGREGATION_SCRATCH_BYTES:
+        raise ValueError(
+            f"{_SCRATCH_BYTES_ENV} must be between 1 and SQLite's maximum supported "
+            f"scratch database size ({MAX_AGGREGATION_SCRATCH_BYTES} bytes)"
+        )
     return value
 
 
