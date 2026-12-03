@@ -9875,3 +9875,10 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - TDD RED/GREEN: changed the requirement to `required_networks.issubset(freshness)` and added a regression proving EVM configuration missing the BNB entry is rejected. Valid EVM test configuration explicitly includes both network entries.
 - Focused worker runtime config: 15 PASS; worker budget + Bitcoin/EVM/Solana/XRPL suites: 140 PASS; full repository suite: **1,780 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` PASS.
 - This prevents incomplete startup configuration; it does not establish correct owner-calibrated freshness durations for actual mappings. No production configuration, secrets, DB, provider, Render service or publication state was changed. Module 9 remains **NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO**.
+
+## Section 462 — unsupported freshness-network config rejected before DB setup (3 December 2026)
+
+- `load_worker_config()` previously accepted unknown network IDs in `freshness_limits_seconds` if the selected chain's required IDs were also present. The engine would reject the unsupported ID later, after DSN/migration/role verification had opened/read the DB.
+- TDD RED/GREEN: centralized the supported network ID sets by worker chain and reject unknown freshness keys in the pure config loader. Added a regression test for an unsupported `ethereum-sepolia` key.
+- Focused runtime config: 16 PASS; worker budget + Bitcoin/EVM/Solana/XRPL suites: 140 PASS; full repository: **1,781 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` PASS.
+- No freshness durations were invented; no production DB/config/provider/Render/worker/publication state changed. Module 9 remains **NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO**.

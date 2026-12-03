@@ -48,6 +48,13 @@ _ALCHEMY_METHODS_BY_CHAIN = {
 _ALCHEMY_ALL_METHODS = tuple(sorted({
     method for methods in _ALCHEMY_METHODS_BY_CHAIN.values() for method in methods
 }))
+_REQUIRED_NETWORKS_BY_CHAIN = {
+    "evm": frozenset({"ethereum-mainnet", "bnb-smart-chain-mainnet"}),
+    "bitcoin": frozenset({"bitcoin-mainnet"}),
+    "solana": frozenset({"solana-mainnet"}),
+    "xrpl": frozenset({"xrpl-mainnet"}),
+}
+_SUPPORTED_ONCHAIN_NETWORKS = frozenset().union(*_REQUIRED_NETWORKS_BY_CHAIN.values())
 _REQUIRED_CHAIN_FIELDS = {
     "evm": ("start_blocks", "max_blocks_per_run", "reorg_lookback_blocks", "retry_attempts"),
     "bitcoin": ("monitored_addresses", "start_blocks", "minimum_confirmations",
@@ -101,12 +108,10 @@ def load_worker_config(environ: dict[str, str], chain: str) -> dict:
         raise ValueError("freshness_limits_seconds must be explicitly configured")
     if any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in freshness.values()):
         raise ValueError("freshness limits must be positive integer seconds")
-    required_networks = {
-        "evm": {"ethereum-mainnet", "bnb-smart-chain-mainnet"},
-        "bitcoin": {"bitcoin-mainnet"},
-        "solana": {"solana-mainnet"},
-        "xrpl": {"xrpl-mainnet"},
-    }[chain]
+    required_networks = _REQUIRED_NETWORKS_BY_CHAIN[chain]
+    unsupported_networks = set(freshness) - _SUPPORTED_ONCHAIN_NETWORKS
+    if unsupported_networks:
+        raise ValueError("freshness_limits_seconds contains unsupported network IDs")
     if not required_networks.issubset(freshness):
         raise ValueError("freshness_limits_seconds must cover every selected worker network")
     confirmations = config.get("minimum_confirmations_by_network", {})

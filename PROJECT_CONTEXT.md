@@ -9367,3 +9367,10 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - TDD RED/GREEN: changed the check to require all supported worker network IDs in `freshness_limits_seconds`; added regression `test_evm_worker_requires_freshness_limits_for_both_supported_networks`; valid EVM config fixture now includes Ethereum and BNB entries.
 - Focused worker runtime config: 15 passed. Worker budget + all four chain worker suites: 140 passed. Full repository: **1,780 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` passed.
 - This is startup policy completeness, not proof that any real mapping's configured freshness values are operationally appropriate. Actual freshness durations remain owner-calibrated values. No production setting, DB, provider, Render service or publisher changed.
+
+### 2026-12-03 follow-up — unsupported freshness network IDs
+
+- Pure config-loader audit found unknown `freshness_limits_seconds` keys could pass `load_worker_config()` if all selected-chain keys were present, then fail later in `OnChainIntelligenceEngine` construction after DSN/migration/role checks.
+- TDD RED/GREEN: centralized supported network IDs per worker chain and reject unsupported freshness network IDs in the pure config phase. Regression: `test_rejects_unsupported_network_freshness_policy_before_runtime_setup`.
+- Focused runtime config 16 PASS; worker budget + four chain worker suites 140 PASS; full repository **1,781 passed, 104 skipped, 0 failures**; compileall/diff-check PASS.
+- Current worktree includes this change after `df06f2b`; not yet committed/pushed at this checkpoint. No production resources or settings changed.

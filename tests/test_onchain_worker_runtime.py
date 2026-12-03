@@ -123,6 +123,12 @@ class OnChainWorkerRuntimeConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cu_per_second"):
             load_worker_config(self.env(config), "solana")
 
+    def test_rejects_unsupported_network_freshness_policy_before_runtime_setup(self):
+        config = valid_config("evm")
+        config["freshness_limits_seconds"]["ethereum-sepolia"] = 3600
+        with self.assertRaisesRegex(ValueError, "unsupported network IDs"):
+            load_worker_config(self.env(config), "evm")
+
     def test_evm_worker_requires_freshness_limits_for_both_supported_networks(self):
         config = valid_config("evm")
         del config["freshness_limits_seconds"]["bnb-smart-chain-mainnet"]

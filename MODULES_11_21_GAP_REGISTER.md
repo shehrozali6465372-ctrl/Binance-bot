@@ -3318,3 +3318,10 @@ This update supersedes the previous 2026-11-20 test count and next-step statemen
 - TDD RED/GREEN: the preflight now requires `freshness_limits_seconds` to cover **every** network supported by the selected worker chain, not merely one network in the set. Added a regression that removes the BNB freshness limit from an otherwise valid EVM config and asserts rejection. The valid EVM fixture now explicitly includes both Ethereum and BNB limits.
 - Focused runtime config suite: **15 passed**. Worker budget + Bitcoin/EVM/Solana/XRPL suites: **140 passed**. Full repository suite: **1,780 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` passed.
 - No numeric freshness values were introduced beyond test fixtures, no production configuration or worker was activated, and no DB/provider/Render/publishing operation occurred.
+
+## 2026-12-03 — AUD-ONCHAIN-107 unsupported freshness-network rejection (IMPLEMENTED)
+
+- Final pure-config audit found that `freshness_limits_seconds` accepted unknown network IDs if the selected chain's required network entries were also present. `OnChainIntelligenceEngine` would reject those IDs only later in runtime composition, after DSN/migration/role verification had already performed database reads/connections.
+- TDD RED/GREEN: centralized the supported network IDs by worker chain and reject any freshness key outside the supported Module 9 network set during `load_worker_config()`. Added regression `test_rejects_unsupported_network_freshness_policy_before_runtime_setup`.
+- Focused worker runtime config: **16 passed**; worker budget + all chain worker suites: **140 passed**; full repository suite: **1,781 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` passed.
+- This prevents malformed network policy reaching runtime DB setup; it does not validate owner-selected freshness durations. No production DB/config/provider/Render/publishing operation occurred.
