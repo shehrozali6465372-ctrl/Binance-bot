@@ -44,7 +44,7 @@ def valid_config(chain="evm"):
         "max_provider_requests_per_run": 40,
         "max_runtime_seconds": 60,
         "freshness_limits_seconds": {
-            "evm": {"ethereum-mainnet": 3600},
+            "evm": {"ethereum-mainnet": 3600, "bnb-smart-chain-mainnet": 3600},
             "bitcoin": {"bitcoin-mainnet": 3600},
             "solana": {"solana-mainnet": 3600},
             "xrpl": {"xrpl-mainnet": 3600},
@@ -122,6 +122,12 @@ class OnChainWorkerRuntimeConfigTests(unittest.TestCase):
         config = valid_config("solana"); config["alchemy_quota"]["cu_per_second"] = 0
         with self.assertRaisesRegex(ValueError, "cu_per_second"):
             load_worker_config(self.env(config), "solana")
+
+    def test_evm_worker_requires_freshness_limits_for_both_supported_networks(self):
+        config = valid_config("evm")
+        del config["freshness_limits_seconds"]["bnb-smart-chain-mainnet"]
+        with self.assertRaisesRegex(ValueError, "must cover every selected worker network"):
+            load_worker_config(self.env(config), "evm")
 
     def test_requires_explicit_provider_scope_and_runtime_budgets(self):
         config = valid_config(); config["max_scopes_per_run"] = 0

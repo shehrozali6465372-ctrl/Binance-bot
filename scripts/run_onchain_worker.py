@@ -107,8 +107,8 @@ def load_worker_config(environ: dict[str, str], chain: str) -> dict:
         "solana": {"solana-mainnet"},
         "xrpl": {"xrpl-mainnet"},
     }[chain]
-    if not (required_networks & set(freshness)):
-        raise ValueError("freshness_limits_seconds does not cover the selected worker chain")
+    if not required_networks.issubset(freshness):
+        raise ValueError("freshness_limits_seconds must cover every selected worker network")
     confirmations = config.get("minimum_confirmations_by_network", {})
     if not isinstance(confirmations, dict):
         raise ValueError("minimum_confirmations_by_network must be a JSON object")

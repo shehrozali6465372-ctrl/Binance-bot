@@ -9360,3 +9360,10 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Focused runtime config suite: 14 passed. Worker budget + Bitcoin/EVM/Solana/XRPL suites: 140 passed. Full repository suite: **1,779 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` passed.
 - Existing operational gap register understated some already-implemented global per-run budgets. The active one-shot worker config requires explicit scope/request/runtime/freshness/quota/lease limits, and the worker mixin enforces them before requests/scopes/commits. The genuine remaining AUD-ONCHAIN-107 owner decisions are cross-process concurrency, scratch disk byte ceiling/low-disk alert, backlog/recovery/retention/compaction and accountable operations. No numerical budget was invented.
 - No production settings, secrets, DB, provider, Render resource, publisher, deployment, merge or live chain operation changed.
+
+### 2026-12-03 follow-up — EVM network freshness coverage
+
+- A second fail-closed configuration gap was identified in `load_worker_config()`: for the EVM worker it required only an intersection with the supported network set, so Ethereum freshness alone could pass even though BNB Smart Chain is also supported by the same EVM worker.
+- TDD RED/GREEN: changed the check to require all supported worker network IDs in `freshness_limits_seconds`; added regression `test_evm_worker_requires_freshness_limits_for_both_supported_networks`; valid EVM config fixture now includes Ethereum and BNB entries.
+- Focused worker runtime config: 15 passed. Worker budget + all four chain worker suites: 140 passed. Full repository: **1,780 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` passed.
+- This is startup policy completeness, not proof that any real mapping's configured freshness values are operationally appropriate. Actual freshness durations remain owner-calibrated values. No production setting, DB, provider, Render service or publisher changed.

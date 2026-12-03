@@ -9868,3 +9868,10 @@ Over-limit state is fail-closed: the current page contributes no events and does
 - TDD RED/GREEN: `scripts/run_onchain_worker.py` now uses an `object_pairs_hook` and rejects duplicate keys at every nesting depth. Added top-level and nested duplicate-key tests. The error is generic and does not print configuration contents.
 - Focused runtime-config suite: 14 PASS; worker budget + Bitcoin/EVM/Solana/XRPL suites: 140 PASS. Full repository suite: **1,779 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` PASS.
 - No budget values were invented, no Module 9 runtime was enabled, and no production config/secret/DB/provider/Render service/publication state was changed. Module 9 remains **NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO** pending the listed owner/production acceptance gates.
+
+## Section 461 — Module 9 EVM freshness configuration coverage (3 December 2026)
+
+- The strict worker config parser initially required a freshness policy for at least one network in the selected chain's supported network set. EVM supports both Ethereum mainnet and BNB Smart Chain mainnet, so an Ethereum-only freshness map incorrectly passed preflight.
+- TDD RED/GREEN: changed the requirement to `required_networks.issubset(freshness)` and added a regression proving EVM configuration missing the BNB entry is rejected. Valid EVM test configuration explicitly includes both network entries.
+- Focused worker runtime config: 15 PASS; worker budget + Bitcoin/EVM/Solana/XRPL suites: 140 PASS; full repository suite: **1,780 passed, 104 skipped, 0 failures**. `compileall` and `git diff --check` PASS.
+- This prevents incomplete startup configuration; it does not establish correct owner-calibrated freshness durations for actual mappings. No production configuration, secrets, DB, provider, Render service or publication state was changed. Module 9 remains **NOT ACTIVATED / NOT PRODUCTION-READY / NO-GO**.
