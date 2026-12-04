@@ -188,4 +188,54 @@ class B2EvidenceTests(unittest.TestCase):
             build_b2_evidence_store_from_env(env, s3_client=object())
 
 
+    def test_live_acceptance_harness_requires_exactly_one_writer_and_verifies_winner(self):
+        from scripts.accept_b2_conditional_writes import run_conditional_write_acceptance
+        import threading
+        class Store:
+            def __init__(self):
+                self.value = None
+                self.lock = threading.Lock()
+            def put_if_absent(self, object_id, payload):
+                with self.lock:
+                    if self.value is not None:
+                        return False
+                    self.value = payload
+                    return True
+            def get(self, object_id):
+                return self.value
+        result = run_conditional_write_acceptance(Store(), object_id="a" * 64)
+        self.assertEqual(result["successful_writers"], 1)
+        self.assertEqual(result["rejected_writers"], 1)
+        self.assertIn(result["stored_payload"], (b"acceptance-writer-a", b"acceptance-writer-b"))
+
+
+    def test_live_acceptance_builder_rejects_production_bucket_before_network(self):
+        from scripts.accept_b2_conditional_writes import _build_store_from_env
+        env = {
+            "B2_EVIDENCE_S3_ENDPOINT": "https://s3.us-west-004.backblazeb2.com",
+            "B2_EVIDENCE_BUCKET": "prod-evidence",
+            "B2_EVIDENCE_ACCEPTANCE_BUCKET": "prod-evidence",
+            "B2_EVIDENCE_APPLICATION_KEY_ID": "key",
+            "B2_EVIDENCE_APPLICATION_KEY": "secret",
+            "B2_EVIDENCE_RETENTION_DAYS": "1",
+            "B2_EVIDENCE_RETENTION_MODE": "GOVERNANCE",
+        }
+        with self.assertRaisesRegex(ValueError, "dedicated"):
+            _build_store_from_env(env)
+
+    def test_live_acceptance_builder_rejects_bucket_without_acceptance_suffix(self):
+        from scripts.accept_b2_conditional_writes import _build_store_from_env
+        env = {
+            "B2_EVIDENCE_S3_ENDPOINT": "https://s3.us-west-004.backblazeb2.com",
+            "B2_EVIDENCE_BUCKET": "prod-evidence",
+            "B2_EVIDENCE_ACCEPTANCE_BUCKET": "temporary-test",
+            "B2_EVIDENCE_APPLICATION_KEY_ID": "key",
+            "B2_EVIDENCE_APPLICATION_KEY": "secret",
+            "B2_EVIDENCE_RETENTION_DAYS": "1",
+            "B2_EVIDENCE_RETENTION_MODE": "GOVERNANCE",
+        }
+        with self.assertRaisesRegex(ValueError, "dedicated"):
+            _build_store_from_env(env)
+
+
 if __name__ == "__main__": unittest.main()
