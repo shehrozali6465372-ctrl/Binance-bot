@@ -2,7 +2,7 @@
 
 ## Current implementation status
 
-The scheduled/manual GitHub Actions workflow and fail-closed backup runner are committed on the Module 9 continuation PR branch. The production read-only role, GitHub secret names, and public configuration variables have been verified. The workflow is **not active** until this draft PR is reviewed and merged to the repository default branch; no backup has been uploaded yet.
+The scheduled/manual GitHub Actions workflow and fail-closed backup runner are merged to the repository default branch and active. The production read-only role, GitHub secret names, and public configuration variables have been verified. A controlled production backup completed successfully on 2026-12-04 UTC, and the uploaded ciphertext was independently compared against the local encrypted artifact using `rclone check --one-way`.
 
 The runner pins the database name, host, TLS mode and dedicated database role before it starts `pg_dump`; writes a mode-0600 temporary `.pgpass` file so the DSN/password never appear in process arguments; writes a custom-format dump to temporary storage; encrypts it with `age`; uploads only the encrypted object to the private B2 bucket; and permanently removes current daily objects older than 14 days after a successful upload.
 
@@ -53,6 +53,17 @@ The production database currently has one application schema (`public`); no addi
 - GitHub token permission: `contents: read` only.
 - No database migrations or application writes are performed.
 - The encrypted dump is uploaded to B2; plaintext dump exists only in the runner's temporary directory and is removed before upload.
-- After PR review and merge to the default branch, run a controlled `workflow_dispatch` test first.
+- A controlled `workflow_dispatch` test was completed after merge; see the live evidence section below.
 - A successful job is not enough for DR acceptance. Confirm the object exists, download it with a read-scoped key, decrypt it with the offline identity, restore into a disposable PostgreSQL database, run schema/data integrity checks, and record restore time/RPO evidence.
 - Confirm the cleanup behavior on disposable objects before relying on the 14-day policy. Monitor B2 storage/transactions against the free allowance.
+
+
+## Blocker #2 live backup evidence (2026-12-04 UTC)
+
+- Backup workflow is active on `main`; `BINANCE_BACKUP_ENABLED=true` is configured.
+- Run `47450721015` completed with conclusion `success`: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/47450721015
+- Uploaded encrypted object: `postgres/daily/binance_publisher_production-20261204T235721Z.dump.age`
+- Remote comparison output: `0 differences found`; `1 matching files`. This is an actual B2 remote comparison, not only a successful upload command.
+- The backup workflow uses only the public age recipient; the age private identity is intentionally not stored in GitHub.
+- Restore acceptance remains OPEN: operator must retrieve the offline age identity from its approved custody location, download the object with read-scoped access, decrypt it, restore it into a disposable PostgreSQL database, and run schema/data integrity checks. Record restore duration and recoverable point/time.
+- Migration clone rehearsal remains OPEN. No production migrations, schema writes, or application activation were performed by this backup workflow.
