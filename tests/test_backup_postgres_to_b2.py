@@ -91,6 +91,7 @@ class BackupCredentialHandlingTests(unittest.TestCase):
         self.assertEqual(calls[3][0][1], 'check')
         self.assertIn('--one-way', calls[3][0])
         self.assertIn('--include', calls[3][0])
+        self.assertTrue(Path(calls[3][0][2]).name.startswith('binance-db-backup-'))
         self.assertNotIn(cfg.dsn, str(calls[0][0]))
 
 
