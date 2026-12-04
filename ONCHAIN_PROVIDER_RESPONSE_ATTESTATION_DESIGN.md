@@ -440,3 +440,25 @@ The dedicated future Render B2 worker build must also install the OS-level `age`
 
 - SDK model verification: the installed Botocore S3 `PutObject` service model exposes `IfNoneMatch`; the runtime requirement is pinned to boto3/botocore `>=1.44.18`. This proves the SDK can serialize the parameter, not that Backblaze honors it.
 - Provider documentation caveat: Backblaze's published [S3 Put Object reference](https://www.backblaze.com/apidocs/s3-put-object) enumerates supported request headers but does not list `If-None-Match`; its [S3-compatible operation index](https://www.backblaze.com/docs/cloud-storage-api-operations) lists Put Object but does not establish conditional-write semantics. Therefore the live two-writer acceptance run is still required; documentation and SDK model alone are not evidence of B2 atomicity.
+
+
+### B2 application-key least-privilege provisioning matrix — 4 December 2026
+
+Backblaze's S3-compatible app-key capability mapping was checked against its current documentation. For the current acceptance harness and adapter calls, provision a **standard, non-master application key** restricted to the dedicated bucket and (where the console/API supports it) the `evidence/v1/` file-name prefix:
+
+| Adapter operation | Backblaze app-key capability |
+| --- | --- |
+| `GetBucketVersioning` preflight | `readBuckets` |
+| `GetObjectLockConfiguration` preflight | `readBucketRetentions` |
+| `PutObject` with Object Lock retention | `writeFiles` |
+| `GetObject` read-back | `readFiles` |
+
+Do not grant `deleteFiles`, `bypassGovernance`, `writeBucketRetentions`, `writeBuckets`, `deleteBuckets`, `writeKeys`, or master-key/account-wide access to the acceptance or runtime evidence key. The code does not call `ListBuckets`; therefore do not add `listAllBucketNames` solely for this adapter. Backblaze notes that bucket-restricted keys may need `listAllBucketNames` for integrations that invoke the S3 List Buckets operation; that is not a call in this code path.
+
+Use a separate acceptance key and production runtime key, each restricted to its own bucket. The acceptance bucket name must end in `-acceptance`, and the key must not be the existing database-backup key. Keep the Object Lock configuration enabled at bucket level. The operator should record the bucket name, region/endpoint, key capability set, prefix restriction, and expiry date in the deployment record, but never record the secret key value in source control or logs.
+
+This matrix is based on Backblaze's documented S3-compatible capability mapping: `readBuckets` grants Get Bucket Versioning; `readBucketRetentions` grants Get Object Lock Configuration; `writeFiles` grants Put Object; and `readFiles` grants Get Object. The separate `readFileRetentions` capability is required only if a future acceptance enhancement calls Get Object Retention to independently read back the per-object retention record. The current harness does not yet make that API call, so it is not listed as a required current capability.
+
+Official references checked 4 December 2026: [S3-compatible app-key capability mapping](https://www.backblaze.com/docs/cloud-storage-s3-compatible-app-keys), [application key capabilities](https://www.backblaze.com/docs/cloud-storage-application-key-capabilities), and [S3-compatible API operations](https://www.backblaze.com/docs/cloud-storage-api-operations).
+
+This is an operator provisioning specification only. No B2 bucket, application key, secret, or live acceptance object was created by this change.
