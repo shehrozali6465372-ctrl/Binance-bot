@@ -168,6 +168,29 @@ class B2ImmutableEvidenceObjectStore:
                 return False
             raise ValueError("B2 immutable evidence write failed; conditional-write support must be confirmed") from None
 
+    def get_retention(self, object_id: str) -> dict:
+        if re.fullmatch(r"[a-f0-9]{64}", object_id or "") is None:
+            raise ValueError("B2 evidence object identity is invalid")
+        getter = getattr(self._s3, "get_object_retention", None)
+        if not callable(getter):
+            raise ValueError("B2 immutable evidence retention readback is unavailable")
+        try:
+            response = getter(
+                Bucket=self._bucket,
+                Key=f"evidence/v1/{object_id[:2]}/{object_id}",
+            )
+            retention = response.get("Retention", {}) if isinstance(response, dict) else {}
+            mode = retention.get("Mode")
+            retain_until = retention.get("RetainUntilDate")
+            if (mode != self._retention_mode
+                    or not isinstance(retain_until, datetime)
+                    or retain_until.tzinfo is None
+                    or retain_until <= datetime.now(timezone.utc)):
+                raise ValueError
+            return {"mode": mode, "retain_until": retain_until}
+        except Exception:
+            raise ValueError("B2 immutable evidence retention readback failed") from None
+
     def get(self, object_id: str) -> bytes:
         if re.fullmatch(r"[a-f0-9]{64}", object_id or "") is None:
             raise ValueError("B2 evidence object identity is invalid")

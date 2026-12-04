@@ -41,12 +41,15 @@ def run_conditional_write_acceptance(store, *, object_id: str | None = None) -> 
     stored = store.get(object_id)
     if stored not in payloads:
         raise RuntimeError("B2 conditional-write acceptance failed: stored object is not either submitted payload")
+    retention = store.get_retention(object_id)
     return {
         "object_id": object_id,
         "successful_writers": outcomes.count(True),
         "rejected_writers": outcomes.count(False),
         "stored_payload": stored,
         "stored_payload_sha256": hashlib.sha256(stored).hexdigest(),
+        "retention_mode": retention["mode"],
+        "retained_until_utc": retention["retain_until"].isoformat(),
     }
 
 

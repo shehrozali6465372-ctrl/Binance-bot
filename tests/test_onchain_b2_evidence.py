@@ -28,6 +28,11 @@ class FakeB2:
     def get_object(self, **kwargs):
         payload = self.objects[(kwargs["Bucket"], kwargs["Key"])]
         return {"Body": BytesIO(payload), "ContentLength": len(payload)}
+    def get_object_retention(self, **kwargs):
+        key = (kwargs["Bucket"], kwargs["Key"])
+        if key not in self.objects:
+            raise KeyError(key)
+        return {"Retention": {"Mode": "GOVERNANCE", "RetainUntilDate": __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(days=30)}}
 
 
 class B2EvidenceTests(unittest.TestCase):
@@ -94,6 +99,23 @@ class B2EvidenceTests(unittest.TestCase):
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(client.calls[0]["IfNoneMatch"], "*")
         self.assertFalse(hasattr(client, "head_object"))
+
+    def test_b2_retention_readback_requires_expected_mode_and_future_date(self):
+        store = self.store()
+        client = store._s3
+        store.put_if_absent("d" * 64, b"retained")
+        retention = store.get_retention("d" * 64)
+        self.assertEqual(retention["mode"], "GOVERNANCE")
+        self.assertGreater(retention["retain_until"], __import__("datetime").datetime.now(__import__("datetime").timezone.utc))
+        client.get_object_retention = lambda **kwargs: {"Retention": {"Mode": "COMPLIANCE", "RetainUntilDate": __import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(days=30)}}
+        with self.assertRaisesRegex(ValueError, "retention readback"):
+            store.get_retention("d" * 64)
+
+    def test_b2_retention_readback_fails_closed_when_capability_is_missing(self):
+        client = FakeB2(); client.get_object_retention = None
+        store = self.store(client)
+        with self.assertRaisesRegex(ValueError, "retention readback"):
+            store.get_retention("d" * 64)
 
     def test_b2_read_is_bounded_and_requires_exact_content_length(self):
         client = FakeB2(); store = self.store(client)
@@ -203,6 +225,9 @@ class B2EvidenceTests(unittest.TestCase):
                     return True
             def get(self, object_id):
                 return self.value
+            def get_retention(self, object_id):
+                from datetime import datetime, timedelta, timezone
+                return {"mode": "GOVERNANCE", "retain_until": datetime.now(timezone.utc) + timedelta(days=1)}
         result = run_conditional_write_acceptance(Store(), object_id="a" * 64)
         self.assertEqual(result["successful_writers"], 1)
         self.assertEqual(result["rejected_writers"], 1)
@@ -243,8 +268,10 @@ class B2EvidenceTests(unittest.TestCase):
             from botocore.session import Session
         except ImportError:
             self.skipTest("optional B2 SDK is not installed in this workflow")
-        members = Session().get_service_model("s3").operation_model("PutObject").input_shape.members
+        model = Session().get_service_model("s3")
+        members = model.operation_model("PutObject").input_shape.members
         self.assertIn("IfNoneMatch", members)
+        self.assertIn("GetObjectRetention", model.operation_names)
 
 
 if __name__ == "__main__": unittest.main()
