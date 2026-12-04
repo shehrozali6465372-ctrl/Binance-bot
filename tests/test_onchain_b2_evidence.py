@@ -111,6 +111,14 @@ class B2EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "retention readback"):
             store.get_retention("d" * 64)
 
+    def test_b2_retention_readback_rejects_shorter_than_configured_retention(self):
+        from datetime import datetime, timedelta, timezone
+        client = FakeB2()
+        client.get_object_retention = lambda **kwargs: {"Retention": {"Mode": "GOVERNANCE", "RetainUntilDate": datetime.now(timezone.utc) + timedelta(days=2)}}
+        store = self.store(client)
+        with self.assertRaisesRegex(ValueError, "retention readback"):
+            store.get_retention("d" * 64)
+
     def test_b2_retention_readback_fails_closed_when_capability_is_missing(self):
         client = FakeB2(); client.get_object_retention = None
         store = self.store(client)

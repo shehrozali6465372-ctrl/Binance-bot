@@ -185,7 +185,7 @@ class B2ImmutableEvidenceObjectStore:
             if (mode != self._retention_mode
                     or not isinstance(retain_until, datetime)
                     or retain_until.tzinfo is None
-                    or retain_until <= datetime.now(timezone.utc)):
+                    or retain_until < datetime.now(timezone.utc) + timedelta(days=self._retention_days) - timedelta(minutes=5)):
                 raise ValueError
             return {"mode": mode, "retain_until": retain_until}
         except Exception:
