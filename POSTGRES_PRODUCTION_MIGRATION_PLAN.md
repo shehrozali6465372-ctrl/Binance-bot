@@ -142,3 +142,13 @@ The following is direct read-only evidence from the Neon connected account, not 
 The owner is asked to approve or reject this **plan only**, including the backup/restore prerequisites, migration sequence, stop conditions, and rollback decision rules. Approval of this document would not itself authorize connecting to production, running migrations, changing roles/grants, enabling schedules, deploying, activating providers, or publishing. Those actions require a separate execution go decision after all rehearsal and operational evidence is attached.
 
 **Current status:** Blocker #2 remains **OPEN / AWAITING OWNER APPROVAL AND BACKUP/RESTORE EVIDENCE**. No production SQL, backup upload, migration, role/grant change, deployment, or activation was performed while preparing this plan.
+
+### Owner approval record — plan only (5 December 2026)
+
+**Owner decision: APPROVED.** The owner explicitly approved the Blocker #2 production migration / backup / rollback plan described in this document, including its backup and restore prerequisites, disposable-clone rehearsal, migration sequence, stop conditions, and recovery decision rules.
+
+**Approval boundary:** This is approval of the plan only. It is not permission to connect to or mutate the production database, apply migrations, change roles/grants/settings, activate the backup schedule, deploy, enable recovery, activate providers, upload media, or publish. A separate execution go decision is required after the backup/restore and rehearsal evidence is complete.
+
+**Blocker #2 status:** The plan-approval sub-gate is **PASS**. Blocker #2 as a whole remains **OPEN / NOT CLOSED**, pending a successful encrypted backup, independently verified disposable restore drill, production-derived clone migration rehearsal, and attached acceptance evidence. No other blocker was modified or re-evaluated.
+
+**Safety confirmation:** No production SQL, backup upload, migration, role/grant change, deployment, or activation was performed to record this approval.
