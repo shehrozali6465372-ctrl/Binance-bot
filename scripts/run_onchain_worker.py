@@ -312,8 +312,51 @@ def validate_runtime_role_boundary(connection, migration_role: str, application_
     return report
 
 
-def build_worker(chain: str, config: dict, environ: dict[str, str]):
-    """Build a production worker without applying migrations or calling providers."""
+def build_event_manifest_signer_from_env(engine, environ, *, signer_transport=None):
+    """Build the public-key-verifying client for the separately isolated Ed25519 signer."""
+    key_id = str(environ.get("ONCHAIN_EVENT_MANIFEST_KEY_ID", "")).strip()
+    authority_id = str(environ.get("ONCHAIN_EVENT_MANIFEST_AUTHORITY_ID", "")).strip()
+    socket_path = str(environ.get("ONCHAIN_EVENT_MANIFEST_SIGNER_SOCKET", "")).strip()
+    on_render = (str(environ.get("RENDER", "")).strip().lower() == "true"
+                 or bool(str(environ.get("RENDER_SERVICE_ID", "")).strip()))
+    if not key_id or not authority_id:
+        raise ValueError("isolated event-manifest signer key and authority configuration is incomplete")
+    if on_render and signer_transport is not None:
+        raise ValueError("Render signer transport must be constructed from authenticated mTLS configuration")
+    if on_render and signer_transport is None:
+        host = str(environ.get("ONCHAIN_EVENT_MANIFEST_SIGNER_HOST", "")).strip()
+        port_raw = str(environ.get("ONCHAIN_EVENT_MANIFEST_SIGNER_PORT", "")).strip()
+        ca_file = str(environ.get("ONCHAIN_EVENT_MANIFEST_SIGNER_CA_FILE", "")).strip()
+        cert_file = str(environ.get("ONCHAIN_EVENT_MANIFEST_SIGNER_CLIENT_CERT_FILE", "")).strip()
+        key_file = str(environ.get("ONCHAIN_EVENT_MANIFEST_SIGNER_CLIENT_KEY_FILE", "")).strip()
+        try:
+            port = int(port_raw)
+        except (TypeError, ValueError):
+            port = 0
+        if not all((host, ca_file, cert_file, key_file)) or not port:
+            raise ValueError("Render requires signer host, port, trusted CA, client certificate and client key for mTLS")
+        from layer1.onchain_isolated_signer import MutualTLSManifestSigningTransport
+        signer_transport = MutualTLSManifestSigningTransport(host, port, ca_file, cert_file, key_file)
+    if not on_render and signer_transport is None:
+        if not socket_path:
+            raise ValueError("isolated event-manifest signer Unix socket configuration is incomplete")
+        from layer1.onchain_isolated_signer import UnixSocketManifestSigningTransport
+        signer_transport = UnixSocketManifestSigningTransport(socket_path)
+    if authority_id != getattr(engine, "event_manifest_authority_id", None):
+        raise ValueError("isolated event-manifest signer authority does not match the engine trust configuration")
+    trusted_key = getattr(engine, "event_manifest_public_keys", {}).get(key_id)
+    if trusted_key is None:
+        raise ValueError("isolated event-manifest signing key ID is not in the engine trusted public-key allowlist")
+    from layer1.onchain_evidence_security import IsolatedManifestSignerClient
+    return IsolatedManifestSignerClient(
+        signer_transport, key_id=key_id, authority_id=authority_id,
+        trusted_public_key=trusted_key,
+    )
+
+
+def build_worker(chain: str, config: dict, environ: dict[str, str], *, evidence_store=None,
+                 event_manifest_signer=None, signer_transport=None, evidence_s3_client=None):
+    """Build a worker without schema changes or provider calls; B2 preflight is read-only."""
     from layer1.onchain import OnChainIntelligenceEngine
     from layer1.onchain_bitcoin_worker import BitcoinAddressIngestionWorker
     from layer1.onchain_evm_worker import EvmTransferIngestionWorker
@@ -324,6 +367,17 @@ def build_worker(chain: str, config: dict, environ: dict[str, str]):
     from layer1.onchain_solana_worker import SolanaAddressIngestionWorker
     from layer1.onchain_worker_leases import PostgresOnChainWorkerLeaseStore
     from layer1.onchain_xrpl_worker import XrplIssuedCurrencyIngestionWorker
+
+    capture_raw = str(environ.get("ONCHAIN_EVIDENCE_CAPTURE_ENABLED", "false")).strip().lower()
+    if capture_raw not in {"true", "false"}:
+        raise ValueError("ONCHAIN_EVIDENCE_CAPTURE_ENABLED must be explicitly true or false")
+    if (capture_raw == "true" or evidence_store is not None) and chain not in {"evm", "bitcoin", "solana", "xrpl"}:
+        raise ValueError("encrypted evidence capture is not wired to complete per-event manifests for this chain")
+    if capture_raw == "true" and evidence_store is None:
+        from layer1.onchain_b2_evidence import build_b2_evidence_store_from_env
+        evidence_store = build_b2_evidence_store_from_env(
+            environ, s3_client=evidence_s3_client,
+        )
 
     dsn = environ.get("POSTGRES_DSN", "")
     validate_runtime_dsn(
@@ -350,6 +404,15 @@ def build_worker(chain: str, config: dict, environ: dict[str, str]):
         freshness_limits_seconds=config["freshness_limits_seconds"],
         minimum_confirmations_by_network=config["minimum_confirmations_by_network"],
     )
+    if evidence_store is not None:
+        if chain not in {"evm", "bitcoin", "solana", "xrpl"}:
+            raise ValueError("encrypted evidence capture is not yet wired to complete per-event manifests for this chain")
+        if event_manifest_signer is None:
+            event_manifest_signer = build_event_manifest_signer_from_env(
+                engine, environ, signer_transport=signer_transport,
+            )
+    elif event_manifest_signer is not None:
+        raise ValueError("event manifest signing requires encrypted evidence capture to be enabled")
     ingestion = None
     mapping = None
     leases = None
@@ -383,6 +446,7 @@ def build_worker(chain: str, config: dict, environ: dict[str, str]):
                 requests_per_second=request_quota["requests_per_second"],
                 burst_requests=request_quota["burst_requests"],
                 request_config_fingerprint=request_quota["config_fingerprint"],
+                evidence_store=evidence_store,
             )
             worker = XrplIssuedCurrencyIngestionWorker(
                 provider, mapping, ingestion, **common,
@@ -393,6 +457,7 @@ def build_worker(chain: str, config: dict, environ: dict[str, str]):
                 max_pages_per_run=selected["max_pages_per_run"],
                 reorg_lookback_ledgers=selected["reorg_lookback_ledgers"],
                 retry_attempts=selected["retry_attempts"],
+                event_manifest_signer=event_manifest_signer,
             )
         else:
             quota = config["alchemy_quota"]
@@ -402,6 +467,7 @@ def build_worker(chain: str, config: dict, environ: dict[str, str]):
                 quota_cu_per_second=quota["cu_per_second"],
                 quota_method_costs=quota["method_costs"],
                 quota_config_fingerprint=quota["config_fingerprint"],
+                evidence_store=evidence_store,
             )
             if chain == "evm":
                 worker = EvmTransferIngestionWorker(
@@ -410,6 +476,7 @@ def build_worker(chain: str, config: dict, environ: dict[str, str]):
                     max_blocks_per_run=selected["max_blocks_per_run"],
                     reorg_lookback_blocks=selected["reorg_lookback_blocks"],
                     retry_attempts=selected["retry_attempts"],
+                    event_manifest_signer=event_manifest_signer,
                 )
             elif chain == "bitcoin":
                 worker = BitcoinAddressIngestionWorker(
@@ -421,6 +488,7 @@ def build_worker(chain: str, config: dict, environ: dict[str, str]):
                     page_size=selected["page_size"],
                     reorg_lookback_blocks=selected["reorg_lookback_blocks"],
                     retry_attempts=selected["retry_attempts"],
+                    event_manifest_signer=event_manifest_signer,
                 )
             else:
                 worker = SolanaAddressIngestionWorker(
@@ -431,6 +499,7 @@ def build_worker(chain: str, config: dict, environ: dict[str, str]):
                     page_size=selected["page_size"],
                     reorg_lookback_slots=selected["reorg_lookback_slots"],
                     retry_attempts=selected["retry_attempts"],
+                    event_manifest_signer=event_manifest_signer,
                 )
         return worker, (leases, mapping, ingestion, quota_store, request_rate_store)
     except Exception:

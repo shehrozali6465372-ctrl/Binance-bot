@@ -2,14 +2,21 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 from layer1.foundation import EligibilityDecision
 from layer1.onchain import OnChainAssetMapping, OnChainIntelligenceEngine
 from tests.onchain_test_support import MappingStoreStub
 from layer1.onchain_ingestion import OnChainIngestionStore
-from layer1.onchain_providers import ProviderDataPage, ProviderTransportError, SolanaAddressTransaction
+from layer1.onchain_providers import (
+    ProviderDataPage, ProviderTransportError, SolanaAddressTransaction,
+    ProviderResponseReceipt, _ACTIVE_PAGE_RECEIPTS, _approved_endpoint_profile_sha256,
+    SOLANA_MAINNET_GENESIS_HASH,
+)
 from layer1.onchain_solana_worker import SolanaAddressIngestionWorker
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from layer1.onchain_evidence_security import IsolatedManifestSignerClient
 from tests.test_solana_normalization import MINT, WALLET, BLOCKHASH, SIGNATURE, rpc_tx
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -33,17 +40,47 @@ class FakeSolanaProvider:
         self.calls = []
         self.produced_slots = ()
         self.range_start = 0
+        self.emit_evidence_receipts = False
+
+    def _emit_receipt(self, method, params, seed):
+        if not self.emit_evidence_receipts:
+            return None
+        collector = _ACTIVE_PAGE_RECEIPTS.get()
+        if collector is None:
+            return None
+        digest = hashlib.sha256((seed + repr(params)).encode()).hexdigest()
+        receipt = ProviderResponseReceipt(
+            sequence=len(collector) + 1, provider="alchemy", network_id="solana-mainnet",
+            method=method, request_sha256=hashlib.sha256(("request:" + digest).encode()).hexdigest(),
+            response_sha256=hashlib.sha256(("response:" + digest).encode()).hexdigest(),
+            response_bytes=128, http_status=200,
+            received_at="2026-12-04T00:00:02+00:00",
+            endpoint_profile_sha256=_approved_endpoint_profile_sha256("alchemy", "solana-mainnet"),
+            evidence_object_id=digest, evidence_encryption_key_id="evidence-v1",
+            request_parameters={"rpc_params": params}, request_scope=f"rpc:{method}",
+        )
+        collector.append(receipt)
+        return receipt
 
     def fetch_solana_finalized_slot(self):
+        self._emit_receipt("getGenesisHash", [], "genesis-finality")
+        self._emit_receipt("getSlot", [{"commitment": "finalized"}], "finalized-slot")
         return self.finalized_slot
 
     def fetch_solana_produced_slots(self, start_slot, end_slot):
         self.range_start = start_slot
         self.produced_slots = tuple(range(start_slot, end_slot + 1))
+        self._emit_receipt("getBlocks", [start_slot, end_slot, {"commitment": "finalized"}],
+                           f"produced:{start_slot}:{end_slot}")
         return self.produced_slots
 
     def fetch_solana_block_header(self, slot):
         from tests.test_solana_normalization import b58encode
+        block_config = {
+            "commitment": "finalized", "transactionDetails": "signatures",
+            "rewards": False, "maxSupportedTransactionVersion": 1,
+        }
+        self._emit_receipt("getBlock", [slot, block_config], f"block:{slot}")
         parents = [candidate for candidate in self.produced_slots if candidate < slot]
         parent_slot = max(parents) if parents else self.range_start - 1
         signatures = self.block_signatures.get(slot)
@@ -66,11 +103,29 @@ class FakeSolanaProvider:
             self.fail_token_once = "__failed__"
             raise ProviderTransportError("TIMEOUT", "temporary timeout")
         records, next_cursor = self.pages[pagination_token]
+        config = {
+            "transactionDetails": "full", "sortOrder": "desc", "limit": limit,
+            "commitment": "finalized", "encoding": "json",
+            "maxSupportedTransactionVersion": 1,
+            "filters": {"status": "succeeded", "tokenAccounts": "balanceChanged",
+                        "slot": {"gte": slot_start, "lte": slot_end}},
+        }
+        if pagination_token is not None:
+            config["paginationToken"] = pagination_token
+        genesis = self._emit_receipt("getGenesisHash", [], "genesis-page")
+        transaction_page = self._emit_receipt(
+            "getTransactionsForAddress", [address, config], f"transactions:{address}:{pagination_token}",
+        )
+        page_receipts = tuple(
+            __import__("dataclasses").replace(item, sequence=index)
+            for index, item in enumerate((genesis, transaction_page), 1) if item is not None
+        )
         invalid = [record.slot for record in records if not slot_start <= record.slot <= slot_end]
         if invalid:
             raise AssertionError(f"fake returned slots {invalid} outside range {slot_start}..{slot_end} token={pagination_token!r}")
         return ProviderDataPage("alchemy", "solana-mainnet", address, records,
-                                next_cursor, finality_reference="commitment=finalized")
+                                next_cursor, finality_reference="commitment=finalized",
+                                response_receipts=page_receipts)
 
 
 class SolanaAddressIngestionWorkerTests(unittest.TestCase):
@@ -101,6 +156,73 @@ class SolanaAddressIngestionWorkerTests(unittest.TestCase):
         self.ingestion_store.close()
         self.mapping_store.close()
         self.tmp.cleanup()
+
+    def test_worker_commits_solana_instruction_manifest_with_block_and_finality_evidence(self):
+        private_key = Ed25519PrivateKey.generate()
+        signer = IsolatedManifestSignerClient(
+            type("Transport", (), {"sign": lambda _self, payload: private_key.sign(payload)})(),
+            key_id="manifest-v1", authority_id="module9-owner-v1",
+            trusted_public_key=private_key.public_key(),
+        )
+        self.mapping_store.engine.event_manifest_public_keys = {"manifest-v1": private_key.public_key()}
+        self.mapping_store.engine.event_manifest_authority_id = "module9-owner-v1"
+        self.provider.emit_evidence_receipts = True
+        worker = SolanaAddressIngestionWorker(
+            self.provider, self.mapping_store, self.ingestion_store,
+            monitored_addresses={MAPPING_ID: (WALLET,)},
+            start_slots={MAPPING_ID: 300}, max_slots_per_run=5,
+            page_size=100, reorg_lookback_slots=5, retry_attempts=1,
+            sleep=lambda _: None, clock=lambda: NOW,
+            event_manifest_signer=signer,
+        )
+        summary = worker.run_once()
+        self.assertEqual(summary["events_inserted"], 1)
+        self.assertEqual(summary["page_acceptances_signed"], 1)
+        pages = self.ingestion_store.list_ingestion_pages()
+        event_page = next(
+            self.ingestion_store.get_page_acceptance_material(key, page_id)
+            for key, page_id in pages
+            if self.ingestion_store.get_page_acceptance_material(key, page_id)["page_material"]["events"]
+        )
+        manifest_dict = event_page["page_material"]["event_derivation_manifests"][0]
+        from layer1.onchain_evidence_security import SignedEventManifest, verify_signed_event_manifest
+        decoded = verify_signed_event_manifest(
+            SignedEventManifest.from_dict(manifest_dict),
+            trusted_public_keys={"manifest-v1": private_key.public_key()},
+            expected_authority_id="module9-owner-v1",
+        )
+        self.assertEqual(decoded["event_id"], f"{SIGNATURE}:outer:0")
+        self.assertEqual(decoded["mapping_record_reference"]["source_attestation_status"], "NOT_ESTABLISHED")
+
+    def test_encrypted_evidence_mode_refuses_quarantine_replay_without_original_receipt_link(self):
+        original = self.provider.fetch_solana_block_header
+        def unknown_block_time(slot):
+            header = original(slot)
+            if slot == 300:
+                header["timestamp"] = None
+            return header
+        self.provider.fetch_solana_block_header = unknown_block_time
+        first = self.worker.run_once()
+        self.assertEqual(first["quarantined_transactions"], 1)
+        pending = self.ingestion_store.list_pending_solana_quarantine(
+            "solana-mainnet", "alchemy", f"address:{WALLET}:mapping:{MAPPING_ID}", limit=10,
+        )
+        self.assertEqual(len(pending), 1)
+        self.worker.event_manifest_signer = type("Signer", (), {"sign": lambda _self, manifest: None})()
+        with self.assertRaisesRegex(ValueError, "cannot replay quarantined transactions until original response provenance is reattached"):
+            self.worker.run_once()
+        self.assertEqual(len(self.ingestion_store.list_pending_solana_quarantine(
+            "solana-mainnet", "alchemy", f"address:{WALLET}:mapping:{MAPPING_ID}", limit=10,
+        )), 1)
+
+    def test_encrypted_solana_evidence_without_manifest_signer_fails_before_page_commit(self):
+        self.provider.emit_evidence_receipts = True
+        with self.assertRaisesRegex(ValueError, "without an isolated event manifest signer"):
+            self.worker.run_once()
+        cursor_key = "alchemy:solana-mainnet:address:" + WALLET + ":mapping:" + MAPPING_ID
+        self.assertIsNone(self.ingestion_store.get_checkpoint(cursor_key))
+        self.assertEqual(self.ingestion_store.list_events("solana-mainnet"), [])
+        self.assertEqual(self.ingestion_store.list_ingestion_pages(), ())
 
     def test_rejects_oversized_opaque_pagination_token_without_advancing_checkpoint(self):
         self.provider.pages = {None: ((history(),), "x" * (4 * 1024 + 1))}

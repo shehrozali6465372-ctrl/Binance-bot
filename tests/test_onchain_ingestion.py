@@ -8,11 +8,12 @@ from layer1.onchain_ingestion import (
     NormalizedTransferEvent, OnChainFinalitySnapshot, OnChainIngestionStore,
     normalize_evm_transfer_log, normalize_bitcoin_transaction_outputs,
 )
+from layer1.onchain import OnChainAssetMapping
 from layer1.onchain_providers import (
     AlchemyReadOnlyAdapter, BitcoinAddressTransaction, EvmTokenTransferLog,
     ProviderResponseReceipt, ReadOnlyJsonRpcTransport, _ACTIVE_PAGE_RECEIPTS,
     _capture_provider_run_receipts, drain_provider_run_receipts,
-    _approved_endpoint_profile_sha256,
+    _approved_endpoint_profile_sha256, TRANSFER_EVENT_TOPIC,
 )
 
 
@@ -394,10 +395,17 @@ class OnChainIngestionStoreTests(unittest.TestCase):
             received_at="2026-11-26T12:00:00+00:00",
             endpoint_profile_sha256="ae9831d8c7fdd434108aa17b839f42f5c0ae1ce57069587a04bc0983e422252a",
             tls_peer_certificate_sha256="c" * 64,
+            evidence_object_id="d" * 64,
+            evidence_encryption_key_id="kms-key-v1",
+            request_parameters={"rpc_params": [{"fromBlock": "0x10", "toBlock": "0x20"}]},
+            request_scope="rpc:eth_getLogs",
         )
         database = os.path.join(self.tmp.name, "ingestion.sqlite3")
+        # This regression targets durable encrypted receipt persistence, not
+        # event provenance. Keep the page event-free until a signed per-event
+        # manifest is supplied by the worker integration path.
         self.store.commit_page(
-            key, {"next_block": 101}, [self.event()], expected_cursor=None,
+            key, {"next_block": 101}, [], expected_cursor=None,
             scope_identity=identity, provider_receipts=captured_batch(receipt),
         )
         self.store.close()
@@ -405,6 +413,159 @@ class OnChainIngestionStoreTests(unittest.TestCase):
         saved = self.store.list_page_receipts(key)
         self.assertEqual(len(saved), 1)
         self.assertEqual(saved[0], receipt)
+        self.assertEqual(saved[0].evidence_object_id, "d" * 64)
+        self.assertEqual(saved[0].evidence_encryption_key_id, "kms-key-v1")
+        self.assertEqual(saved[0].request_parameters, {"rpc_params": [{"fromBlock": "0x10", "toBlock": "0x20"}]})
+        self.assertEqual(saved[0].request_scope, "rpc:eth_getLogs")
+
+    def test_encrypted_evidence_event_page_without_manifest_fails_before_any_write(self):
+        event = self.event()
+        receipt = ProviderResponseReceipt(
+            sequence=1, provider="alchemy", network_id=event.network_id,
+            method="eth_getLogs", request_sha256="a" * 64,
+            response_sha256="b" * 64, response_bytes=128, http_status=200,
+            received_at="2026-11-26T12:00:00+00:00",
+            endpoint_profile_sha256=_approved_endpoint_profile_sha256("alchemy", event.network_id),
+            evidence_object_id="d" * 64, evidence_encryption_key_id="evidence-v1",
+            request_parameters={"rpc_params": []}, request_scope="rpc:eth_getLogs",
+        )
+        cursor_key = "encrypted-evidence-missing-manifest"
+        with self.assertRaisesRegex(ValueError, "require one signed derivation manifest per event"):
+            self.store.commit_page(
+                cursor_key, {"next_block": 101}, (event,), expected_cursor=None,
+                scope_identity=(event.network_id, event.provider, event.scope),
+                provider_receipts=captured_batch(receipt),
+            )
+        self.assertIsNone(self.store.get_checkpoint(cursor_key))
+        self.assertIsNone(self.store.get_event(event.event_id, event.network_id, event.provider, event.scope))
+        self.assertEqual(self.store.list_ingestion_pages(), ())
+
+    def test_signed_event_manifests_commit_atomically_and_survive_store_reopen(self):
+        from dataclasses import replace
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from layer1.onchain_evidence_security import (
+            IsolatedManifestSignerClient, build_event_derivation_manifest,
+        )
+        mapping = OnChainAssetMapping(
+            mapping_id="example-bnb-v1", asset_id="coingecko:example",
+            binance_symbol="EXAMPLE", network_id="bnb-smart-chain-mainnet",
+            network_family="EVM", chain_id="56", representation="TOKEN",
+            contract_address="0x" + "1" * 40, token_standard="ERC20", decimals=18,
+            mapping_status="VERIFIED", source_type="OFFICIAL_NETWORK",
+            source_url="https://example.invalid/token",
+            verified_at="2026-11-11T12:00:00+00:00",
+        )
+        event = replace(self.event(), finality_snapshot=OnChainFinalitySnapshot(
+            version=1, network_id="bnb-smart-chain-mainnet", status="FINALIZED",
+            reference="eth_getFinalizedHeader:verifiedValidatorNum=-3",
+        ))
+        scope = event.scope
+        profile = _approved_endpoint_profile_sha256("alchemy", event.network_id)
+        receipts = (
+            ProviderResponseReceipt(
+                sequence=1, provider="alchemy", network_id=event.network_id,
+                method="eth_getLogs", request_sha256="a" * 64,
+                response_sha256="b" * 64, response_bytes=128, http_status=200,
+                received_at="2026-11-26T12:00:00+00:00", endpoint_profile_sha256=profile,
+                evidence_object_id="d" * 64, evidence_encryption_key_id="evidence-v1",
+                request_parameters={"rpc_params": [{
+                    "fromBlock": "0x64", "toBlock": "0x6d",
+                    "address": scope.split(":", 1)[1], "topics": [TRANSFER_EVENT_TOPIC],
+                }]}, request_scope="rpc:eth_getLogs",
+            ),
+            ProviderResponseReceipt(
+                sequence=2, provider="alchemy", network_id=event.network_id,
+                method="eth_getBlockByNumber", request_sha256="c" * 64,
+                response_sha256="e" * 64, response_bytes=128, http_status=200,
+                received_at="2026-11-26T12:00:03+00:00", endpoint_profile_sha256=profile,
+                evidence_object_id="f" * 64, evidence_encryption_key_id="evidence-v1",
+                request_parameters={"rpc_params": ["0x64", False]},
+                request_scope="rpc:eth_getBlockByNumber",
+            ),
+            ProviderResponseReceipt(
+                sequence=3, provider="alchemy", network_id=event.network_id,
+                method="eth_getFinalizedHeader", request_sha256="1" * 64,
+                response_sha256="2" * 64, response_bytes=128, http_status=200,
+                received_at="2026-11-26T12:00:04+00:00", endpoint_profile_sha256=profile,
+                evidence_object_id="3" * 64, evidence_encryption_key_id="evidence-v1",
+                request_parameters={"rpc_params": [-3]},
+                request_scope="rpc:eth_getFinalizedHeader",
+            ),
+        )
+        header_locator = {"kind": "evm_block_header", "selector": {
+            "block_number": event.block_number, "block_hash": event.block_hash,
+        }}
+        field_names = {
+            "EVENT_PAYLOAD": ("from_address", "to_address", "amount_raw"),
+            "CANONICAL_HEADER": ("block_number", "block_hash", "block_time"),
+            "FINALITY": ("finality_snapshot",),
+            "TRANSACTION_IDENTITY": ("event_id", "transaction_hash", "event_index"),
+        }
+        from layer1.onchain_evidence_security import event_record_locator
+        manifest = build_event_derivation_manifest(
+            event, parser_id="evm-transfer-log", parser_version="1.0.0",
+            mapping_record=mapping, field_names_by_group=field_names,
+            receipt_bindings_by_group={
+                "EVENT_PAYLOAD": ((receipts[0], event_record_locator(event)),),
+                "CANONICAL_HEADER": ((receipts[1], header_locator),),
+                "FINALITY": ((receipts[2], {"kind": "evm_finality_checkpoint", "selector": {
+                    "network_id": event.network_id, "status": "FINALIZED",
+                    "reference": event.finality_snapshot.reference,
+                    "finalized_height": event.block_number,
+                }}),),
+                "TRANSACTION_IDENTITY": ((receipts[1], {"kind": "evm_block_transaction_identity", "selector": {
+                    "block_number": event.block_number, "block_hash": event.block_hash,
+                    "transaction_hash": event.transaction_hash, "event_index": event.event_index,
+                }}),),
+            },
+        )
+        private_key = Ed25519PrivateKey.generate()
+        class SignerTransport:
+            def sign(self, payload): return private_key.sign(payload)
+        signer = IsolatedManifestSignerClient(
+            SignerTransport(), key_id="manifest-v1", authority_id="module9-owner-v1",
+            trusted_public_key=private_key.public_key(),
+        )
+        signed = signer.sign(manifest)
+        key = "alchemy:bnb-smart-chain-mainnet:manifest-page"
+        block = {
+            "network_id": event.network_id, "provider": event.provider,
+            "scope": event.scope, "block_number": event.block_number,
+            "block_hash": event.block_hash,
+            "block_time": event.block_time,
+        }
+        self.store.commit_page(
+            key, {"next_block": event.block_number + 1}, (event,),
+            expected_cursor=None, scope_identity=(event.network_id, event.provider, event.scope),
+            canonical_blocks=(block,), provider_receipts=captured_batch(*receipts),
+            event_derivation_manifests=(signed,),
+        )
+        page_id = self.store.list_ingestion_pages()[0][1]
+        material = self.store.get_page_acceptance_material(key, page_id)
+        self.assertEqual(len(material["page_material"]["event_derivation_manifests"]), 1)
+        self.assertEqual(material["page_material"]["event_derivation_manifests"][0], signed.to_dict())
+        from layer1.onchain import OnChainIntelligenceEngine
+        page_engine_args = {
+            "freshness_limits_seconds": {event.network_id: 3600},
+            "receipt_signing_key": b"p" * 32, "receipt_key_id": "page-hmac-v1",
+        }
+        untrusted_engine = OnChainIntelligenceEngine(**page_engine_args)
+        with self.assertRaisesRegex(ValueError, "trusted event manifest public keys"):
+            untrusted_engine.sign_ingestion_page(self.store, key, page_id)
+        self.assertIsNone(self.store.get_page_acceptance(key, page_id))
+        trusted_engine = OnChainIntelligenceEngine(
+            **page_engine_args,
+            event_manifest_public_keys={"manifest-v1": private_key.public_key()},
+            event_manifest_authority_id="module9-owner-v1",
+        )
+        envelope = trusted_engine.sign_ingestion_page(self.store, key, page_id)
+        self.assertTrue(trusted_engine.verify_ingestion_page_acceptance(self.store, key, page_id))
+        self.assertFalse(untrusted_engine.verify_ingestion_page_acceptance(self.store, key, page_id))
+        self.store.close()
+        self.store = OnChainIngestionStore(os.path.join(self.tmp.name, "ingestion.sqlite3"))
+        restored = self.store.get_page_acceptance_material(key, page_id)
+        self.assertEqual(restored["page_material"]["event_derivation_manifests"][0], signed.to_dict())
+        self.assertTrue(trusted_engine.verify_ingestion_page_acceptance(self.store, key, page_id))
 
     def test_raw_provider_response_receipts_remain_bound_to_page_after_store_reopen(self):
         contract = "0x" + "3" * 40

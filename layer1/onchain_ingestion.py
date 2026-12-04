@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from .onchain_evidence_security import validate_event_manifest_page
 from .onchain_providers import (
     BitcoinAddressTransaction, EvmTokenTransferLog, SolanaAddressTransaction,
     CapturedProviderReceiptBatch, ProviderResponseReceipt, ProviderTransportError,
@@ -389,6 +390,7 @@ class OnChainIngestionStore:
                     expected_cursor: Any = _UNSET,
                     scope_identity: Any = None,
                     provider_receipts: Optional[CapturedProviderReceiptBatch] = None,
+                    event_derivation_manifests: Iterable[Any] = (),
                     provider_observations: Iterable[dict] = (),
                     solana_quarantine_records: Iterable[dict] = (),
                     solana_quarantine_replayed: Iterable[str] = (),
@@ -418,6 +420,9 @@ class OnChainIngestionStore:
             raise ValueError("provider response receipt sequence is invalid")
         if receipts and any(item.endpoint_profile_sha256 is None for item in receipts):
             raise ValueError("new provider receipts require an endpoint profile fingerprint")
+        event_manifest_payload = validate_event_manifest_page(
+            batch, receipts, tuple(event_derivation_manifests),
+        )
         if receipts and scope_identity is None:
             raise ValueError("scope_identity is required when provider receipts are supplied")
         for event in batch:
@@ -736,6 +741,8 @@ class OnChainIngestionStore:
                 "canonical_blocks": list(blocks),
                 "canonical_slots": list(slots),
             }
+            if event_manifest_payload:
+                page_material["event_derivation_manifests"] = list(event_manifest_payload)
             if quarantine_records:
                 page_material["solana_quarantine_records"] = list(quarantine_records)
             if quarantine_replayed:
@@ -937,6 +944,12 @@ class OnChainIngestionStore:
         slots = page_material.get("canonical_slots")
         if not isinstance(events, list) or not isinstance(blocks, list) or not isinstance(slots, list):
             raise ValueError("persisted normalized event or canonical evidence collections are malformed")
+        validated_manifests = validate_event_manifest_page(
+            events, receipts, page_material.get("event_derivation_manifests", ()),
+        )
+        if ("event_derivation_manifests" in page_material
+                and list(validated_manifests) != page_material["event_derivation_manifests"]):
+            raise ValueError("persisted event derivation manifest page is not canonical")
         if not blocks and not slots:
             raise ValueError("ingestion page has no canonical block/slot evidence to bind")
         if any((block.get("network_id"), block.get("provider"), block.get("scope")) != tuple(scope_identity)

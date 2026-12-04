@@ -7,7 +7,14 @@ from layer1.foundation import EligibilityDecision
 from layer1.onchain import OnChainAssetMapping, OnChainIntelligenceEngine
 from tests.onchain_test_support import MappingStoreStub
 from layer1.onchain_ingestion import OnChainIngestionStore
-from layer1.onchain_providers import EvmTokenTransferLog, ProviderDataPage, ProviderTransportError
+from layer1.onchain_providers import (
+    EvmTokenTransferLog, ProviderDataPage, ProviderTransportError,
+    ProviderResponseReceipt, _ACTIVE_PAGE_RECEIPTS, _capture_provider_run_receipts,
+    drain_provider_run_receipts, _approved_endpoint_profile_sha256,
+    TRANSFER_EVENT_TOPIC,
+)
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from layer1.onchain_evidence_security import IsolatedManifestSignerClient
 from layer1.onchain_evm_worker import EvmTransferIngestionWorker
 
 
@@ -35,24 +42,59 @@ class FakeProvider:
         self.headers = {}
         self.fail_header_once = False
         self.log_calls = []
+        self.emit_evidence_receipts = False
+
+    def _emit_receipt(self, method, params, letter):
+        if not self.emit_evidence_receipts:
+            return None
+        collector = _ACTIVE_PAGE_RECEIPTS.get()
+        if collector is None:
+            return None
+        receipt = ProviderResponseReceipt(
+            sequence=len(collector) + 1, provider="alchemy",
+            network_id="bnb-smart-chain-mainnet", method=method,
+            request_sha256=letter * 64, response_sha256=(letter.upper() * 64).lower(),
+            response_bytes=128, http_status=200,
+            received_at="2026-11-11T12:00:02+00:00",
+            endpoint_profile_sha256=_approved_endpoint_profile_sha256(
+                "alchemy", "bnb-smart-chain-mainnet",
+            ),
+            evidence_object_id=letter * 64, evidence_encryption_key_id="evidence-v1",
+            request_parameters={"rpc_params": params}, request_scope=f"rpc:{method}",
+        )
+        collector.append(receipt)
+        return receipt
 
     def fetch_bnb_finalized_height(self):
+        self._emit_receipt("eth_getFinalizedHeader", [-3], "1")
         return self.finalized_height
 
     def fetch_bnb_erc20_transfer_logs(self, contract_address, from_block, to_block):
         self.log_calls.append((contract_address, from_block, to_block))
+        finality_receipt = self._emit_receipt("eth_getFinalizedHeader", [-3], "2")
+        log_receipt = self._emit_receipt("eth_getLogs", [{
+            "fromBlock": hex(from_block), "toBlock": hex(to_block),
+            "address": contract_address, "topics": [TRANSFER_EVENT_TOPIC],
+        }], "3")
+        page_receipts = tuple(
+            replace(item, sequence=index)
+            for index, item in enumerate((finality_receipt, log_receipt), 1)
+            if item is not None
+        )
         return ProviderDataPage(
             "alchemy", "bnb-smart-chain-mainnet", contract_address,
             tuple(item for item in self.logs if from_block <= item.block_number <= to_block
                   and item.contract_address.lower() == contract_address.lower()),
             from_block=from_block, to_block=to_block, finalized_height=self.finalized_height,
             finality_reference="eth_getFinalizedHeader:verifiedValidatorNum=-3",
+            response_receipts=page_receipts,
         )
 
     def fetch_bnb_block_header(self, block_number):
         if self.fail_header_once:
             self.fail_header_once = False
             raise ProviderTransportError("TIMEOUT", "provider request timed out")
+        self._emit_receipt("eth_getBlockByNumber", [hex(block_number), False], "4")
         if block_number in self.headers:
             return self.headers[block_number]
         records = [item for item in self.logs if item.block_number == block_number]
@@ -65,6 +107,14 @@ class FakeProvider:
             "timestamp": 1794398400 + block_number,
             "transaction_hashes": transaction_hashes,
         }
+
+
+def captured_batch(*receipts):
+    @_capture_provider_run_receipts
+    def capture():
+        _ACTIVE_PAGE_RECEIPTS.get().extend(receipts)
+        return drain_provider_run_receipts()
+    return capture()
 
 
 class EvmTransferIngestionWorkerTests(unittest.TestCase):
@@ -97,6 +147,116 @@ class EvmTransferIngestionWorkerTests(unittest.TestCase):
         self.ingestion_store.close()
         self.mapping_store.close()
         self.tmp.cleanup()
+
+    def test_encrypted_evm_evidence_without_manifest_signer_fails_before_page_commit(self):
+        self.provider.emit_evidence_receipts = True
+        with self.assertRaisesRegex(ValueError, "without an isolated event manifest signer"):
+            self.worker.run_once()
+        current = mapping()
+        cursor_key = self.worker._cursor_key(current)
+        self.assertIsNone(self.ingestion_store.get_checkpoint(cursor_key))
+        self.assertEqual(self.ingestion_store.list_events(current.network_id), [])
+        self.assertEqual(self.ingestion_store.list_ingestion_pages(), ())
+
+    def test_worker_commits_and_accepts_signed_event_manifests_with_exact_mapping_context(self):
+        private_key = Ed25519PrivateKey.generate()
+        signer = IsolatedManifestSignerClient(
+            type("Transport", (), {"sign": lambda _self, payload: private_key.sign(payload)})(),
+            key_id="manifest-v1", authority_id="module9-owner-v1",
+            trusted_public_key=private_key.public_key(),
+        )
+        self.mapping_store.engine.event_manifest_public_keys = {
+            "manifest-v1": private_key.public_key(),
+        }
+        self.mapping_store.engine.event_manifest_authority_id = "module9-owner-v1"
+        self.provider.emit_evidence_receipts = True
+        worker = EvmTransferIngestionWorker(
+            self.provider, self.mapping_store, self.ingestion_store,
+            start_blocks={mapping().mapping_id: 100}, max_blocks_per_run=10,
+            reorg_lookback_blocks=2, retry_attempts=2, sleep=lambda _: None,
+            clock=lambda: datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc),
+            event_manifest_signer=signer,
+        )
+        summary = worker.run_once()
+        self.assertEqual(summary["events_inserted"], 1)
+        self.assertEqual(summary["page_acceptances_signed"], 1)
+        page = self.ingestion_store.list_ingestion_pages()[0]
+        material = self.ingestion_store.get_page_acceptance_material(page[0], page[1])
+        manifests = material["page_material"]["event_derivation_manifests"]
+        self.assertEqual(len(manifests), 1)
+        from layer1.onchain_evidence_security import SignedEventManifest, verify_signed_event_manifest
+        verified = verify_signed_event_manifest(
+            SignedEventManifest.from_dict(manifests[0]),
+            trusted_public_keys={"manifest-v1": private_key.public_key()},
+            expected_authority_id="module9-owner-v1",
+        )
+        self.assertEqual(verified["event_id"], material["page_material"]["events"][0]["event_id"])
+        self.assertEqual(
+            verified["mapping_record_reference"]["source_attestation_status"],
+            "NOT_ESTABLISHED",
+        )
+
+    def test_worker_builds_per_event_manifest_from_exact_encrypted_receipts_and_mapping(self):
+        from layer1.onchain_evidence_security import SignedEventManifest
+        event = normalize_event_for_test = __import__(
+            "layer1.onchain_ingestion", fromlist=["normalize_evm_transfer_log"]
+        ).normalize_evm_transfer_log(
+            self.provider.logs[0], asset_id=mapping().asset_id,
+            mapping_id=mapping().mapping_id, expected_contract_address=CONTRACT,
+            canonical_block_hash=BLOCK_HASH, decimals=18,
+            block_time="2026-11-11T12:00:00+00:00",
+            observed_at="2026-11-11T12:00:01+00:00",
+            scope=f"contract:{CONTRACT.lower()}",
+        )
+        from layer1.onchain_ingestion import OnChainFinalitySnapshot
+        event = replace(event, finality_snapshot=OnChainFinalitySnapshot(
+            version=1, network_id=event.network_id, status="FINALIZED",
+            reference="eth_getFinalizedHeader:verifiedValidatorNum=-3",
+        ))
+        profile = "a" * 64
+        def receipt(sequence, method, params, letter):
+            return ProviderResponseReceipt(
+                sequence=sequence, provider="alchemy", network_id=event.network_id,
+                method=method, request_sha256=letter * 64,
+                response_sha256=(letter.upper() * 64).lower(), response_bytes=128,
+                http_status=200, received_at="2026-11-11T12:00:02+00:00",
+                endpoint_profile_sha256=profile,
+                evidence_object_id=(letter * 64), evidence_encryption_key_id="evidence-v1",
+                request_parameters={"rpc_params": params}, request_scope=f"rpc:{method}",
+            )
+        finality_receipt = receipt(1, "eth_getFinalizedHeader", [-3], "b")
+        log_receipt = receipt(2, "eth_getLogs", [{
+            "fromBlock": "0x64", "toBlock": "0x6d", "address": CONTRACT,
+            "topics": [TRANSFER_EVENT_TOPIC],
+        }], "c")
+        header_receipt = receipt(3, "eth_getBlockByNumber", ["0x6d", False], "d")
+        page = ProviderDataPage(
+            "alchemy", event.network_id, CONTRACT, (self.provider.logs[0],),
+            from_block=100, to_block=109, finalized_height=109,
+            finality_reference=event.finality_snapshot.reference,
+            response_receipts=(finality_receipt, log_receipt),
+        )
+        class Signer:
+            def sign(self, manifest):
+                return SignedEventManifest(
+                    version=1, key_id="manifest-v1", authority_id="module9-owner-v1",
+                    payload=manifest.canonical_bytes, signature=b"s" * 64,
+                )
+        worker = EvmTransferIngestionWorker(
+            self.provider, self.mapping_store, self.ingestion_store,
+            start_blocks={mapping().mapping_id: 100}, max_blocks_per_run=10,
+            reorg_lookback_blocks=2, retry_attempts=2, sleep=lambda _: None,
+            clock=lambda: datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc),
+            event_manifest_signer=Signer(),
+        )
+        headers = {109: self.provider.fetch_bnb_block_header(109)}
+        manifests = worker._build_event_derivation_manifests(
+            (event,), page, captured_batch(finality_receipt, log_receipt, header_receipt),
+            headers, mapping(), 100, 109,
+        )
+        self.assertEqual(len(manifests), 1)
+        self.assertEqual(manifests[0].key_id, "manifest-v1")
+        self.assertEqual(manifests[0].authority_id, "module9-owner-v1")
 
     def test_rejects_evm_checkpoint_bound_to_different_mapping_identity(self):
         current = mapping()

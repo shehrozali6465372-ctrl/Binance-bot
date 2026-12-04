@@ -137,6 +137,79 @@ class OnChainProviderTests(unittest.TestCase):
             return FakeTransport(responses, calls, endpoint)
         return AlchemyReadOnlyAdapter("test-key", transport_factory=factory), calls
 
+    def test_alchemy_rpc_receipt_propagates_encrypted_evidence_reference(self):
+        from layer1.onchain_providers import ReadOnlyJsonRpcTransport
+        from types import SimpleNamespace
+        stored = []
+        class EvidenceStore:
+            def store(self, raw, *, identity):
+                receipt = SimpleNamespace(
+                    object_id="f" * 64, encryption_key_id="kms-key-v1",
+                    response_sha256=hashlib.sha256(raw).hexdigest(),
+                )
+                stored.append((bytes(raw), dict(identity), receipt))
+                return receipt
+        raw = b'{"jsonrpc":"2.0","id":1,"result":"0x1"}'
+        transports = []
+        def factory(endpoint, timeout):
+            transport = ReadOnlyJsonRpcTransport(
+                endpoint, timeout, opener=lambda request, timeout: FakeHttpResponse(raw),
+                max_response_bytes=1024,
+            )
+            transports.append(transport)
+            return transport
+        adapter = AlchemyReadOnlyAdapter(
+            "test-key", transport_factory=factory, evidence_store=EvidenceStore(),
+        )
+        @_capture_provider_run_receipts
+        def invoke():
+            result = adapter._call("ethereum-mainnet", "eth_chainId")
+            return result, drain_provider_run_receipts()
+        result, batch = invoke()
+        self.assertEqual(result, "0x1")
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0][1]["provider"], "alchemy")
+        self.assertEqual(stored[0][1]["network_id"], "ethereum-mainnet")
+        self.assertEqual(stored[0][1]["method"], "eth_chainId")
+        self.assertEqual(len(batch.receipts), 1)
+        self.assertEqual(batch.receipts[0].evidence_object_id, "f" * 64)
+        self.assertEqual(batch.receipts[0].evidence_encryption_key_id, "kms-key-v1")
+        self.assertEqual(batch.receipts[0].request_parameters, {"rpc_params": []})
+        self.assertEqual(batch.receipts[0].request_scope, "rpc:eth_chainId")
+        self.assertEqual(
+            stored[0][1]["request_sha256"],
+            transports[0].last_response_attestation["request_sha256"],
+        )
+
+    def test_provider_response_receipt_requires_complete_encrypted_evidence_reference(self):
+        from layer1.onchain_providers import ProviderResponseReceipt
+        base = {
+            "sequence": 1, "provider": "alchemy", "network_id": "ethereum-mainnet",
+            "method": "eth_chainId", "request_sha256": "a" * 64,
+            "response_sha256": "b" * 64, "response_bytes": 10,
+            "http_status": 200, "received_at": "2026-12-04T00:00:00+00:00",
+        }
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            ProviderResponseReceipt(**base, evidence_object_id="c" * 64)
+        valid = ProviderResponseReceipt(
+            **base, evidence_object_id="c" * 64, evidence_encryption_key_id="kms-key-v1",
+        )
+        self.assertEqual(valid.evidence_object_id, "c" * 64)
+        with self.assertRaises(ValueError):
+            ProviderResponseReceipt(**base, request_parameters={"api_key": "must-not-persist"})
+
+    def test_alchemy_fails_closed_if_configured_evidence_store_has_unsupported_transport(self):
+        class EvidenceStore:
+            def store(self, raw, *, identity):
+                raise AssertionError("unsupported transport must fail before provider call")
+        adapter = AlchemyReadOnlyAdapter(
+            "test-key", transport_factory=lambda endpoint, timeout: FakeTransport([], [], endpoint),
+            evidence_store=EvidenceStore(),
+        )
+        with self.assertRaises(ProviderTransportError) as error:
+            adapter._call("ethereum-mainnet", "eth_chainId")
+        self.assertEqual(error.exception.reason_code, "ENCRYPTED_EVIDENCE_TRANSPORT_UNSUPPORTED")
+
     def test_provider_response_receipt_requires_timezone_aware_iso_received_at(self):
         from layer1.onchain_providers import ProviderResponseReceipt
         base = {
@@ -1388,6 +1461,161 @@ class OnChainProviderTests(unittest.TestCase):
         self.assertEqual(calls[0][1]["details"], "txs")
         self.assertEqual(calls[0][1]["pageSize"], 25)
 
+    def test_alchemy_bitcoin_rest_adapter_uses_real_encrypted_evidence_store(self):
+        from types import SimpleNamespace
+        from layer1.onchain_evidence_security import EncryptedProviderEvidenceStore
+        class KeyProvider:
+            active_key_id = "test-kms-key"
+            def get_key(self, key_id):
+                return b"K" * 32 if key_id == self.active_key_id else None
+        class ObjectStore:
+            def __init__(self): self.objects = {}
+            def put_if_absent(self, object_id, payload):
+                if object_id in self.objects: return False
+                self.objects[object_id] = bytes(payload); return True
+            def get(self, object_id): return self.objects[object_id]
+        class ObservedStore:
+            def __init__(self, inner): self.inner, self.calls = inner, []
+            def store(self, raw, *, identity):
+                receipt = self.inner.store(raw, identity=identity)
+                self.calls.append((bytes(raw), dict(identity), receipt))
+                return receipt
+        raw = json.dumps({
+            "address": "1BoatSLRHtKNngkdXEeobR76b53LETtpyT", "page": 1,
+            "totalPages": 1, "txs": [],
+        }, separators=(",", ":")).encode()
+        objects = ObjectStore()
+        encrypted = EncryptedProviderEvidenceStore(KeyProvider(), objects, max_response_bytes=4096)
+        observed = ObservedStore(encrypted)
+        adapter = AlchemyReadOnlyAdapter(
+            "test-key", max_response_bytes=4096, evidence_store=observed,
+            transport_factory=lambda endpoint, timeout: ReadOnlyJsonRpcTransport(
+                endpoint, timeout, opener=lambda request, timeout: FakeHttpResponse(raw),
+                max_response_bytes=4096,
+            ),
+        )
+        page = adapter.fetch_bitcoin_address_transactions("1BoatSLRHtKNngkdXEeobR76b53LETtpyT")
+        self.assertEqual(len(page.response_receipts), 1)
+        receipt = page.response_receipts[0]
+        self.assertEqual(receipt.evidence_object_id, observed.calls[0][2].object_id)
+        self.assertEqual(receipt.evidence_encryption_key_id, "test-kms-key")
+        self.assertEqual(observed.calls[0][1]["method"], "GET api/v2/address")
+        self.assertEqual(receipt.request_scope, "bitcoin-address-page")
+        self.assertEqual(receipt.request_parameters, {
+            "address": "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
+            "query": {"page": 1, "pageSize": 1000, "details": "txs"},
+        })
+        ciphertext = objects.get(receipt.evidence_object_id)
+        self.assertNotIn(raw, ciphertext)
+        self.assertEqual(encrypted.load(observed.calls[0][2], identity=observed.calls[0][1]), raw)
+
+    def test_chainstack_xrpl_adapter_uses_real_encrypted_evidence_store(self):
+        from layer1.onchain_evidence_security import EncryptedProviderEvidenceStore
+        class KeyProvider:
+            active_key_id = "xrpl-test-key"
+            def get_key(self, key_id): return b"X" * 32 if key_id == self.active_key_id else None
+        class ObjectStore:
+            def __init__(self): self.objects = {}
+            def put_if_absent(self, object_id, payload):
+                if object_id in self.objects: return False
+                self.objects[object_id] = bytes(payload); return True
+            def get(self, object_id): return self.objects[object_id]
+        class ObservedStore:
+            def __init__(self, inner): self.inner, self.calls = inner, []
+            def store(self, raw, *, identity):
+                receipt = self.inner.store(raw, identity=identity)
+                self.calls.append((bytes(raw), dict(identity), receipt))
+                return receipt
+        payload = {
+            "jsonrpc": "2.0", "id": 1, "result": {
+                "account": "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w", "validated": True,
+                "ledger_index_min": 100, "ledger_index_max": 100,
+                "transactions": [], "marker": None,
+            },
+        }
+        raw = json.dumps(payload, separators=(",", ":")).encode()
+        objects = ObjectStore()
+        encrypted = EncryptedProviderEvidenceStore(KeyProvider(), objects, max_response_bytes=4096)
+        observed = ObservedStore(encrypted)
+        adapter = ChainstackXrplReadOnlyAdapter(
+            "https://xrpl-mainnet.core.chainstack.com/redacted-key",
+            max_response_bytes=4096, evidence_store=observed,
+            transport_factory=lambda endpoint, timeout: ReadOnlyJsonRpcTransport(
+                endpoint, timeout, request_style="xrpl",
+                opener=lambda request, timeout: FakeHttpResponse(raw), max_response_bytes=4096,
+            ),
+        )
+        page = adapter.fetch_account_transactions(
+            "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w", 100, 100, limit=10,
+        )
+        receipt = page.response_receipts[0]
+        self.assertEqual(receipt.evidence_object_id, observed.calls[0][2].object_id)
+        self.assertEqual(receipt.evidence_encryption_key_id, "xrpl-test-key")
+        self.assertEqual(observed.calls[0][1]["provider"], "chainstack")
+        self.assertEqual(observed.calls[0][1]["method"], "account_tx")
+        self.assertEqual(receipt.request_scope, "account-transactions")
+        self.assertEqual(receipt.request_parameters, {
+            "account": "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w",
+            "ledger_index_min": 100, "ledger_index_max": 100, "limit": 10,
+            "forward": False, "binary": False, "api_version": 2,
+        })
+        self.assertNotIn(raw, objects.get(receipt.evidence_object_id))
+        self.assertEqual(encrypted.load(observed.calls[0][2], identity=observed.calls[0][1]), raw)
+
+    def test_chainstack_xrpl_account_tx_propagates_encrypted_evidence_reference(self):
+        from types import SimpleNamespace
+        stored = []
+        class EvidenceStore:
+            def store(self, raw, *, identity):
+                stored.append((bytes(raw), dict(identity)))
+                return SimpleNamespace(
+                    object_id="d" * 64, encryption_key_id="kms-key-v2",
+                    response_sha256=hashlib.sha256(raw).hexdigest(),
+                )
+        class EvidenceAwareFakeTransport(FakeTransport):
+            def configure_encrypted_evidence_capture(self, store, factory):
+                self.evidence_store, self.identity_factory = store, factory
+            def call(self, method, params=None):
+                result = super().call(method, params)
+                attestation = self.last_response_attestation
+                raw = json.dumps(self.responses[0] if self.responses else result, sort_keys=True).encode()
+                identity = self.identity_factory(attestation)
+                self.last_encrypted_evidence_receipt = self.evidence_store.store(raw, identity=identity)
+                return result
+        calls = []
+        response = {
+            "account": "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w", "validated": True,
+            "ledger_index_min": 100, "ledger_index_max": 100,
+            "transactions": [], "marker": None,
+        }
+        adapter = ChainstackXrplReadOnlyAdapter(
+            "https://xrpl-mainnet.core.chainstack.com/redacted-key",
+            transport_factory=lambda endpoint, timeout: EvidenceAwareFakeTransport([response], calls, endpoint),
+            evidence_store=EvidenceStore(),
+        )
+        page = adapter.fetch_account_transactions(
+            "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w", 100, 100, limit=10,
+        )
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0][1]["provider"], "chainstack")
+        self.assertEqual(stored[0][1]["network_id"], "xrpl-mainnet")
+        self.assertEqual(stored[0][1]["method"], "account_tx")
+        self.assertEqual(page.response_receipts[0].evidence_object_id, "d" * 64)
+        self.assertEqual(page.response_receipts[0].evidence_encryption_key_id, "kms-key-v2")
+
+    def test_chainstack_xrpl_rejects_evidence_store_when_transport_cannot_enforce_capture(self):
+        class EvidenceStore:
+            def store(self, raw, *, identity):
+                raise AssertionError("unsupported transport must fail before request")
+        adapter = ChainstackXrplReadOnlyAdapter(
+            "https://xrpl-mainnet.core.chainstack.com/redacted-key",
+            transport_factory=lambda endpoint, timeout: FakeTransport([{}], [], endpoint),
+            evidence_store=EvidenceStore(),
+        )
+        with self.assertRaises(ProviderTransportError) as error:
+            adapter.fetch_ledger_header(100)
+        self.assertEqual(error.exception.reason_code, "ENCRYPTED_EVIDENCE_TRANSPORT_UNSUPPORTED")
+
     def test_xrpl_account_tx_uses_fixed_validated_ledger_range_and_opaque_marker(self):
         calls = []
         def factory(endpoint, timeout):
@@ -2076,6 +2304,90 @@ class OnChainProviderTests(unittest.TestCase):
         with self.assertRaises(ProviderTransportError) as error:
             adapter.fetch_account_transactions(account, 100, 200, limit=1)
         self.assertEqual(error.exception.reason_code, "PAGE_LIMIT_EXCEEDED")
+
+
+    def test_transport_encrypted_evidence_capture_binds_exact_transport_request_and_valid_response(self):
+        stored = []
+        class EvidenceStore:
+            def store(self, raw, *, identity):
+                from types import SimpleNamespace
+                receipt = SimpleNamespace(
+                    object_id="evidence-object-1", encryption_key_id="kms-key-v1",
+                    response_sha256=hashlib.sha256(raw).hexdigest(),
+                )
+                stored.append((bytes(raw), dict(identity), receipt))
+                return receipt
+        raw = b'{"jsonrpc":"2.0","id":1,"result":"0x1"}'
+        transport = ReadOnlyJsonRpcTransport(
+            "https://provider.example/v2/key", opener=lambda request, timeout: FakeHttpResponse(raw),
+            max_response_bytes=1024, evidence_store=EvidenceStore(),
+            evidence_identity_factory=lambda attestation: {
+                "provider": "alchemy", "network_id": "ethereum-mainnet",
+                "method": "eth_chainId", "scope": "chain-head",
+                "request_sha256": attestation["request_sha256"],
+            },
+        )
+        self.assertEqual(transport.call("eth_chainId"), "0x1")
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0][0], raw)
+        self.assertEqual(stored[0][1]["request_sha256"], transport.last_response_attestation["request_sha256"])
+        self.assertEqual(transport.last_encrypted_evidence_receipt, stored[0][2])
+
+    def test_transport_does_not_store_evidence_for_invalid_rpc_envelope(self):
+        stored = []
+        class EvidenceStore:
+            def store(self, raw, *, identity):
+                stored.append(bytes(raw))
+                return object()
+        transport = ReadOnlyJsonRpcTransport(
+            "https://provider.example/v2/key",
+            opener=lambda request, timeout: FakeHttpResponse(b'{"jsonrpc":"2.0","id":99,"result":"0x1"}'),
+            max_response_bytes=1024, evidence_store=EvidenceStore(),
+            evidence_identity_factory=lambda attestation: {
+                "provider": "alchemy", "network_id": "ethereum-mainnet",
+                "method": "eth_chainId", "scope": "chain-head",
+                "request_sha256": attestation["request_sha256"],
+            },
+        )
+        with self.assertRaises(ProviderTransportError):
+            transport.call("eth_chainId")
+        self.assertEqual(stored, [])
+
+    def test_transport_fails_closed_when_encrypted_evidence_write_fails(self):
+        class BrokenEvidenceStore:
+            def store(self, raw, *, identity):
+                raise OSError("object store unavailable")
+        transport = ReadOnlyJsonRpcTransport(
+            "https://provider.example/v2/key",
+            opener=lambda request, timeout: FakeHttpResponse(b'{"jsonrpc":"2.0","id":1,"result":"0x1"}'),
+            max_response_bytes=1024, evidence_store=BrokenEvidenceStore(),
+            evidence_identity_factory=lambda attestation: {
+                "provider": "alchemy", "network_id": "ethereum-mainnet",
+                "method": "eth_chainId", "scope": "chain-head",
+                "request_sha256": attestation["request_sha256"],
+            },
+        )
+        with self.assertRaises(ProviderTransportError) as error:
+            transport.call("eth_chainId")
+        self.assertEqual(error.exception.reason_code, "ENCRYPTED_EVIDENCE_WRITE_FAILED")
+        self.assertIsNone(transport.last_encrypted_evidence_receipt)
+
+    def test_transport_rejects_evidence_identity_that_does_not_bind_request_digest(self):
+        class EvidenceStore:
+            def store(self, raw, *, identity):
+                raise AssertionError("must reject identity before object-store write")
+        transport = ReadOnlyJsonRpcTransport(
+            "https://provider.example/v2/key",
+            opener=lambda request, timeout: FakeHttpResponse(b'{"jsonrpc":"2.0","id":1,"result":"0x1"}'),
+            max_response_bytes=1024, evidence_store=EvidenceStore(),
+            evidence_identity_factory=lambda attestation: {
+                "provider": "alchemy", "network_id": "ethereum-mainnet",
+                "method": "eth_chainId", "scope": "chain-head", "request_sha256": "0" * 64,
+            },
+        )
+        with self.assertRaises(ProviderTransportError) as error:
+            transport.call("eth_chainId")
+        self.assertEqual(error.exception.reason_code, "ENCRYPTED_EVIDENCE_WRITE_FAILED")
 
 
 if __name__ == "__main__":

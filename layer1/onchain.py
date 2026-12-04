@@ -198,7 +198,9 @@ class OnChainIntelligenceEngine:
     def __init__(self, freshness_limits_seconds: Optional[Mapping[str, int]] = None,
                  minimum_confirmations_by_network: Optional[Mapping[str, int]] = None,
                  receipt_signing_key: Optional[bytes] = None, receipt_key_id: str = "",
-                 require_source_attestation: bool = False):
+                 require_source_attestation: bool = False,
+                 event_manifest_public_keys: Optional[Mapping[str, object]] = None,
+                 event_manifest_authority_id: str = ""):
         if receipt_signing_key is not None and (not isinstance(receipt_signing_key, bytes) or len(receipt_signing_key) < 32):
             raise ValueError("on-chain receipt signing key must contain at least 32 bytes")
         if receipt_signing_key is not None and (not isinstance(receipt_key_id, str) or not receipt_key_id.strip()):
@@ -213,6 +215,19 @@ class OnChainIntelligenceEngine:
         self.trusted_receipt_key_ids = (
             frozenset({self.receipt_key_id}) if receipt_signing_key is not None else frozenset()
         )
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+        event_keys = dict(event_manifest_public_keys or {})
+        for key_id, public_key in event_keys.items():
+            if (not isinstance(key_id, str) or re.fullmatch(r"[A-Za-z0-9._-]{1,128}", key_id) is None
+                    or not isinstance(public_key, Ed25519PublicKey)):
+                raise ValueError("event manifest trusted public-key map is invalid")
+        if event_keys and (not isinstance(event_manifest_authority_id, str)
+                           or re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", event_manifest_authority_id) is None):
+            raise ValueError("event manifest authority ID is required with trusted public keys")
+        if not event_keys and event_manifest_authority_id:
+            raise ValueError("event manifest authority ID cannot be set without trusted public keys")
+        self.event_manifest_public_keys = event_keys
+        self.event_manifest_authority_id = event_manifest_authority_id
         limits = dict(freshness_limits_seconds or {})
         for network_id, seconds in limits.items():
             if network_id not in NETWORK_METADATA:
@@ -243,6 +258,8 @@ class OnChainIntelligenceEngine:
         trusted key configuration raises rather than silently selecting a key.
         """
         config = load_onchain_receipt_config_from_env()
+        from .onchain_event_manifest_config import load_onchain_event_manifest_trust_config_from_env
+        event_trust = load_onchain_event_manifest_trust_config_from_env()
         engine = cls(
             freshness_limits_seconds=freshness_limits_seconds,
             minimum_confirmations_by_network=minimum_confirmations_by_network,
@@ -252,6 +269,9 @@ class OnChainIntelligenceEngine:
             # arbitrary HTTPS URLs as source authority. No exact host/path
             # contracts have been approved or implemented yet.
             require_source_attestation=True,
+            event_manifest_public_keys={key_id: event_trust.public_keys[key_id]
+                                        for key_id in event_trust.trusted_key_ids},
+            event_manifest_authority_id=event_trust.authority_id,
         )
         engine.receipt_verification_keys = dict(config.keyring)
         engine.trusted_receipt_key_ids = config.trusted_key_ids
@@ -307,6 +327,10 @@ class OnChainIntelligenceEngine:
                 or self.receipt_key_id not in self.trusted_receipt_key_ids):
             raise ValueError("trusted ingestion page signing is not configured")
         material = ingestion_store.get_page_acceptance_material(cursor_key, page_id)
+        from .onchain_evidence_security import verify_page_event_manifests
+        verify_page_event_manifests(
+            material, self.event_manifest_public_keys, self.event_manifest_authority_id,
+        )
         payload = self._ingestion_page_acceptance_payload(material, self.receipt_key_id)
         payload_json = self._canonical_receipt_json(payload).decode("utf-8")
         payload_sha256 = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
@@ -363,6 +387,10 @@ class OnChainIntelligenceEngine:
         try:
             self._require_ingestion_store(ingestion_store)
             material = ingestion_store.get_page_acceptance_material(cursor_key, page_id)
+            from .onchain_evidence_security import verify_page_event_manifests
+            verify_page_event_manifests(
+                material, self.event_manifest_public_keys, self.event_manifest_authority_id,
+            )
             envelope = ingestion_store.get_page_acceptance(cursor_key, page_id)
             if not isinstance(envelope, dict):
                 return False

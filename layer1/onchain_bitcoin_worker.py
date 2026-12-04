@@ -12,6 +12,9 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from .onchain import OnChainAssetMapping
+from .onchain_evidence_security import (
+    build_event_derivation_manifest, event_record_locator, SignedEventManifest,
+)
 from .onchain_ingestion import OnChainFinalitySnapshot, normalize_bitcoin_transaction_outputs
 from .onchain_providers import (
     BitcoinAddressTransaction, ProviderTransportError, retry_provider_operation,
@@ -46,6 +49,7 @@ class BitcoinAddressIngestionWorker(OnChainWorkerBudgetMixin):
         max_scopes_per_run: int | None = None,
         max_provider_requests_per_run: int | None = None,
         max_runtime_seconds: float | None = None,
+        event_manifest_signer=None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -94,6 +98,9 @@ class BitcoinAddressIngestionWorker(OnChainWorkerBudgetMixin):
         self.minimum_confirmations = minimum_confirmations
         self.max_blocks_per_run, self.page_size = max_blocks_per_run, page_size
         self.reorg_lookback_blocks, self.retry_attempts = reorg_lookback_blocks, retry_attempts
+        if event_manifest_signer is not None and not callable(getattr(event_manifest_signer, "sign", None)):
+            raise ValueError("event manifest signer must expose a sign(manifest) client")
+        self.event_manifest_signer = event_manifest_signer
         self.sleep, self.clock = sleep, clock
 
     def _retry(self, operation):
@@ -146,6 +153,137 @@ class BitcoinAddressIngestionWorker(OnChainWorkerBudgetMixin):
                 if earliest is None:
                     earliest = height
         return tombstoned, earliest, detected
+
+    @staticmethod
+    def _receipt_rpc_params(receipt):
+        parameters = getattr(receipt, "request_parameters", None)
+        if not isinstance(parameters, dict):
+            return None
+        values = parameters.get("rpc_params")
+        return values if isinstance(values, list) else None
+
+    def _build_event_derivation_manifests(
+        self, events, page, receipt_batch, mapping, address, range_start, range_end, tip,
+    ):
+        """Bind each Bitcoin output to its tx detail, address history, headers and confirmation tip."""
+        receipts = tuple(getattr(receipt_batch, "receipts", ()) or ())
+        if not events:
+            return ()
+        has_encrypted_evidence = any(
+            getattr(receipt, "evidence_object_id", None)
+            or getattr(receipt, "evidence_encryption_key_id", None)
+            for receipt in receipts
+        )
+        if not has_encrypted_evidence and self.event_manifest_signer is None:
+            return ()
+        if self.event_manifest_signer is None:
+            raise ValueError("encrypted Bitcoin evidence cannot be committed without an isolated event manifest signer")
+
+        def unique_receipt(candidates, label):
+            matches = tuple(candidates)
+            if len(matches) != 1:
+                raise ValueError(f"Bitcoin event provenance requires exactly one {label} receipt")
+            return matches[0]
+
+        page_receipts = tuple(getattr(page, "response_receipts", ()) or ())
+        address_receipt = unique_receipt((
+            receipt for receipt in page_receipts
+            if getattr(receipt, "method", None) == "GET api/v2/address"
+            and isinstance(getattr(receipt, "request_parameters", None), dict)
+            and receipt.request_parameters.get("address") == address
+            and isinstance(receipt.request_parameters.get("query"), dict)
+            and receipt.request_parameters["query"].get("page") == getattr(page, "page_number", None)
+            and receipt.request_parameters["query"].get("from") == range_start
+            and receipt.request_parameters["query"].get("to") == range_end
+            and receipt.request_parameters["query"].get("details") == "txs"
+        ), "exact monitored-address history page")
+        tip_receipt = unique_receipt((
+            receipt for receipt in receipts
+            if getattr(receipt, "method", None) == "getblockcount"
+            and self._receipt_rpc_params(receipt) == []
+        ), "Bitcoin tip-height")
+        if isinstance(tip, bool) or not isinstance(tip, int) or tip <= 0:
+            raise ValueError("Bitcoin event provenance requires the exact positive captured tip height")
+        field_names = {
+            "EVENT_PAYLOAD": ("from_addresses", "from_addresses_complete", "to_address", "amount_raw", "event_index"),
+            "CANONICAL_HEADER": ("block_number", "block_hash", "block_time"),
+            "FINALITY": ("finality_snapshot",),
+            "TRANSACTION_IDENTITY": ("event_id", "transaction_hash", "event_index"),
+        }
+        history_records = tuple(getattr(page, "records", ()) or ())
+        manifests = []
+        for event in events:
+            history_matches = tuple(
+                record for record in history_records
+                if getattr(record, "txid", "").lower() == event.transaction_hash.lower()
+                and getattr(record, "block_height", None) == event.block_number
+                and str(getattr(record, "block_hash", "")).lower() == event.block_hash.lower()
+            )
+            if len(history_matches) != 1:
+                raise ValueError("Bitcoin event is not uniquely bound to its exact address-history transaction")
+            history = history_matches[0]
+            confirmations = history.confirmations
+            if (isinstance(confirmations, bool) or not isinstance(confirmations, int)
+                    or confirmations < self.minimum_confirmations
+                    or tip - event.block_number + 1 < self.minimum_confirmations):
+                raise ValueError("Bitcoin event confirmation evidence is below the configured threshold")
+            detail_receipt = unique_receipt((
+                receipt for receipt in receipts
+                if getattr(receipt, "method", None) == "GET api/v2/tx"
+                and isinstance(getattr(receipt, "request_parameters", None), dict)
+                and receipt.request_parameters.get("txid", "").lower() == event.transaction_hash.lower()
+                and receipt.request_parameters.get("query") == {"spending": "false"}
+            ), f"transaction detail for {event.transaction_hash}")
+            block_hash_receipt = unique_receipt((
+                receipt for receipt in receipts
+                if getattr(receipt, "method", None) == "getblockhash"
+                and self._receipt_rpc_params(receipt) == [event.block_number]
+            ), f"canonical block hash at height {event.block_number}")
+            block_header_receipt = unique_receipt((
+                receipt for receipt in receipts
+                if getattr(receipt, "method", None) == "getblockheader"
+                and (params := self._receipt_rpc_params(receipt)) is not None
+                and len(params) == 2 and str(params[0]).lower() == event.block_hash.lower()
+                and params[1] is True
+            ), f"canonical block header at height {event.block_number}")
+            if event.finality_snapshot is None or event.finality_snapshot.reference != (
+                f"confirmations-policy:min={self.minimum_confirmations}"
+            ):
+                raise ValueError("Bitcoin event finality snapshot does not match the active confirmation policy")
+            bindings = {
+                "EVENT_PAYLOAD": ((detail_receipt, event_record_locator(event)),),
+                "CANONICAL_HEADER": (
+                    (block_hash_receipt, {"kind": "bitcoin_block_hash", "selector": {
+                        "height": event.block_number, "block_hash": event.block_hash.lower(),
+                    }}),
+                    (block_header_receipt, {"kind": "bitcoin_block_header", "selector": {
+                        "height": event.block_number, "block_hash": event.block_hash.lower(),
+                    }}),
+                ),
+                "FINALITY": ((tip_receipt, {"kind": "bitcoin_confirmation_tip", "selector": {
+                    "network_id": "bitcoin-mainnet", "status": "CONFIRMED",
+                    "tip_height": tip, "minimum_confirmations": self.minimum_confirmations,
+                }}),),
+                "TRANSACTION_IDENTITY": ((address_receipt, {
+                    "kind": "bitcoin_address_history_transaction", "selector": {
+                        "address": address, "txid": event.transaction_hash.lower(),
+                        "block_height": event.block_number, "block_hash": event.block_hash.lower(),
+                        "confirmations": confirmations,
+                    },
+                }),),
+            }
+            manifest = build_event_derivation_manifest(
+                event, parser_id="bitcoin-utxo-output", parser_version="1.0.0",
+                mapping_record=mapping, field_names_by_group=field_names,
+                receipt_bindings_by_group=bindings,
+            )
+            signed = self.event_manifest_signer.sign(manifest)
+            if (not isinstance(signed, SignedEventManifest)
+                    or signed.payload != manifest.canonical_bytes
+                    or len(signed.signature) != 64):
+                raise ValueError("isolated signer returned an invalid or mismatched Bitcoin event manifest")
+            manifests.append(signed)
+        return tuple(manifests)
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
         self._check_worker_runtime_budget()
@@ -401,11 +539,17 @@ class BitcoinAddressIngestionWorker(OnChainWorkerBudgetMixin):
                     "block_number": height, "block_hash": header["hash"].lower(),
                     "block_time": datetime.fromtimestamp(header["timestamp"], timezone.utc).isoformat(),
                 } for height, header in headers.items())
+                receipt_batch = drain_provider_run_receipts()
+                event_manifests = self._build_event_derivation_manifests(
+                    normalized, page, receipt_batch, mapping, address,
+                    range_start, range_end, tip,
+                )
                 committed = self.ingestion_store.commit_page(
                     cursor_key, next_cursor, normalized, allow_recanonicalized=True,
                     canonical_blocks=blocks, expected_cursor=cursor,
                     scope_identity=("bitcoin-mainnet", "alchemy", scope),
-                    provider_receipts=drain_provider_run_receipts())
+                    provider_receipts=receipt_batch,
+                    event_derivation_manifests=event_manifests)
                 cursor = next_cursor
                 summary["events_inserted"] += committed["inserted"]
                 summary["duplicates"] += committed["duplicates"]

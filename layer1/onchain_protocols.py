@@ -63,6 +63,7 @@ class OnChainIngestionStoreProtocol(Protocol):
         canonical_blocks: Iterable[dict] = (),
         canonical_slots: Iterable[dict] = (),
         provider_receipts: Optional[CapturedProviderReceiptBatch] = None,
+        event_derivation_manifests: Iterable[Any] = (),
         provider_observations: Iterable[dict] = (),
         solana_quarantine_records: Iterable[dict] = (),
         solana_quarantine_replayed: Iterable[str] = (),

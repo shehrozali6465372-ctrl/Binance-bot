@@ -1,7 +1,10 @@
 import os
 import tempfile
 import unittest
+import hashlib
+import json
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 
 from layer1.foundation import EligibilityDecision
 from layer1.onchain import OnChainAssetMapping, OnChainIntelligenceEngine
@@ -10,8 +13,11 @@ from layer1.onchain_ingestion import OnChainIngestionStore
 from layer1.onchain_providers import (
     BitcoinAddressTransaction, ProviderDataPage, ProviderTransportError,
     ProviderResponseReceipt, _ACTIVE_PAGE_RECEIPTS, _approved_endpoint_profile_sha256,
+    _capture_provider_run_receipts, drain_provider_run_receipts,
 )
 from layer1.onchain_bitcoin_worker import BitcoinAddressIngestionWorker
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from layer1.onchain_evidence_security import IsolatedManifestSignerClient
 
 ADDRESS = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT"
 TXID = "a" * 64
@@ -33,6 +39,14 @@ def transaction(record):
     }
 
 
+def captured_batch(*receipts):
+    @_capture_provider_run_receipts
+    def capture():
+        _ACTIVE_PAGE_RECEIPTS.get().extend(receipts)
+        return drain_provider_run_receipts()
+    return capture()
+
+
 class FakeBitcoinProvider:
     def __init__(self):
         self.tip = 110
@@ -42,29 +56,77 @@ class FakeBitcoinProvider:
         self.fail_txid_once = None
         self.history_calls = []
         self.detail_calls = []
+        self.emit_evidence_receipts = False
+
+    def _emit_receipt(self, method, params, scope, seed):
+        if not self.emit_evidence_receipts:
+            return None
+        collector = _ACTIVE_PAGE_RECEIPTS.get()
+        if collector is None:
+            return None
+        canonical = json.dumps(params, sort_keys=True, separators=(",", ":")).encode()
+        digest = hashlib.sha256(seed.encode() + canonical).hexdigest()
+        receipt = ProviderResponseReceipt(
+            sequence=len(collector) + 1, provider="alchemy", network_id="bitcoin-mainnet",
+            method=method, request_sha256=hashlib.sha256(("request:" + digest).encode()).hexdigest(),
+            response_sha256=hashlib.sha256(("response:" + digest).encode()).hexdigest(),
+            response_bytes=128, http_status=200,
+            received_at="2026-12-04T00:00:02+00:00",
+            endpoint_profile_sha256=_approved_endpoint_profile_sha256("alchemy", "bitcoin-mainnet"),
+            evidence_object_id=digest, evidence_encryption_key_id="evidence-v1",
+            request_parameters=params, request_scope=scope,
+        )
+        collector.append(receipt)
+        return receipt
 
     def fetch_bitcoin_tip_height(self):
+        self._emit_receipt("getblockcount", {"rpc_params": []}, "rpc:getblockcount", "tip")
         return self.tip
 
     def fetch_bitcoin_block_header(self, height):
+        block_hash_receipt = self._emit_receipt(
+            "getblockhash", {"rpc_params": [height]}, "rpc:getblockhash", f"hash:{height}",
+        )
         if height in self.headers:
-            return self.headers[height]
-        previous = self.headers.get(height - 1)
-        previous_block_hash = previous["hash"] if previous is not None else HASH
-        return {
-            "number": height, "hash": HASH,
-            "previous_block_hash": previous_block_hash,
-            "timestamp": int(NOW.timestamp()) - (110 - height) * 60,
-        }
+            header = self.headers[height]
+            block_hash = header["hash"]
+        else:
+            block_hash = (HASH if height == 100 else f"{height:064x}") if self.emit_evidence_receipts else HASH
+            previous = self.headers.get(height - 1)
+            previous_block_hash = previous["hash"] if previous is not None else HASH
+            header = {
+                "number": height, "hash": block_hash,
+                "previous_block_hash": previous_block_hash,
+                "timestamp": int(NOW.timestamp()) - (110 - height) * 60,
+            }
+            if self.emit_evidence_receipts:
+                self.headers[height] = header
+        self._emit_receipt(
+            "getblockheader", {"rpc_params": [block_hash, True]},
+            "rpc:getblockheader", f"header:{height}",
+        )
+        return header
 
     def fetch_bitcoin_address_transactions(self, address, page, page_size, from_height, to_height):
         self.history_calls.append((address, page, from_height, to_height))
         records, total = self.pages.get(page, ((), 0))
+        receipt = self._emit_receipt(
+            "GET api/v2/address", {"address": address, "query": {
+                "page": page, "pageSize": page_size, "details": "txs",
+                "from": from_height, "to": to_height,
+            }}, "bitcoin-address-page", f"address:{address}:{page}",
+        )
+        page_receipts = (replace(receipt, sequence=1),) if receipt is not None else ()
         return ProviderDataPage("alchemy", "bitcoin-mainnet", address, tuple(records),
-                                page + 1 if page < total else None, page, total)
+                                page + 1 if page < total else None, page, total,
+                                response_receipts=page_receipts)
 
     def fetch_bitcoin_transaction(self, txid):
         self.detail_calls.append(txid)
+        self._emit_receipt(
+            "GET api/v2/tx", {"txid": txid.lower(), "query": {"spending": "false"}},
+            "bitcoin-transaction", f"tx:{txid}",
+        )
         if self.fail_txid_once == txid:
             self.fail_txid_once = None
             raise ProviderTransportError("TIMEOUT", "temporary timeout")
@@ -101,6 +163,62 @@ class BitcoinAddressIngestionWorkerTests(unittest.TestCase):
         self.ingestion_store.close()
         self.mapping_store.close()
         self.tmp.cleanup()
+
+    def test_worker_commits_bitcoin_event_manifest_from_exact_utxo_evidence_and_tip(self):
+        private_key = Ed25519PrivateKey.generate()
+        signer = IsolatedManifestSignerClient(
+            type("Transport", (), {"sign": lambda _self, payload: private_key.sign(payload)})(),
+            key_id="manifest-v1", authority_id="module9-owner-v1",
+            trusted_public_key=private_key.public_key(),
+        )
+        self.mapping_store.engine.event_manifest_public_keys = {"manifest-v1": private_key.public_key()}
+        self.mapping_store.engine.event_manifest_authority_id = "module9-owner-v1"
+        self.provider.emit_evidence_receipts = True
+        self.provider.headers[98] = {
+            "number": 98, "hash": f"{98:064x}",
+            "previous_block_hash": f"{97:064x}",
+            "timestamp": int(NOW.timestamp()) - (110 - 98) * 60,
+        }
+        worker = BitcoinAddressIngestionWorker(
+            self.provider, self.mapping_store, self.ingestion_store,
+            monitored_addresses={self.mapping.mapping_id: (ADDRESS,)},
+            start_blocks={self.mapping.mapping_id: 99}, minimum_confirmations=6,
+            max_blocks_per_run=5, page_size=1, reorg_lookback_blocks=2,
+            retry_attempts=1, sleep=lambda _: None, clock=lambda: NOW,
+            event_manifest_signer=signer,
+        )
+        summary = worker.run_once()
+        self.assertEqual(summary["events_inserted"], 1)
+        self.assertEqual(summary["page_acceptances_signed"], 1)
+        pages = self.ingestion_store.list_ingestion_pages()
+        event_page = next(
+            self.ingestion_store.get_page_acceptance_material(key, page_id)
+            for key, page_id in pages
+            if self.ingestion_store.get_page_acceptance_material(key, page_id)["page_material"]["events"]
+        )
+        manifest_dict = event_page["page_material"]["event_derivation_manifests"][0]
+        from layer1.onchain_evidence_security import SignedEventManifest, verify_signed_event_manifest
+        decoded = verify_signed_event_manifest(
+            SignedEventManifest.from_dict(manifest_dict),
+            trusted_public_keys={"manifest-v1": private_key.public_key()},
+            expected_authority_id="module9-owner-v1",
+        )
+        self.assertEqual(decoded["event_id"], f"{TXID}:0")
+        self.assertEqual(decoded["mapping_record_reference"]["source_attestation_status"], "NOT_ESTABLISHED")
+
+    def test_encrypted_bitcoin_evidence_without_manifest_signer_fails_before_page_commit(self):
+        self.provider.emit_evidence_receipts = True
+        self.provider.headers[98] = {
+            "number": 98, "hash": f"{98:064x}",
+            "previous_block_hash": f"{97:064x}",
+            "timestamp": int(NOW.timestamp()) - (110 - 98) * 60,
+        }
+        with self.assertRaisesRegex(ValueError, "without an isolated event manifest signer"):
+            self.worker.run_once()
+        cursor_key = "alchemy:bitcoin-mainnet:address:" + ADDRESS
+        self.assertIsNone(self.ingestion_store.get_checkpoint(cursor_key))
+        self.assertEqual(self.ingestion_store.list_events("bitcoin-mainnet"), [])
+        self.assertEqual(self.ingestion_store.list_ingestion_pages(), ())
 
     def test_rejects_bitcoin_checkpoint_from_a_different_mapping_identity(self):
         cursor_key = "alchemy:bitcoin-mainnet:address:" + ADDRESS

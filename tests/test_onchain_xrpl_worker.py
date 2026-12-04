@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 from layer1.foundation import EligibilityDecision
@@ -13,6 +14,8 @@ from layer1.onchain_providers import (
     _approved_endpoint_profile_sha256,
 )
 from layer1.onchain_xrpl_worker import XrplIssuedCurrencyIngestionWorker
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from layer1.onchain_evidence_security import IsolatedManifestSignerClient
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 ACCOUNT = "rLNaPoKeeBjZe2qs6x52yVPZpZ8td4dc6w"
@@ -49,13 +52,38 @@ class FakeXrplProvider:
         self.calls = []
         self.fail_marker_once = None
         self.expire_marker_once = None
+        self.emit_evidence_receipts = False
+
+    def _emit_receipt(self, method, params, scope, seed):
+        if not self.emit_evidence_receipts:
+            return None
+        collector = _ACTIVE_PAGE_RECEIPTS.get()
+        if collector is None:
+            return None
+        digest = hashlib.sha256((seed + repr(params)).encode()).hexdigest()
+        receipt = ProviderResponseReceipt(
+            sequence=len(collector) + 1, provider=self.provider_id, network_id="xrpl-mainnet",
+            method=method, request_sha256=hashlib.sha256(("request:" + digest).encode()).hexdigest(),
+            response_sha256=hashlib.sha256(("response:" + digest).encode()).hexdigest(),
+            response_bytes=128, http_status=200,
+            received_at="2026-12-04T00:00:02+00:00",
+            endpoint_profile_sha256=_approved_endpoint_profile_sha256(self.provider_id, "xrpl-mainnet"),
+            evidence_object_id=digest, evidence_encryption_key_id="evidence-v1",
+            request_parameters=params, request_scope=scope,
+        )
+        collector.append(receipt)
+        return receipt
 
     def probe(self):
+        self._emit_receipt("server_info", {}, "validated-ledger-health", "server-info")
         return ProviderHealthResult(self.provider_id, "xrpl-mainnet", "AVAILABLE", NOW.isoformat(),
                                     self.head, BLOCK_HASH, finality="FINALIZED",
                                     finality_reference="validated_ledger=true")
 
     def fetch_ledger_header(self, index):
+        self._emit_receipt("ledger", {
+            "ledger_index": index, "transactions": False, "expand": False,
+        }, "canonical-ledger-header", f"ledger:{index}")
         return {"number": index, "hash": self.changed_hashes.get(index, BLOCK_HASH),
                 "parent_hash": self.changed_hashes.get(index - 1, BLOCK_HASH),
                 "timestamp": int(NOW.timestamp()) - (self.head - index) - 60,
@@ -70,9 +98,20 @@ class FakeXrplProvider:
             self.expire_marker_once = None
             raise ProviderTransportError("RPC_ERROR", "expired marker")
         records, next_marker = self.pages[marker]
+        params = {
+            "account": account, "ledger_index_min": ledger_index_min,
+            "ledger_index_max": ledger_index_max, "limit": limit,
+            "forward": False, "binary": False, "api_version": 2,
+        }
+        if marker is not None:
+            params["marker"] = marker
+        receipt = self._emit_receipt("account_tx", params, "account-transactions",
+                                     f"account-tx:{account}:{marker}:{ledger_index_min}:{ledger_index_max}")
+        page_receipts = (__import__("dataclasses").replace(receipt, sequence=1),) if receipt is not None else ()
         return ProviderDataPage(self.provider_id, "xrpl-mainnet", account, records,
                                 next_marker, from_block=ledger_index_min,
-                                to_block=ledger_index_max, finality_reference="validated=true")
+                                to_block=ledger_index_max, finality_reference="validated=true",
+                                response_receipts=page_receipts)
 
 
 class XrplIssuedCurrencyIngestionWorkerTests(unittest.TestCase):
@@ -98,6 +137,53 @@ class XrplIssuedCurrencyIngestionWorkerTests(unittest.TestCase):
             max_ledgers_per_run=3, page_size=10, max_pages_per_run=1,
             reorg_lookback_ledgers=3, retry_attempts=1, sleep=lambda _: None,
             clock=lambda: NOW)
+
+    def test_worker_commits_xrpl_payment_manifest_with_exact_account_tx_ledger_and_server_head(self):
+        private_key = Ed25519PrivateKey.generate()
+        signer = IsolatedManifestSignerClient(
+            type("Transport", (), {"sign": lambda _self, payload: private_key.sign(payload)})(),
+            key_id="manifest-v1", authority_id="module9-owner-v1",
+            trusted_public_key=private_key.public_key(),
+        )
+        self.mapping_store.engine.event_manifest_public_keys = {"manifest-v1": private_key.public_key()}
+        self.mapping_store.engine.event_manifest_authority_id = "module9-owner-v1"
+        self.provider.emit_evidence_receipts = True
+        worker = XrplIssuedCurrencyIngestionWorker(
+            self.provider, self.mapping_store, self.ingestion_store,
+            monitored_accounts={MAPPING_ID: (ACCOUNT,)}, start_ledgers={MAPPING_ID: 500},
+            max_ledgers_per_run=3, page_size=10, max_pages_per_run=1,
+            reorg_lookback_ledgers=3, retry_attempts=1, sleep=lambda _: None,
+            clock=lambda: NOW, event_manifest_signer=signer,
+        )
+        summary = worker.run_once()
+        self.assertEqual(summary["events_inserted"], 1)
+        self.assertEqual(summary["page_acceptances_signed"], 1)
+        pages = self.ingestion_store.list_ingestion_pages()
+        event_page = None
+        for key, page_id in pages:
+            try:
+                candidate = self.ingestion_store.get_page_acceptance_material(key, page_id)
+            except ValueError:
+                continue  # checkpoint-only pages have no provider receipt material
+            if candidate["page_material"]["events"]:
+                event_page = candidate
+                break
+        self.assertIsNotNone(event_page)
+        manifest_dict = event_page["page_material"]["event_derivation_manifests"][0]
+        from layer1.onchain_evidence_security import SignedEventManifest, verify_signed_event_manifest
+        decoded = verify_signed_event_manifest(
+            SignedEventManifest.from_dict(manifest_dict),
+            trusted_public_keys={"manifest-v1": private_key.public_key()},
+            expected_authority_id="module9-owner-v1",
+        )
+        self.assertEqual(decoded["event_id"], TX_HASH.lower())
+        self.assertEqual(decoded["mapping_record_reference"]["source_attestation_status"], "NOT_ESTABLISHED")
+
+    def test_encrypted_xrpl_evidence_without_manifest_signer_fails_before_event_commit(self):
+        self.provider.emit_evidence_receipts = True
+        with self.assertRaisesRegex(ValueError, "without an isolated event manifest signer"):
+            self.worker.run_once()
+        self.assertEqual(self.ingestion_store.list_events("xrpl-mainnet"), [])
 
     def test_public_cluster_header_error_uses_provider_neutral_wording(self):
         class PublicClusterFake(FakeXrplProvider):

@@ -295,7 +295,8 @@ class ReadOnlyJsonRpcTransport:
 
     def __init__(self, endpoint: str, timeout_seconds: int = 10,
                  request_style: str = "jsonrpc2", opener: Optional[Callable] = None,
-                 max_response_bytes: Optional[int] = None):
+                 max_response_bytes: Optional[int] = None, evidence_store=None,
+                 evidence_identity_factory: Optional[Callable[[dict], dict]] = None):
         parsed = urlparse(endpoint)
         if (parsed.scheme != "https" or not parsed.hostname
                 or parsed.username is not None or parsed.password is not None):
@@ -317,7 +318,19 @@ class ReadOnlyJsonRpcTransport:
         self._uses_verified_default_transport = opener is None
         self._opener = opener if opener is not None else _open_without_redirect
         self._request_id = 0
+        if (evidence_store is None) != (evidence_identity_factory is None):
+            raise ValueError("encrypted evidence store and identity factory must be configured together")
+        if evidence_identity_factory is not None and not callable(evidence_identity_factory):
+            raise ValueError("encrypted evidence identity factory must be callable")
+        self._evidence_store = evidence_store
+        self._evidence_identity_factory = evidence_identity_factory
+        self._last_encrypted_evidence_receipt = None
         self._last_response_attestation = None
+
+    @property
+    def last_encrypted_evidence_receipt(self):
+        """Encrypted evidence reference for the most recent fully validated response."""
+        return self._last_encrypted_evidence_receipt
 
     @property
     def last_response_attestation(self) -> Optional[dict]:
@@ -361,6 +374,49 @@ class ReadOnlyJsonRpcTransport:
             "received_at": datetime.now(timezone.utc).isoformat(),
         }
 
+    def configure_encrypted_evidence_capture(self, evidence_store, identity_factory) -> None:
+        """Attach adapter-scoped encrypted capture before this transport is used."""
+        if self._request_id != 0 or self._last_response_attestation is not None:
+            raise ValueError("encrypted evidence capture must be configured before the first request")
+        if self._evidence_store is not None or self._evidence_identity_factory is not None:
+            raise ValueError("encrypted evidence capture is already configured")
+        if evidence_store is None or not callable(getattr(evidence_store, "store", None)):
+            raise ValueError("encrypted evidence store must provide store()")
+        if not callable(identity_factory):
+            raise ValueError("encrypted evidence identity factory must be callable")
+        self._evidence_store = evidence_store
+        self._evidence_identity_factory = identity_factory
+
+    def _capture_encrypted_evidence(self, raw: bytes) -> None:
+        if self._evidence_store is None:
+            return
+        attestation = self.last_response_attestation
+        if not isinstance(attestation, dict) or attestation.get("http_status", 0) not in range(200, 300):
+            raise ProviderTransportError(
+                "EVIDENCE_CAPTURE_UNAVAILABLE",
+                "encrypted provider evidence requires a successful attested response",
+            )
+        try:
+            identity = self._evidence_identity_factory(dict(attestation))
+            if (not isinstance(identity, dict)
+                    or identity.get("request_sha256") != attestation.get("request_sha256")):
+                raise ValueError("evidence identity does not bind the exact transport request digest")
+            receipt = self._evidence_store.store(raw, identity=identity)
+            if (not isinstance(getattr(receipt, "object_id", None), str)
+                    or not isinstance(getattr(receipt, "encryption_key_id", None), str)
+                    or not isinstance(getattr(receipt, "response_sha256", None), str)
+                    or receipt.response_sha256 != attestation.get("response_sha256")):
+                raise ValueError("evidence store returned an invalid encrypted object receipt")
+        except Exception:
+            # Evidence-enabled capture is fail-closed: never fall back to an
+            # unretained/plaintext-only receipt when the encrypted write fails.
+            self._last_encrypted_evidence_receipt = None
+            raise ProviderTransportError(
+                "ENCRYPTED_EVIDENCE_WRITE_FAILED",
+                "provider response could not be durably retained as encrypted evidence",
+            ) from None
+        self._last_encrypted_evidence_receipt = receipt
+
     def get_json(self, path: str, query: Optional[dict] = None) -> dict:
         if (not isinstance(path, str) or not path or path.startswith("/")
                 or any(part in {".", ".."} for part in path.split("/"))):
@@ -377,6 +433,7 @@ class ReadOnlyJsonRpcTransport:
             url += "?" + urlencode(query)
         request = Request(url, headers={"Accept": "application/json"}, method="GET")
         self._last_response_attestation = None
+        self._last_encrypted_evidence_receipt = None
         try:
             with self._opener(request, timeout=self._timeout_seconds) as response:
                 raw = _read_bounded_response(response, self._max_response_bytes)
@@ -402,6 +459,7 @@ class ReadOnlyJsonRpcTransport:
             raise ProviderTransportError("INVALID_JSON", "provider returned invalid JSON") from None
         if not isinstance(decoded, dict):
             raise ProviderTransportError("INVALID_PROVIDER_DATA", "provider REST response must be a JSON object")
+        self._capture_encrypted_evidence(raw)
         return decoded
 
     def call(self, method: str, params: Optional[list] = None) -> Any:
@@ -421,6 +479,7 @@ class ReadOnlyJsonRpcTransport:
             method="POST",
         )
         self._last_response_attestation = None
+        self._last_encrypted_evidence_receipt = None
         try:
             with self._opener(request, timeout=self._timeout_seconds) as response:
                 raw = _read_bounded_response(response, self._max_response_bytes)
@@ -456,6 +515,7 @@ class ReadOnlyJsonRpcTransport:
             raise ProviderTransportError("RPC_ERROR", "XRPL provider reported an unsuccessful response")
         if "result" not in decoded:
             raise ProviderTransportError("INVALID_RPC_ENVELOPE", "provider response has no result")
+        self._capture_encrypted_evidence(raw)
         return decoded["result"]
 
 
@@ -473,6 +533,51 @@ class ProviderHealthResult:
     finality: str = "UNVERIFIED"
     finality_reference: str = ""
     reason_code: str = ""
+
+
+def _configure_encrypted_evidence_capture(
+    transport, evidence_store, *, provider, network_id, method, scope, parameters=None,
+):
+    if parameters is not None:
+        try:
+            canonical_parameters = json.dumps(
+                parameters, sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+        except (TypeError, ValueError):
+            raise ProviderTransportError("INVALID_REQUEST_PARAMETERS", "provider request parameters are not canonical JSON") from None
+        if len(canonical_parameters.encode("utf-8")) > 16 * 1024:
+            raise ProviderTransportError("REQUEST_PARAMETERS_TOO_LARGE", "provider request parameters exceed the 16 KiB evidence limit")
+        transport._module9_request_parameters = json.loads(canonical_parameters)
+    transport._module9_request_scope = scope
+    if evidence_store is None:
+        return
+    configure_capture = getattr(transport, "configure_encrypted_evidence_capture", None)
+    if not callable(configure_capture):
+        raise ProviderTransportError(
+            "ENCRYPTED_EVIDENCE_TRANSPORT_UNSUPPORTED",
+            "configured provider transport cannot enforce encrypted evidence capture",
+        )
+    configure_capture(evidence_store, lambda attestation: {
+        "provider": provider, "network_id": network_id,
+        "method": method, "scope": scope,
+        "endpoint_profile_sha256": attestation.get("endpoint_profile_sha256"),
+        "request_sha256": attestation.get("request_sha256"),
+        **({"parameters": parameters} if parameters is not None else {}),
+    })
+
+
+def _encrypted_evidence_receipt_kwargs(transport) -> dict:
+    receipt = getattr(transport, "last_encrypted_evidence_receipt", None)
+    result = {
+        "request_parameters": getattr(transport, "_module9_request_parameters", None),
+        "request_scope": getattr(transport, "_module9_request_scope", None),
+    }
+    if receipt is not None:
+        result.update({
+            "evidence_object_id": getattr(receipt, "object_id", None),
+            "evidence_encryption_key_id": getattr(receipt, "encryption_key_id", None),
+        })
+    return result
 
 
 @dataclass(frozen=True)
@@ -495,6 +600,10 @@ class ProviderResponseReceipt:
     received_at: str
     endpoint_profile_sha256: Optional[str] = None
     tls_peer_certificate_sha256: Optional[str] = None
+    evidence_object_id: Optional[str] = None
+    evidence_encryption_key_id: Optional[str] = None
+    request_parameters: Optional[dict] = None
+    request_scope: Optional[str] = None
 
     def __post_init__(self):
         if (isinstance(self.sequence, bool) or not isinstance(self.sequence, int) or self.sequence < 1
@@ -511,11 +620,53 @@ class ProviderResponseReceipt:
                     not isinstance(self.tls_peer_certificate_sha256, str)
                     or re.fullmatch(r"[a-f0-9]{64}", self.tls_peer_certificate_sha256) is None
                 ))
+                or ((self.evidence_object_id is None) != (self.evidence_encryption_key_id is None))
+                or (self.evidence_object_id is not None and (
+                    not isinstance(self.evidence_object_id, str)
+                    or re.fullmatch(r"[a-f0-9]{64}", self.evidence_object_id) is None
+                ))
+                or (self.evidence_encryption_key_id is not None and (
+                    not isinstance(self.evidence_encryption_key_id, str)
+                    or re.fullmatch(r"[A-Za-z0-9._-]{1,64}", self.evidence_encryption_key_id) is None
+                ))
+                or (self.request_scope is not None and (
+                    not isinstance(self.request_scope, str) or not self.request_scope.strip()
+                    or len(self.request_scope.encode("utf-8")) > 512
+                ))
                 or isinstance(self.response_bytes, bool) or not isinstance(self.response_bytes, int)
                 or self.response_bytes < 0
                 or isinstance(self.http_status, bool) or not isinstance(self.http_status, int)
                 or not 100 <= self.http_status <= 599):
             raise ValueError("provider response receipt is malformed")
+        if self.request_parameters is not None:
+            if not isinstance(self.request_parameters, dict):
+                raise ValueError("provider response receipt request parameters must be an object")
+            def reject_secret_keys(value, depth=0):
+                if depth > 16:
+                    raise ValueError("provider response receipt request parameters exceed nesting limit")
+                if isinstance(value, dict):
+                    for key, child in value.items():
+                        normalized = key.lower().replace("-", "_") if isinstance(key, str) else ""
+                        if not normalized or normalized in {
+                            "api_key", "apikey", "authorization", "credential", "credentials",
+                            "password", "secret", "secret_key", "client_secret",
+                            "access_token", "auth_token", "api_token", "bearer_token",
+                        }:
+                            raise ValueError("provider response receipt request parameters contain a secret field")
+                        reject_secret_keys(child, depth + 1)
+                elif isinstance(value, list):
+                    for child in value:
+                        reject_secret_keys(child, depth + 1)
+            reject_secret_keys(self.request_parameters)
+            try:
+                canonical_parameters = json.dumps(
+                    self.request_parameters, sort_keys=True, separators=(",", ":"), allow_nan=False,
+                )
+            except (TypeError, ValueError):
+                raise ValueError("provider response receipt request parameters are not canonical JSON") from None
+            if len(canonical_parameters.encode("utf-8")) > 16 * 1024:
+                raise ValueError("provider response receipt request parameters exceed the byte limit")
+            object.__setattr__(self, "request_parameters", json.loads(canonical_parameters))
         try:
             parsed_received_at = datetime.fromisoformat(self.received_at.replace("Z", "+00:00"))
         except ValueError:
@@ -891,7 +1042,8 @@ class AlchemyReadOnlyAdapter:
                  quota_bucket_id: Optional[str] = None, quota_cu_per_second: Optional[float] = None,
                  quota_method_costs: Optional[dict[str, float]] = None,
                  quota_config_fingerprint: Optional[str] = None,
-                 request_budget_callback: Optional[Callable[[], None]] = None):
+                 request_budget_callback: Optional[Callable[[], None]] = None,
+                 evidence_store=None):
         if not isinstance(api_key, str) or not api_key.strip():
             raise ValueError("Alchemy API key is required")
         if re.fullmatch(r"[A-Za-z0-9_-]{1,256}", api_key.strip()) is None:
@@ -899,6 +1051,9 @@ class AlchemyReadOnlyAdapter:
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be a positive integer")
         self._api_key = api_key.strip()
+        if evidence_store is not None and not callable(getattr(evidence_store, "store", None)):
+            raise ValueError("encrypted evidence store must provide store()")
+        self._evidence_store = evidence_store
         self._timeout_seconds = timeout_seconds
         if transport_factory is None and (
             isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int)
@@ -952,7 +1107,8 @@ class AlchemyReadOnlyAdapter:
     @classmethod
     def from_env(cls, environ=os.environ, *, quota_limiter=None,
                  quota_bucket_id=None, quota_cu_per_second=None, quota_method_costs=None,
-                 quota_config_fingerprint=None, request_budget_callback=None):
+                 quota_config_fingerprint=None, request_budget_callback=None,
+                 evidence_store=None):
         api_key = environ.get("ALCHEMY_API_KEY", "")
         if not api_key:
             raise ValueError("ALCHEMY_API_KEY is not configured")
@@ -964,6 +1120,7 @@ class AlchemyReadOnlyAdapter:
             quota_method_costs=quota_method_costs,
             quota_config_fingerprint=quota_config_fingerprint,
             request_budget_callback=request_budget_callback,
+            evidence_store=evidence_store,
         )
 
     def _call(self, network_id: str, method: str, params: Optional[list] = None):
@@ -976,6 +1133,11 @@ class AlchemyReadOnlyAdapter:
         self._reserve_quota(method)
         endpoint = _alchemy_endpoint(network_id, self._api_key)
         transport = self._transport_factory(endpoint, self._timeout_seconds)
+        _configure_encrypted_evidence_capture(
+            transport, self._evidence_store, provider="alchemy", network_id=network_id,
+            method=method, scope=f"rpc:{method}",
+            parameters={"rpc_params": params if params is not None else []},
+        )
         result = transport.call(method, params)
         collector = _ACTIVE_PAGE_RECEIPTS.get()
         attestation = getattr(transport, "last_response_attestation", None)
@@ -1003,6 +1165,7 @@ class AlchemyReadOnlyAdapter:
                 response_bytes=attestation.get("response_bytes"),
                 http_status=attestation.get("http_status"),
                 received_at=attestation.get("received_at"),
+                **_encrypted_evidence_receipt_kwargs(transport),
             ))
         return result
 
@@ -1055,6 +1218,11 @@ class AlchemyReadOnlyAdapter:
         self._reserve_quota("GET api/v2/tx")
         endpoint = _alchemy_endpoint("bitcoin-mainnet", self._api_key)
         transport = self._transport_factory(endpoint, self._timeout_seconds)
+        _configure_encrypted_evidence_capture(
+            transport, self._evidence_store, provider="alchemy", network_id="bitcoin-mainnet",
+            method="GET api/v2/tx", scope="bitcoin-transaction",
+            parameters={"txid": txid.lower(), "query": {"spending": "false"}},
+        )
         result = transport.get_json(
             f"api/v2/tx/{quote(txid, safe='')}", {"spending": "false"},
         )
@@ -1084,6 +1252,7 @@ class AlchemyReadOnlyAdapter:
                 response_bytes=attestation.get("response_bytes"),
                 http_status=attestation.get("http_status"),
                 received_at=attestation.get("received_at"),
+                **_encrypted_evidence_receipt_kwargs(transport),
             ))
         returned_txid = result.get("txid") if isinstance(result, dict) else None
         if (not isinstance(returned_txid, str)
@@ -1123,6 +1292,11 @@ class AlchemyReadOnlyAdapter:
             query["from"] = from_height
         if to_height is not None:
             query["to"] = to_height
+        _configure_encrypted_evidence_capture(
+            transport, self._evidence_store, provider="alchemy", network_id="bitcoin-mainnet",
+            method="GET api/v2/address", scope="bitcoin-address-page",
+            parameters={"address": address, "query": query},
+        )
         response = transport.get_json(
             f"api/v2/address/{quote(address, safe='')}", query,
         )
@@ -1152,6 +1326,7 @@ class AlchemyReadOnlyAdapter:
                 response_bytes=attestation.get("response_bytes"),
                 http_status=attestation.get("http_status"),
                 received_at=attestation.get("received_at"),
+                **_encrypted_evidence_receipt_kwargs(transport),
             ))
         if response.get("address") != address:
             raise ProviderTransportError("ADDRESS_SCOPE_MISMATCH", "Bitcoin provider returned a different address scope")
@@ -1715,7 +1890,8 @@ class ChainstackXrplReadOnlyAdapter:
                  requests_per_second: Optional[float] = None,
                  burst_requests: Optional[int] = None,
                  request_config_fingerprint: Optional[str] = None,
-                 request_budget_callback: Optional[Callable[[], None]] = None):
+                 request_budget_callback: Optional[Callable[[], None]] = None,
+                 evidence_store=None):
         parsed = urlparse(endpoint)
         expected_host = self.approved_host
         try:
@@ -1736,6 +1912,9 @@ class ChainstackXrplReadOnlyAdapter:
             raise ValueError("timeout_seconds must be a positive integer")
         self._endpoint = endpoint
         self._endpoint_profile_sha256 = _endpoint_profile_sha256(endpoint)
+        if evidence_store is not None and not callable(getattr(evidence_store, "store", None)):
+            raise ValueError("encrypted evidence store must provide store()")
+        self._evidence_store = evidence_store
         self._timeout_seconds = timeout_seconds
         if transport_factory is None and (
             isinstance(max_response_bytes, bool) or not isinstance(max_response_bytes, int)
@@ -1783,7 +1962,7 @@ class ChainstackXrplReadOnlyAdapter:
     def from_env(cls, environ=os.environ, *, request_limiter=None,
                  request_bucket_id=None, requests_per_second=None,
                  burst_requests=None, request_config_fingerprint=None,
-                 request_budget_callback=None):
+                 request_budget_callback=None, evidence_store=None):
         endpoint = environ.get("CHAINSTACK_XRPL_ENDPOINT", "")
         if not endpoint:
             raise ValueError("CHAINSTACK_XRPL_ENDPOINT is not configured")
@@ -1794,6 +1973,7 @@ class ChainstackXrplReadOnlyAdapter:
             requests_per_second=requests_per_second, burst_requests=burst_requests,
             request_config_fingerprint=request_config_fingerprint,
             request_budget_callback=request_budget_callback,
+            evidence_store=evidence_store,
         )
 
     @_capture_provider_page_receipts
@@ -1822,6 +2002,11 @@ class ChainstackXrplReadOnlyAdapter:
         }
         if marker is not None:
             params["marker"] = marker
+        _configure_encrypted_evidence_capture(
+            transport, self._evidence_store, provider=self.provider_id,
+            network_id="xrpl-mainnet", method="account_tx", scope="account-transactions",
+            parameters=params,
+        )
         result = transport.call("account_tx", [params])
         collector = _ACTIVE_PAGE_RECEIPTS.get()
         attestation = getattr(transport, "last_response_attestation", None)
@@ -1849,6 +2034,7 @@ class ChainstackXrplReadOnlyAdapter:
                 response_bytes=attestation.get("response_bytes"),
                 http_status=attestation.get("http_status"),
                 received_at=attestation.get("received_at"),
+                **_encrypted_evidence_receipt_kwargs(transport),
             ))
         if not isinstance(result, dict) or result.get("validated") is not True:
             raise ProviderTransportError("UNVALIDATED_XRPL_PAGE", "XRPL account_tx page is not marked validated")
@@ -1901,9 +2087,15 @@ class ChainstackXrplReadOnlyAdapter:
             raise ValueError("XRPL ledger index must be a positive UInt32 integer")
         self._reserve_request()
         transport = self._transport_factory(self._endpoint, self._timeout_seconds)
-        result = transport.call("ledger", [{
+        ledger_params = {
             "ledger_index": ledger_index, "transactions": False, "expand": False,
-        }])
+        }
+        _configure_encrypted_evidence_capture(
+            transport, self._evidence_store, provider=self.provider_id,
+            network_id="xrpl-mainnet", method="ledger", scope="canonical-ledger-header",
+            parameters=ledger_params,
+        )
+        result = transport.call("ledger", [ledger_params])
         collector = _ACTIVE_PAGE_RECEIPTS.get()
         if collector is not None:
             attestation = getattr(transport, "last_response_attestation", None)
@@ -1927,6 +2119,7 @@ class ChainstackXrplReadOnlyAdapter:
                 response_bytes=attestation.get("response_bytes"),
                 http_status=attestation.get("http_status"),
                 received_at=attestation.get("received_at"),
+                **_encrypted_evidence_receipt_kwargs(transport),
             ))
         if not isinstance(result, dict) or result.get("validated") is not True:
             raise ProviderTransportError("UNVALIDATED_XRPL_LEDGER", "XRPL ledger header is not validated")
@@ -1964,6 +2157,11 @@ class ChainstackXrplReadOnlyAdapter:
     def probe(self) -> ProviderHealthResult:
         self._reserve_request()
         transport = self._transport_factory(self._endpoint, self._timeout_seconds)
+        _configure_encrypted_evidence_capture(
+            transport, self._evidence_store, provider=self.provider_id,
+            network_id="xrpl-mainnet", method="server_info", scope="validated-ledger-health",
+            parameters={},
+        )
         response = transport.call("server_info", [{}])
         collector = _ACTIVE_PAGE_RECEIPTS.get()
         if collector is not None:
@@ -1988,6 +2186,7 @@ class ChainstackXrplReadOnlyAdapter:
                 response_bytes=attestation.get("response_bytes"),
                 http_status=attestation.get("http_status"),
                 received_at=attestation.get("received_at"),
+                **_encrypted_evidence_receipt_kwargs(transport),
             ))
         info = response.get("info") if isinstance(response, dict) else None
         ledger = info.get("validated_ledger") if isinstance(info, dict) else None
@@ -2023,7 +2222,8 @@ class XrplClusterReadOnlyAdapter(ChainstackXrplReadOnlyAdapter):
                  requests_per_second: Optional[float] = None,
                  burst_requests: Optional[int] = None,
                  request_config_fingerprint: Optional[str] = None,
-                 request_budget_callback: Optional[Callable[[], None]] = None):
+                 request_budget_callback: Optional[Callable[[], None]] = None,
+                 evidence_store=None):
         parsed = urlparse(endpoint)
         try:
             port = parsed.port
@@ -2041,12 +2241,13 @@ class XrplClusterReadOnlyAdapter(ChainstackXrplReadOnlyAdapter):
             requests_per_second=requests_per_second, burst_requests=burst_requests,
             request_config_fingerprint=request_config_fingerprint,
             request_budget_callback=request_budget_callback,
+            evidence_store=evidence_store,
         )
     @classmethod
     def from_env(cls, environ=os.environ, *, request_limiter=None,
                  request_bucket_id=None, requests_per_second=None,
                  burst_requests=None, request_config_fingerprint=None,
-                 request_budget_callback=None):
+                 request_budget_callback=None, evidence_store=None):
         endpoint = environ.get("XRPL_PUBLIC_ENDPOINT", "")
         if not endpoint:
             raise ValueError("XRPL_PUBLIC_ENDPOINT is not configured")
@@ -2057,13 +2258,14 @@ class XrplClusterReadOnlyAdapter(ChainstackXrplReadOnlyAdapter):
             requests_per_second=requests_per_second, burst_requests=burst_requests,
             request_config_fingerprint=request_config_fingerprint,
             request_budget_callback=request_budget_callback,
+            evidence_store=evidence_store,
         )
 
 
 def xrpl_read_only_adapter_from_env(environ=os.environ, *, request_limiter=None,
                                     request_bucket_id=None, requests_per_second=None,
                                     burst_requests=None, request_config_fingerprint=None,
-                                    request_budget_callback=None):
+                                    request_budget_callback=None, evidence_store=None):
     """Build the explicitly selected XRPL adapter; never auto-fallback providers."""
     provider = str(environ.get("XRPL_PROVIDER", "chainstack")).strip().lower() or "chainstack"
     quota = dict(
@@ -2071,6 +2273,7 @@ def xrpl_read_only_adapter_from_env(environ=os.environ, *, request_limiter=None,
         requests_per_second=requests_per_second, burst_requests=burst_requests,
         request_config_fingerprint=request_config_fingerprint,
         request_budget_callback=request_budget_callback,
+        evidence_store=evidence_store,
     )
     if provider == "chainstack":
         return ChainstackXrplReadOnlyAdapter.from_env(environ, **quota)

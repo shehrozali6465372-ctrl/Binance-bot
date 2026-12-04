@@ -14,6 +14,9 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from .onchain import OnChainAssetMapping
+from .onchain_evidence_security import (
+    build_event_derivation_manifest, event_record_locator, SignedEventManifest,
+)
 from .onchain_ingestion import (
     MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES, MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES,
     OnChainFinalitySnapshot, normalize_xrpl_payment,
@@ -46,6 +49,7 @@ class XrplIssuedCurrencyIngestionWorker(OnChainWorkerBudgetMixin):
         max_scopes_per_run: int | None = None,
         max_provider_requests_per_run: int | None = None,
         max_runtime_seconds: float | None = None,
+        event_manifest_signer=None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -96,6 +100,9 @@ class XrplIssuedCurrencyIngestionWorker(OnChainWorkerBudgetMixin):
         self.start_ledgers = dict(start_ledgers)
         self.max_ledgers_per_run, self.page_size = max_ledgers_per_run, page_size
         self.max_pages_per_run, self.reorg_lookback_ledgers = max_pages_per_run, reorg_lookback_ledgers
+        if event_manifest_signer is not None and not callable(getattr(event_manifest_signer, "sign", None)):
+            raise ValueError("event manifest signer must expose a sign(manifest) client")
+        self.event_manifest_signer = event_manifest_signer
         self.retry_attempts, self.sleep, self.clock = retry_attempts, sleep, clock
 
     def _retry(self, operation):
@@ -168,6 +175,131 @@ class XrplIssuedCurrencyIngestionWorker(OnChainWorkerBudgetMixin):
                 if earliest is None:
                     earliest = ledger_index
         return changed_events, earliest, changed_ledgers
+
+    def _build_event_derivation_manifests(
+        self, events, page, receipt_batch, mapping, account, range_start, range_end, head, headers,
+    ):
+        """Bind XRPL Payments to account_tx, exact validated ledger and server_info head."""
+        receipts = tuple(getattr(receipt_batch, "receipts", ()) or ())
+        if not events:
+            return ()
+        has_encrypted_evidence = any(
+            getattr(receipt, "evidence_object_id", None)
+            or getattr(receipt, "evidence_encryption_key_id", None)
+            for receipt in receipts
+        )
+        if not has_encrypted_evidence and self.event_manifest_signer is None:
+            return ()
+        if self.event_manifest_signer is None:
+            raise ValueError("encrypted XRPL evidence cannot be committed without an isolated event manifest signer")
+
+        def identity(receipt):
+            return repr(tuple(getattr(receipt, field, None) for field in (
+                "provider", "network_id", "method", "request_scope", "endpoint_profile_sha256",
+                "request_sha256", "response_sha256", "response_bytes", "http_status", "received_at",
+                "evidence_object_id", "evidence_encryption_key_id", "request_parameters",
+            )))
+
+        def unique_receipt(candidates, label):
+            matches = {identity(item): item for item in candidates}
+            if len(matches) != 1:
+                raise ValueError(f"XRPL event provenance requires exactly one distinct {label} receipt")
+            return next(iter(matches.values()))
+
+        page_receipts = tuple(getattr(page, "response_receipts", ()) or ())
+        account_tx_receipt = unique_receipt((
+            receipt for receipt in page_receipts
+            if getattr(receipt, "method", None) == "account_tx"
+            and isinstance(getattr(receipt, "request_parameters", None), dict)
+            and receipt.request_parameters.get("account") == account
+            and receipt.request_parameters.get("ledger_index_min") == range_start
+            and receipt.request_parameters.get("ledger_index_max") == range_end
+            and receipt.request_parameters.get("forward") is False
+            and receipt.request_parameters.get("binary") is False
+            and receipt.request_parameters.get("api_version") == 2
+        ), "exact validated account_tx page")
+        server_info_receipt = unique_receipt((
+            receipt for receipt in receipts
+            if getattr(receipt, "method", None) == "server_info"
+            and getattr(receipt, "request_parameters", None) == {}
+        ), "validated server_info head")
+        field_names = {
+            "EVENT_PAYLOAD": ("from_address", "to_address", "amount_raw", "provenance"),
+            "CANONICAL_HEADER": ("block_number", "block_hash", "block_time"),
+            "FINALITY": ("finality_snapshot",),
+            "TRANSACTION_IDENTITY": ("event_id", "transaction_hash", "event_index"),
+        }
+        manifests = []
+        page_records = tuple(getattr(page, "records", ()) or ())
+        for event in events:
+            header = headers.get(event.block_number)
+            if not isinstance(header, dict):
+                raise ValueError("XRPL event has no independently fetched validated ledger header")
+            ledger_receipt = unique_receipt((
+                receipt for receipt in receipts
+                if getattr(receipt, "method", None) == "ledger"
+                and getattr(receipt, "request_parameters", None) == {
+                    "ledger_index": event.block_number, "transactions": False, "expand": False,
+                }
+            ), f"validated ledger header {event.block_number}")
+            history_matches = tuple(
+                record for record in page_records
+                if getattr(record, "transaction_hash", "").lower() == event.transaction_hash.lower()
+                and getattr(record, "ledger_index", None) == event.block_number
+            )
+            if len(history_matches) != 1:
+                raise ValueError("XRPL event is not uniquely bound to its exact account_tx transaction record")
+            history_record = history_matches[0]
+            if not isinstance(history_record.raw, dict) or history_record.raw.get("validated") is not True:
+                raise ValueError("XRPL account_tx transaction record is not explicitly validated")
+            transaction_index = history_record.metadata.get("TransactionIndex")
+            if event.event_index != transaction_index:
+                raise ValueError("XRPL event transaction index differs from the exact validated account_tx record")
+            if (event.finality_snapshot is None or event.finality_snapshot.status != "FINALIZED"
+                    or event.finality_snapshot.reference != "validated=true"
+                    or getattr(head, "finality", None) != "FINALIZED"
+                    or isinstance(getattr(head, "head_height", None), bool)
+                    or not isinstance(getattr(head, "head_height", None), int)
+                    or head.head_height < event.block_number):
+                raise ValueError("XRPL event is not covered by the captured validated server head")
+            bindings = {
+                "EVENT_PAYLOAD": ((account_tx_receipt, event_record_locator(event)),),
+                "CANONICAL_HEADER": ((ledger_receipt, {
+                    "kind": "xrpl_validated_ledger_header", "selector": {
+                        "ledger_index": event.block_number,
+                        "ledger_hash": event.block_hash.lower(),
+                        "parent_hash": header["parent_hash"].lower(),
+                        "close_time": header["timestamp"] - 946684800,
+                        "validated": True,
+                    },
+                }),),
+                "FINALITY": ((server_info_receipt, {
+                    "kind": "xrpl_validated_server_head", "selector": {
+                        "network_id": "xrpl-mainnet", "status": "AVAILABLE",
+                        "finality": "FINALIZED", "validated_head_height": head.head_height,
+                    },
+                }),),
+                "TRANSACTION_IDENTITY": ((account_tx_receipt, {
+                    "kind": "xrpl_account_history_transaction", "selector": {
+                        "account": account, "transaction_hash": event.transaction_hash,
+                        "ledger_index": event.block_number,
+                        "transaction_index": transaction_index,
+                        "validated": True,
+                    },
+                }),),
+            }
+            manifest = build_event_derivation_manifest(
+                event, parser_id="xrpl-validated-payment", parser_version="1.0.0",
+                mapping_record=mapping, field_names_by_group=field_names,
+                receipt_bindings_by_group=bindings,
+            )
+            signed = self.event_manifest_signer.sign(manifest)
+            if (not isinstance(signed, SignedEventManifest)
+                    or signed.payload != manifest.canonical_bytes
+                    or len(signed.signature) != 64):
+                raise ValueError("isolated signer returned an invalid or mismatched XRPL event manifest")
+            manifests.append(signed)
+        return tuple(manifests)
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
         self._check_worker_runtime_budget()
@@ -463,12 +595,18 @@ class XrplIssuedCurrencyIngestionWorker(OnChainWorkerBudgetMixin):
                         "block_number": index, "block_hash": header["hash"].lower(),
                         "block_time": datetime.fromtimestamp(header["timestamp"], timezone.utc).isoformat(),
                     } for index, header in headers.items())
+                    receipt_batch = drain_provider_run_receipts()
+                    event_manifests = self._build_event_derivation_manifests(
+                        events, page, receipt_batch, mapping, account,
+                        range_start, range_end, head, headers,
+                    )
                     committed = self.ingestion_store.commit_page(
                         cursor_key, next_checkpoint, events, allow_recanonicalized=True,
                         canonical_blocks=canonical_blocks,
                         expected_cursor=expected_checkpoint,
                         scope_identity=("xrpl-mainnet", self.provider_id, scope),
-                        provider_receipts=drain_provider_run_receipts(),
+                        provider_receipts=receipt_batch,
+                        event_derivation_manifests=event_manifests,
                     )
                     expected_checkpoint = next_checkpoint
                     summary["events_inserted"] += committed["inserted"]

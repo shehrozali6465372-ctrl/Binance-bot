@@ -12,12 +12,16 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from .onchain import OnChainAssetMapping
+from .onchain_evidence_security import (
+    build_event_derivation_manifest, event_record_locator, SignedEventManifest,
+)
 from .onchain_ingestion import (
     OnChainFinalitySnapshot, normalize_evm_transfer_log, _is_uint256_decimal,
 )
 from .onchain_providers import (
     MAX_DATETIME_UNIX_TIMESTAMP,
     EvmTokenTransferLog, ProviderTransportError, retry_provider_operation,
+    TRANSFER_EVENT_TOPIC,
     _capture_provider_run_receipts, drain_provider_run_receipts,
     include_provider_receipts_in_current_scope,
 )
@@ -55,6 +59,7 @@ class EvmTransferIngestionWorker(OnChainWorkerBudgetMixin):
         max_scopes_per_run: int | None = None,
         max_provider_requests_per_run: int | None = None,
         max_runtime_seconds: float | None = None,
+        event_manifest_signer=None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -92,6 +97,9 @@ class EvmTransferIngestionWorker(OnChainWorkerBudgetMixin):
         self.max_blocks_per_run = max_blocks_per_run
         self.reorg_lookback_blocks = reorg_lookback_blocks
         self.retry_attempts = retry_attempts
+        if event_manifest_signer is not None and not callable(getattr(event_manifest_signer, "sign", None)):
+            raise ValueError("event manifest signer must expose a sign(manifest) client")
+        self.event_manifest_signer = event_manifest_signer
         self.sleep = sleep
         self.clock = clock
 
@@ -162,6 +170,128 @@ class EvmTransferIngestionWorker(OnChainWorkerBudgetMixin):
                 if earliest_changed is None:
                     earliest_changed = height
         return changed, earliest_changed, detected_blocks
+
+    @staticmethod
+    def _receipt_rpc_params(receipt):
+        parameters = getattr(receipt, "request_parameters", None)
+        if not isinstance(parameters, dict):
+            return None
+        values = parameters.get("rpc_params")
+        return values if isinstance(values, list) else None
+
+    def _build_event_derivation_manifests(
+        self, events, page, receipt_batch, headers, mapping, range_start, range_end,
+    ):
+        """Bind each EVM event to its exact encrypted log/header/finality receipts and mapping."""
+        receipts = tuple(getattr(receipt_batch, "receipts", ()) or ())
+        if not events:
+            return ()
+        has_encrypted_evidence = any(
+            getattr(receipt, "evidence_object_id", None)
+            or getattr(receipt, "evidence_encryption_key_id", None)
+            for receipt in receipts
+        )
+        if not has_encrypted_evidence and self.event_manifest_signer is None:
+            return ()
+        if self.event_manifest_signer is None:
+            raise ValueError("encrypted EVM evidence cannot be committed without an isolated event manifest signer")
+        page_receipts = tuple(getattr(page, "response_receipts", ()) or ())
+
+        def unique_receipt(candidates, label):
+            matches = tuple(candidates)
+            if len(matches) != 1:
+                raise ValueError(f"EVM event provenance requires exactly one {label} receipt")
+            return matches[0]
+
+        log_receipt = unique_receipt((
+            receipt for receipt in page_receipts
+            if getattr(receipt, "method", None) == "eth_getLogs"
+            and (params := self._receipt_rpc_params(receipt)) is not None
+            and len(params) == 1 and isinstance(params[0], dict)
+            and params[0].get("fromBlock") == hex(range_start)
+            and params[0].get("toBlock") == hex(range_end)
+            and str(params[0].get("address", "")).lower() == mapping.contract_address.lower()
+            and params[0].get("topics") == [TRANSFER_EVENT_TOPIC]
+        ), "exact eth_getLogs page")
+        if mapping.network_id == "ethereum-mainnet":
+            finality_match = lambda receipt: (
+                getattr(receipt, "method", None) == "eth_getBlockByNumber"
+                and self._receipt_rpc_params(receipt) == ["finalized", False]
+            )
+        else:
+            finality_match = lambda receipt: (
+                getattr(receipt, "method", None) == "eth_getFinalizedHeader"
+                and self._receipt_rpc_params(receipt) == [-3]
+            )
+        finality_receipt = unique_receipt(
+            (receipt for receipt in page_receipts if finality_match(receipt)),
+            "exact finalized-checkpoint",
+        )
+        field_names = {
+            "EVENT_PAYLOAD": ("from_address", "to_address", "amount_raw"),
+            "CANONICAL_HEADER": ("block_number", "block_hash", "block_time"),
+            "FINALITY": ("finality_snapshot",),
+            "TRANSACTION_IDENTITY": ("event_id", "transaction_hash", "event_index"),
+        }
+        manifests = []
+        for event in events:
+            header = headers.get(event.block_number)
+            if not isinstance(header, dict):
+                raise ValueError("EVM event has no independently fetched canonical block header")
+            transaction_hashes = header.get("transaction_hashes")
+            try:
+                transaction_index = transaction_hashes.index(event.transaction_hash.lower())
+            except (AttributeError, ValueError):
+                raise ValueError("EVM event transaction is absent from its canonical block header") from None
+            header_receipt = unique_receipt((
+                receipt for receipt in receipts
+                if getattr(receipt, "method", None) == "eth_getBlockByNumber"
+                and self._receipt_rpc_params(receipt) == [hex(event.block_number), False]
+            ), f"canonical header for block {event.block_number}")
+            finality = event.finality_snapshot
+            if (finality is None or getattr(page, "finality_reference", None) != finality.reference
+                    or isinstance(getattr(page, "finalized_height", None), bool)
+                    or not isinstance(getattr(page, "finalized_height", None), int)
+                    or page.finalized_height < event.block_number):
+                raise ValueError("EVM event page has no matching finalized checkpoint receipt/height")
+            bindings = {
+                "EVENT_PAYLOAD": ((log_receipt, event_record_locator(event)),),
+                "CANONICAL_HEADER": ((header_receipt, {
+                    "kind": "evm_block_header", "selector": {
+                        "block_number": event.block_number,
+                        "block_hash": event.block_hash.lower(),
+                    },
+                }),),
+                "FINALITY": ((finality_receipt, {
+                    "kind": "evm_finality_checkpoint", "selector": {
+                        "network_id": event.network_id,
+                        "status": finality.status,
+                        "reference": finality.reference,
+                        "finalized_height": page.finalized_height,
+                    },
+                }),),
+                "TRANSACTION_IDENTITY": ((header_receipt, {
+                    "kind": "evm_block_transaction_identity", "selector": {
+                        "block_number": event.block_number,
+                        "block_hash": event.block_hash.lower(),
+                        "transaction_hash": event.transaction_hash.lower(),
+                        "event_index": event.event_index,
+                        "transaction_index": transaction_index,
+                    },
+                }),),
+            }
+            manifest = build_event_derivation_manifest(
+                event, parser_id="evm-transfer-log", parser_version="1.0.0",
+                mapping_record=mapping, field_names_by_group=field_names,
+                receipt_bindings_by_group=bindings,
+            )
+            signed = self.event_manifest_signer.sign(manifest)
+            if (not isinstance(signed, SignedEventManifest)
+                    or signed.payload != manifest.canonical_bytes
+                    or len(signed.signature) != 64):
+                raise ValueError("isolated signer returned an invalid or mismatched signed event manifest")
+            manifests.append(signed)
+        return tuple(manifests)
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
         self._check_worker_runtime_budget()
@@ -398,6 +528,10 @@ class EvmTransferIngestionWorker(OnChainWorkerBudgetMixin):
                     "finalized_height": finalized_height,
                     "finality_reference": page.finality_reference,
                 }
+                receipt_batch = drain_provider_run_receipts()
+                event_manifests = self._build_event_derivation_manifests(
+                    normalized, page, receipt_batch, headers, mapping, range_start, range_end,
+                )
                 committed = self.ingestion_store.commit_page(
                     cursor_key, next_cursor, normalized, allow_recanonicalized=True,
                     canonical_blocks=tuple({
@@ -407,7 +541,8 @@ class EvmTransferIngestionWorker(OnChainWorkerBudgetMixin):
                     } for height, header in headers.items()),
                     expected_cursor=checkpoint,
                     scope_identity=(mapping.network_id, "alchemy", scope),
-                    provider_receipts=drain_provider_run_receipts(),
+                    provider_receipts=receipt_batch,
+                    event_derivation_manifests=event_manifests,
                 )
                 checkpoint = next_cursor
                 summary["events_inserted"] += committed["inserted"]

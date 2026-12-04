@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 from typing import Callable
 
 from .onchain import OnChainAssetMapping
+from .onchain_evidence_security import (
+    build_event_derivation_manifest, event_record_locator, SignedEventManifest,
+)
 from .onchain_ingestion import (
     MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES, MAX_ONCHAIN_OPAQUE_CURSOR_TOKEN_BYTES,
     OnChainFinalitySnapshot,
@@ -17,6 +20,7 @@ from .onchain_providers import (
     ProviderTransportError, SolanaAddressTransaction, retry_provider_operation,
     _capture_provider_run_receipts, drain_provider_run_receipts,
     _solana_base58_decode, _is_base58_signature, SOLANA_MAX_PERSISTABLE_SLOT,
+    SOLANA_MAINNET_GENESIS_HASH,
     include_provider_receipts_in_current_scope,
 )
 from .onchain_evm_store import OnChainIngestionStoreAdapter, OnChainMappingStoreAdapter
@@ -44,6 +48,7 @@ class SolanaAddressIngestionWorker(OnChainWorkerBudgetMixin):
         max_scopes_per_run: int | None = None,
         max_provider_requests_per_run: int | None = None,
         max_runtime_seconds: float | None = None,
+        event_manifest_signer=None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ):
@@ -91,6 +96,9 @@ class SolanaAddressIngestionWorker(OnChainWorkerBudgetMixin):
         self.start_slots = dict(start_slots)
         self.max_slots_per_run, self.page_size = max_slots_per_run, page_size
         self.reorg_lookback_slots, self.retry_attempts = reorg_lookback_slots, retry_attempts
+        if event_manifest_signer is not None and not callable(getattr(event_manifest_signer, "sign", None)):
+            raise ValueError("event manifest signer must expose a sign(manifest) client")
+        self.event_manifest_signer = event_manifest_signer
         self.sleep, self.clock = sleep, clock
 
     def _retry(self, operation):
@@ -256,6 +264,12 @@ class SolanaAddressIngestionWorker(OnChainWorkerBudgetMixin):
             "last_position": None, "exhausted": False,
         }
         expected_checkpoint = cursor
+        if self.event_manifest_signer is not None:
+            pending = self.ingestion_store.list_pending_solana_quarantine(
+                "solana-mainnet", "alchemy", scope, limit=1, after=replay_after,
+            )
+            if pending:
+                raise ValueError("Solana encrypted-evidence mode cannot replay quarantined transactions until original response provenance is reattached")
         processed = 0
         restarted_from_start = False
         while processed < self.page_size:
@@ -352,6 +366,152 @@ class SolanaAddressIngestionWorker(OnChainWorkerBudgetMixin):
             summary["pages_committed"] += 1
 
         return current_cursor if processed else cursor
+
+    @staticmethod
+    def _receipt_rpc_params(receipt):
+        parameters = getattr(receipt, "request_parameters", None)
+        if not isinstance(parameters, dict):
+            return None
+        values = parameters.get("rpc_params")
+        return values if isinstance(values, list) else None
+
+    def _build_event_derivation_manifests(
+        self, events, page, receipt_batch, mapping, address,
+        range_start, range_end, finalized_slot, active,
+    ):
+        """Bind SPL instruction events to full transaction, slot, block and finalized-network evidence."""
+        receipts = tuple(getattr(receipt_batch, "receipts", ()) or ())
+        if not events:
+            return ()
+        has_encrypted_evidence = any(
+            getattr(receipt, "evidence_object_id", None)
+            or getattr(receipt, "evidence_encryption_key_id", None)
+            for receipt in receipts
+        )
+        if not has_encrypted_evidence and self.event_manifest_signer is None:
+            return ()
+        if self.event_manifest_signer is None:
+            raise ValueError("encrypted Solana evidence cannot be committed without an isolated event manifest signer")
+
+        def unique_receipt(candidates, label):
+            matches = tuple(candidates)
+            def identity(receipt):
+                return tuple(getattr(receipt, field, None) for field in (
+                    "provider", "network_id", "method", "request_scope",
+                    "endpoint_profile_sha256", "request_sha256", "response_sha256",
+                    "response_bytes", "http_status", "received_at",
+                    "evidence_object_id", "evidence_encryption_key_id", "request_parameters",
+                ))
+            distinct = {repr(identity(item)): item for item in matches}
+            if len(distinct) != 1:
+                raise ValueError(f"Solana event provenance requires exactly one distinct {label} receipt")
+            return next(iter(distinct.values()))
+
+        page_receipts = tuple(getattr(page, "response_receipts", ()) or ())
+        genesis_receipt = unique_receipt((
+            receipt for receipt in page_receipts
+            if getattr(receipt, "method", None) == "getGenesisHash"
+            and self._receipt_rpc_params(receipt) == []
+        ), "mainnet genesis-hash")
+        transaction_page_receipt = unique_receipt((
+            receipt for receipt in page_receipts
+            if getattr(receipt, "method", None) == "getTransactionsForAddress"
+            and (params := self._receipt_rpc_params(receipt)) is not None
+            and len(params) == 2 and params[0] == address
+            and isinstance(params[1], dict)
+            and params[1].get("commitment") == "finalized"
+            and params[1].get("transactionDetails") == "full"
+            and params[1].get("filters", {}).get("slot") == {"gte": range_start, "lte": range_end}
+        ), "exact finalized full-transaction address page")
+        finalized_slot_receipt = unique_receipt((
+            receipt for receipt in receipts
+            if getattr(receipt, "method", None) == "getSlot"
+            and self._receipt_rpc_params(receipt) == [{"commitment": "finalized"}]
+        ), "finalized-slot checkpoint")
+        produced_slots_receipt = unique_receipt((
+            receipt for receipt in receipts
+            if getattr(receipt, "method", None) == "getBlocks"
+            and self._receipt_rpc_params(receipt) == [range_start, range_end, {"commitment": "finalized"}]
+        ), "exact produced-slot range")
+        field_names = {
+            "EVENT_PAYLOAD": ("from_address", "to_address", "amount_raw", "provenance"),
+            "CANONICAL_HEADER": ("block_number", "block_hash", "block_time"),
+            "FINALITY": ("finality_snapshot",),
+            "TRANSACTION_IDENTITY": ("event_id", "transaction_hash", "block_number"),
+        }
+        manifests = []
+        page_records = tuple(getattr(page, "records", ()) or ())
+        for event in events:
+            state = active.get(event.block_number)
+            if not isinstance(state, dict) or not state.get("produced"):
+                raise ValueError("Solana event has no independently verified produced-slot header")
+            matches = [record for record in page_records if (
+                getattr(record, "signature", None) == event.transaction_hash
+                and getattr(record, "slot", None) == event.block_number
+            )]
+            if len(matches) != 1:
+                raise ValueError("Solana event is not uniquely bound to its exact address-history transaction")
+            record = matches[0]
+            transaction_index = record.transaction_index
+            signatures = state.get("transaction_signatures")
+            if (isinstance(transaction_index, bool) or not isinstance(transaction_index, int)
+                    or not isinstance(signatures, tuple) or transaction_index >= len(signatures)
+                    or signatures[transaction_index] != event.transaction_hash):
+                raise ValueError("Solana event transaction index does not match canonical block signature order")
+            block_config = {
+                "commitment": "finalized", "transactionDetails": "signatures",
+                "rewards": False, "maxSupportedTransactionVersion": 1,
+            }
+            block_receipt = unique_receipt((
+                receipt for receipt in receipts
+                if getattr(receipt, "method", None) == "getBlock"
+                and self._receipt_rpc_params(receipt) == [event.block_number, block_config]
+            ), f"finalized block header for slot {event.block_number}")
+            if (event.finality_snapshot is None
+                    or event.finality_snapshot.status != "FINALIZED"
+                    or event.finality_snapshot.reference != "commitment=finalized"):
+                raise ValueError("Solana event finality snapshot is not finalized commitment")
+            bindings = {
+                "EVENT_PAYLOAD": ((transaction_page_receipt, event_record_locator(event)),),
+                "CANONICAL_HEADER": (
+                    (produced_slots_receipt, {"kind": "solana_produced_slots_range", "selector": {
+                        "start_slot": range_start, "end_slot": range_end,
+                        "produced_slot": event.block_number,
+                    }}),
+                    (block_receipt, {"kind": "solana_block_header", "selector": {
+                        "slot": event.block_number, "block_hash": event.block_hash,
+                        "signature": event.transaction_hash,
+                        "transaction_index": transaction_index,
+                    }}),
+                ),
+                "FINALITY": (
+                    (genesis_receipt, {"kind": "solana_network_genesis", "selector": {
+                        "network_id": "solana-mainnet", "genesis_hash": SOLANA_MAINNET_GENESIS_HASH,
+                    }}),
+                    (finalized_slot_receipt, {"kind": "solana_finalized_slot", "selector": {
+                        "network_id": "solana-mainnet", "commitment": "finalized",
+                        "finalized_slot": finalized_slot,
+                    }}),
+                ),
+                "TRANSACTION_IDENTITY": ((transaction_page_receipt, {
+                    "kind": "solana_address_history_transaction", "selector": {
+                        "address": address, "signature": event.transaction_hash,
+                        "slot": event.block_number, "transaction_index": transaction_index,
+                    },
+                }),),
+            }
+            manifest = build_event_derivation_manifest(
+                event, parser_id="solana-spl-instruction", parser_version="1.0.0",
+                mapping_record=mapping, field_names_by_group=field_names,
+                receipt_bindings_by_group=bindings,
+            )
+            signed = self.event_manifest_signer.sign(manifest)
+            if (not isinstance(signed, SignedEventManifest)
+                    or signed.payload != manifest.canonical_bytes
+                    or len(signed.signature) != 64):
+                raise ValueError("isolated signer returned an invalid or mismatched Solana event manifest")
+            manifests.append(signed)
+        return tuple(manifests)
 
     def _finalize_page_acceptances(self, summary: dict) -> None:
         self._check_worker_runtime_budget()
@@ -692,12 +852,18 @@ class SolanaAddressIngestionWorker(OnChainWorkerBudgetMixin):
                     "block_time": state["block_time"],
                 } for slot, state in active.items()
                     if state["produced"] and state["block_time"] is not None)
+                receipt_batch = drain_provider_run_receipts()
+                event_manifests = self._build_event_derivation_manifests(
+                    events, page, receipt_batch, mapping, address,
+                    range_start, range_end, finalized_slot, active,
+                )
                 committed = self.ingestion_store.commit_page(
                     cursor_key, next_cursor, events, allow_recanonicalized=True,
                     canonical_blocks=canonical_blocks, canonical_slots=canonical_slots,
                     expected_cursor=cursor,
                     scope_identity=("solana-mainnet", "alchemy", scope),
-                    provider_receipts=drain_provider_run_receipts(),
+                    provider_receipts=receipt_batch,
+                    event_derivation_manifests=event_manifests,
                     solana_quarantine_records=quarantine_records)
                 cursor = next_cursor
                 summary["events_inserted"] += committed["inserted"]

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from scripts.run_onchain_worker import (
     load_worker_config, main, validate_runtime_dsn, validate_runtime_role_boundary,
+    build_event_manifest_signer_from_env, build_worker,
 )
 
 
@@ -197,6 +198,51 @@ class OnChainWorkerRuntimeConfigTests(unittest.TestCase):
              patch("scripts.run_onchain_worker.build_worker", return_value=(Worker(), tuple(stores))):
             self.assertEqual(main(["--chain", "xrpl"]), 0)
         self.assertTrue(all(store.closed for store in stores))
+
+    def test_isolated_event_manifest_signer_uses_only_engine_pinned_trusted_public_key(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from layer1.onchain import OnChainIntelligenceEngine
+        private_key = Ed25519PrivateKey.generate()
+        class Transport:
+            def sign(self, payload): return private_key.sign(payload)
+        engine = OnChainIntelligenceEngine(
+            {"ethereum-mainnet": 3600},
+            event_manifest_public_keys={"manifest-v1": private_key.public_key()},
+            event_manifest_authority_id="module9-owner-v1",
+        )
+        environ = {
+            "ONCHAIN_EVENT_MANIFEST_KEY_ID": "manifest-v1",
+            "ONCHAIN_EVENT_MANIFEST_SIGNER_SOCKET": "/run/module9-signer/sign.sock",
+            "ONCHAIN_EVENT_MANIFEST_AUTHORITY_ID": "module9-owner-v1",
+        }
+        signer = build_event_manifest_signer_from_env(engine, environ, signer_transport=Transport())
+        self.assertEqual(signer.key_id, "manifest-v1")
+        with self.assertRaisesRegex(ValueError, "Render signer transport must be constructed from authenticated mTLS configuration"):
+            build_event_manifest_signer_from_env(
+                engine, {**environ, "RENDER": "true", "RENDER_SERVICE_ID": "srv-worker"},
+                signer_transport=Transport(),
+            )
+        with self.assertRaisesRegex(ValueError, "Render requires signer host, port, trusted CA, client certificate and client key"):
+            build_event_manifest_signer_from_env(
+                engine, {**environ, "RENDER": "true", "RENDER_SERVICE_ID": "srv-worker"},
+            )
+        self.assertEqual(signer.authority_id, "module9-owner-v1")
+        with self.assertRaisesRegex(ValueError, "does not match the engine trust configuration"):
+            build_event_manifest_signer_from_env(
+                engine, {**environ, "ONCHAIN_EVENT_MANIFEST_AUTHORITY_ID": "other-owner"},
+                signer_transport=Transport(),
+            )
+        with self.assertRaisesRegex(ValueError, "not in the engine trusted public-key allowlist"):
+            build_event_manifest_signer_from_env(
+                engine, {**environ, "ONCHAIN_EVENT_MANIFEST_KEY_ID": "untrusted-key"},
+                signer_transport=Transport(),
+            )
+
+    def test_worker_requires_explicit_evidence_capture_toggle_and_rejects_unsupported_chain(self):
+        with self.assertRaisesRegex(ValueError, "must be explicitly true or false"):
+            build_worker("evm", {}, {"ONCHAIN_EVIDENCE_CAPTURE_ENABLED": "yes"})
+        with self.assertRaisesRegex(ValueError, "not wired to complete per-event manifests"):
+            build_worker("unsupported", {}, {"ONCHAIN_EVIDENCE_CAPTURE_ENABLED": "true"})
 
     def test_runtime_requires_dsn_identity_and_role_audit_to_pass(self):
         class Connection:
