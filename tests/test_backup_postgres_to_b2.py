@@ -90,6 +90,7 @@ class BackupCredentialHandlingTests(unittest.TestCase):
         self.assertEqual([call[0][0] for call in calls], ['pg_dump', 'age', 'rclone', 'rclone', 'rclone'])
         self.assertEqual(calls[3][0][1], 'check')
         self.assertIn('--one-way', calls[3][0])
+        self.assertIn('--include', calls[3][0])
         self.assertNotIn(cfg.dsn, str(calls[0][0]))
 
 
