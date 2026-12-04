@@ -416,3 +416,9 @@ Provider references checked 4 December 2026: Backblaze Object Lock documentation
 - B2 Object Lock retention is constrained to the documented 1–3,000 day provider limit. Added concurrent conditional-writer contract coverage and explicit fail-closed behavior when `If-None-Match` is unsupported; no HEAD-then-PUT fallback.
 - Focused signer/B2/runtime set: **38 passed**. Latest full repository suite after these changes: **1,911 passed, 104 skipped, 0 failures/errors**. `compileall` and `git diff --check`: PASS.
 - This remains local validation only. No B2 bucket/key, Render signer service/certificates, private-network DNS, Neon migration/role/mapping, GitHub push, deployment, or production activation was performed.
+
+### CI/runtime dependency correction — 4 December 2026
+
+The first hosted CI run on commit `9625e41` exposed an environment gap: GitHub's Ubuntu runners did not have the external `age` / `age-keygen` executable, so the B2 envelope-encryption integration test failed before exercising the adapter. The Module 9, Phase 1 mocked safety, and CMS Python test workflows now install and verify the Debian `age` package before running Python suites. This is a CI dependency correction, not a code-test bypass.
+
+The dedicated future Render B2 worker build must also install the OS-level `age` executable; the existing CMS Node service and media-recovery cron are not the B2 worker and were not changed. Render's native runtimes do not list `age` among preinstalled tools, so use an explicit build step such as `apt-get update && apt-get install -y age` before Python dependency installation, and verify `age --version` during build. No current Render service was redeployed or reconfigured.
