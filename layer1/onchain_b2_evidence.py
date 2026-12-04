@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -19,6 +20,7 @@ _MAX_OBJECT_BYTES = 8 * 1024 * 1024 + 65535 + 128
 
 class AgeEvidenceKeyProvider:
     def __init__(self, *, key_id: str, recipient: str, identity_file: str,
+                 restore_identity_files: dict[str, str] | None = None,
                  age_binary: str = "age", timeout_seconds: int = 10):
         if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", key_id or "") is None:
             raise ValueError("B2 evidence logical key ID is invalid")
@@ -27,12 +29,31 @@ class AgeEvidenceKeyProvider:
         if not isinstance(identity_file, str) or not identity_file.strip():
             raise ValueError("B2 evidence age identity file is required")
         import stat
-        try:
-            identity_stat = os.stat(identity_file, follow_symlinks=False)
-            if not stat.S_ISREG(identity_stat.st_mode) or stat.S_IMODE(identity_stat.st_mode) & 0o077:
-                raise ValueError
-        except Exception:
-            raise ValueError("B2 evidence age identity must be a regular owner-only file (0600)") from None
+
+        def validate_identity(path: str) -> str:
+            try:
+                if not isinstance(path, str) or not path.strip():
+                    raise ValueError
+                identity_stat = os.stat(path, follow_symlinks=False)
+                if (not stat.S_ISREG(identity_stat.st_mode)
+                        or stat.S_IMODE(identity_stat.st_mode) & 0o077):
+                    raise ValueError
+                return os.path.abspath(path)
+            except Exception:
+                raise ValueError("B2 evidence age restore identity must be a regular owner-only file (0600)") from None
+
+        active_identity = validate_identity(identity_file)
+        if restore_identity_files is None:
+            restore_identity_files = {}
+        if not isinstance(restore_identity_files, dict):
+            raise ValueError("B2 evidence age restore identity map is invalid")
+        identities = {key_id: active_identity}
+        for restore_key_id, restore_path in restore_identity_files.items():
+            if (not isinstance(restore_key_id, str)
+                    or re.fullmatch(r"[A-Za-z0-9._-]{1,64}", restore_key_id) is None
+                    or restore_key_id == key_id):
+                raise ValueError("B2 evidence age restore identity key ID is invalid")
+            identities[restore_key_id] = validate_identity(restore_path)
         if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int) or not 1 <= timeout_seconds <= 60:
             raise ValueError("age command timeout is invalid")
         binary = shutil.which(age_binary)
@@ -40,7 +61,8 @@ class AgeEvidenceKeyProvider:
             raise ValueError("age executable is required for B2 evidence encryption")
         self.active_key_id = key_id
         self._recipient = recipient
-        self._identity_file = identity_file
+        self._identity_file = active_identity
+        self._restore_identity_files = identities
         self._age = binary
         self._timeout = timeout_seconds
 
@@ -63,11 +85,12 @@ class AgeEvidenceKeyProvider:
     def get_key(self, key_id: str, *, wrapped_key: bytes | None = None,
                 encryption_context: dict | None = None) -> bytes | None:
         self._validate_context(encryption_context)
-        if key_id != self.active_key_id or not isinstance(wrapped_key, bytes) or not wrapped_key or len(wrapped_key) > 65535:
+        identity_file = self._restore_identity_files.get(key_id)
+        if identity_file is None or not isinstance(wrapped_key, bytes) or not wrapped_key or len(wrapped_key) > 65535:
             raise ValueError("B2 evidence wrapped-key identity is invalid")
         try:
             result = subprocess.run(
-                [self._age, "--decrypt", "--identity", self._identity_file],
+                [self._age, "--decrypt", "--identity", identity_file],
                 input=wrapped_key, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 timeout=self._timeout, check=False,
             )
@@ -169,12 +192,19 @@ def build_b2_evidence_store_from_env(environ=None, *, s3_client=None):
     key_id = str(source.get("B2_EVIDENCE_KEY_ID", "")).strip()
     recipient = str(source.get("B2_EVIDENCE_AGE_RECIPIENT", "")).strip()
     identity_file = str(source.get("B2_EVIDENCE_AGE_IDENTITY_FILE", "")).strip()
+    restore_raw = str(source.get("B2_EVIDENCE_AGE_RESTORE_IDENTITIES_JSON", "{}")).strip()
     retention_raw = str(source.get("B2_EVIDENCE_RETENTION_DAYS", "")).strip()
     mode = str(source.get("B2_EVIDENCE_RETENTION_MODE", "")).strip().upper()
     access_id = str(source.get("B2_EVIDENCE_APPLICATION_KEY_ID", "")).strip()
     secret = str(source.get("B2_EVIDENCE_APPLICATION_KEY", "")).strip()
     if not all((endpoint, bucket, key_id, recipient, identity_file, retention_raw, mode, access_id, secret)):
         raise ValueError("B2 evidence endpoint, bucket, key, age identity, retention and credentials are required")
+    try:
+        restore_identity_files = json.loads(restore_raw)
+    except (TypeError, json.JSONDecodeError):
+        raise ValueError("B2 evidence age restore identity JSON is invalid") from None
+    if not isinstance(restore_identity_files, dict):
+        raise ValueError("B2 evidence age restore identity JSON must be an object")
     if re.fullmatch(r"[1-9][0-9]{0,4}", retention_raw) is None:
         raise ValueError("B2 evidence retention days must be an explicit positive integer")
     try:
@@ -191,6 +221,7 @@ def build_b2_evidence_store_from_env(environ=None, *, s3_client=None):
     from .onchain_evidence_security import EncryptedProviderEvidenceStore
     key_provider = AgeEvidenceKeyProvider(
         key_id=key_id, recipient=recipient, identity_file=identity_file,
+        restore_identity_files=restore_identity_files,
     )
     object_store = B2ImmutableEvidenceObjectStore(
         s3_client, bucket=bucket, retention_days=int(retention_raw),

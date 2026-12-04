@@ -128,4 +128,46 @@ class B2EvidenceTests(unittest.TestCase):
                 provider.get_key(key_id, wrapped_key=b"bad", encryption_context=context)
 
 
+    def test_rotated_provider_can_restore_evidence_wrapped_by_retired_key(self):
+        import os, subprocess, tempfile
+        from layer1.onchain_evidence_security import EncryptedProviderEvidenceStore
+        with tempfile.TemporaryDirectory() as tmp:
+            old_identity = os.path.join(tmp, "old.txt")
+            new_identity = os.path.join(tmp, "new.txt")
+            for path in (old_identity, new_identity):
+                subprocess.run(["age-keygen", "-o", path], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                os.chmod(path, 0o600)
+            old_recipient = subprocess.run(["age-keygen", "-y", old_identity], check=True, capture_output=True, text=True).stdout.strip()
+            new_recipient = subprocess.run(["age-keygen", "-y", new_identity], check=True, capture_output=True, text=True).stdout.strip()
+            context = {"provider": "test", "network_id": "testnet", "method": "get", "scope": "test", "request_sha256": "a" * 64}
+            old_provider = AgeEvidenceKeyProvider(key_id="age-v1", recipient=old_recipient, identity_file=old_identity)
+            object_store = self.store()
+            old_evidence = EncryptedProviderEvidenceStore(old_provider, object_store)
+            receipt = old_evidence.store(b"historical encrypted provider response", identity=context)
+
+            rotated_provider = AgeEvidenceKeyProvider(
+                key_id="age-v2", recipient=new_recipient, identity_file=new_identity,
+                restore_identity_files={"age-v1": old_identity},
+            )
+            restored = EncryptedProviderEvidenceStore(rotated_provider, object_store)
+            self.assertEqual(restored.load(receipt, identity=context), b"historical encrypted provider response")
+            self.assertEqual(rotated_provider.active_key_id, "age-v2")
+            new_receipt = restored.store(b"new response after rotation", identity=context)
+            self.assertEqual(new_receipt.encryption_key_id, "age-v2")
+            self.assertEqual(restored.load(new_receipt, identity=context), b"new response after rotation")
+
+    def test_rotation_rejects_unknown_or_insecure_restore_identity(self):
+        import os, subprocess, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            active = os.path.join(tmp, "active.txt")
+            retired = os.path.join(tmp, "retired.txt")
+            for path in (active, retired):
+                subprocess.run(["age-keygen", "-o", path], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            os.chmod(active, 0o600); os.chmod(retired, 0o644)
+            recipient = subprocess.run(["age-keygen", "-y", active], check=True, capture_output=True, text=True).stdout.strip()
+            with self.assertRaisesRegex(ValueError, "restore identity"):
+                AgeEvidenceKeyProvider(key_id="age-v2", recipient=recipient, identity_file=active,
+                                       restore_identity_files={"bad key id": retired})
+
+
 if __name__ == "__main__": unittest.main()
