@@ -238,4 +238,10 @@ class B2EvidenceTests(unittest.TestCase):
             _build_store_from_env(env)
 
 
+    def test_installed_botocore_put_object_model_supports_if_none_match(self):
+        from botocore.session import Session
+        members = Session().get_service_model("s3").operation_model("PutObject").input_shape.members
+        self.assertIn("IfNoneMatch", members)
+
+
 if __name__ == "__main__": unittest.main()
