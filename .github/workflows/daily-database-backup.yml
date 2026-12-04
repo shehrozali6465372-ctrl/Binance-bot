@@ -1,0 +1,57 @@
+name: Daily encrypted PostgreSQL backup to Backblaze B2
+
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binance-production-db-backup
+  cancel-in-progress: false
+
+jobs:
+  encrypted-backup:
+    if: vars.BINANCE_BACKUP_ENABLED == 'true'
+    name: Read-only encrypted off-site backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # This workflow intentionally has no pull_request or push trigger.
+    steps:
+      - name: Restrict manual dispatch to default branch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          ACTUAL_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -eu
+          test "$ACTUAL_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo "::error::Backup dispatch is restricted to the default branch"
+            exit 2
+          }
+
+      - name: Checkout trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install PostgreSQL client, age and rclone
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends postgresql-client age rclone
+
+      - name: Create encrypted backup and upload to private B2 bucket
+        env:
+          BACKUP_POSTGRES_DSN: ${{ secrets.BACKUP_POSTGRES_DSN }}
+          BACKUP_EXPECTED_DATABASE: ${{ vars.BACKUP_EXPECTED_DATABASE }}
+          BACKUP_EXPECTED_HOST: ${{ vars.BACKUP_EXPECTED_HOST }}
+          BACKUP_EXPECTED_ROLE: binance_backup_reader
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+          B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
+          B2_PREFIX: postgres/daily
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+        run: python scripts/backup_postgres_to_b2.py

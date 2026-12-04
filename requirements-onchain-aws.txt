@@ -1,0 +1,3 @@
+# Optional AWS runtime adapters for Module 9 evidence storage and signing.
+# The supported S3 client API includes IfNoneMatch and Object Lock checksums.
+boto3>=1.44.18,<2
