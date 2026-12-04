@@ -87,7 +87,9 @@ class BackupCredentialHandlingTests(unittest.TestCase):
                 self.assertEqual(env['PGCHANNELBINDING'], 'require')
         with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
             run_backup(cfg)
-        self.assertEqual([call[0][0] for call in calls], ['pg_dump', 'age', 'rclone', 'rclone'])
+        self.assertEqual([call[0][0] for call in calls], ['pg_dump', 'age', 'rclone', 'rclone', 'rclone'])
+        self.assertEqual(calls[3][0][1], 'check')
+        self.assertIn('--one-way', calls[3][0])
         self.assertNotIn(cfg.dsn, str(calls[0][0]))
 
 

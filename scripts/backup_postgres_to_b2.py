@@ -128,6 +128,7 @@ def run_backup(cfg: BackupConfig) -> str:
         dump_path.unlink(missing_ok=True)
         pgpass_path.unlink(missing_ok=True)
         subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=env)
+        subprocess.run(["rclone", "check", str(encrypted_path), remote, "--one-way"], check=True, env=env)
         subprocess.run([
             "rclone", "delete", f"b2:{cfg.bucket}/{cfg.prefix.strip('/')}",
             "--min-age", "14d",
