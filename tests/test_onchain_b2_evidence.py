@@ -239,7 +239,10 @@ class B2EvidenceTests(unittest.TestCase):
 
 
     def test_installed_botocore_put_object_model_supports_if_none_match(self):
-        from botocore.session import Session
+        try:
+            from botocore.session import Session
+        except ImportError:
+            self.skipTest("optional B2 SDK is not installed in this workflow")
         members = Session().get_service_model("s3").operation_model("PutObject").input_shape.members
         self.assertIn("IfNoneMatch", members)
 
