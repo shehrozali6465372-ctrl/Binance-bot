@@ -199,12 +199,25 @@ def build_b2_evidence_store_from_env(environ=None, *, s3_client=None):
     secret = str(source.get("B2_EVIDENCE_APPLICATION_KEY", "")).strip()
     if not all((endpoint, bucket, key_id, recipient, identity_file, retention_raw, mode, access_id, secret)):
         raise ValueError("B2 evidence endpoint, bucket, key, age identity, retention and credentials are required")
+    if len(restore_raw.encode("utf-8")) > 65536:
+        raise ValueError("B2 evidence age restore identity JSON exceeds 64 KiB")
+
+    def reject_duplicate_restore_ids(pairs):
+        result = {}
+        for restore_key_id, restore_path in pairs:
+            if restore_key_id in result:
+                raise ValueError("B2 evidence age restore identity JSON contains a duplicate key ID")
+            result[restore_key_id] = restore_path
+        return result
+
     try:
-        restore_identity_files = json.loads(restore_raw)
+        restore_identity_files = json.loads(restore_raw, object_pairs_hook=reject_duplicate_restore_ids)
     except (TypeError, json.JSONDecodeError):
         raise ValueError("B2 evidence age restore identity JSON is invalid") from None
     if not isinstance(restore_identity_files, dict):
         raise ValueError("B2 evidence age restore identity JSON must be an object")
+    if len(restore_identity_files) > 32:
+        raise ValueError("B2 evidence age restore identity JSON exceeds 32 retained keys")
     if re.fullmatch(r"[1-9][0-9]{0,4}", retention_raw) is None:
         raise ValueError("B2 evidence retention days must be an explicit positive integer")
     try:

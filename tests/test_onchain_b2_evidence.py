@@ -170,4 +170,22 @@ class B2EvidenceTests(unittest.TestCase):
                                        restore_identity_files={"bad key id": retired})
 
 
+    def test_restore_identity_json_rejects_duplicate_key_ids(self):
+        from layer1.onchain_b2_evidence import build_b2_evidence_store_from_env
+        env = {
+            "B2_EVIDENCE_S3_ENDPOINT": "https://s3.us-west-004.backblazeb2.com",
+            "B2_EVIDENCE_BUCKET": "evidence-test",
+            "B2_EVIDENCE_KEY_ID": "age-v2",
+            "B2_EVIDENCE_AGE_RECIPIENT": "age1" + "a" * 40,
+            "B2_EVIDENCE_AGE_IDENTITY_FILE": "/not-opened-before-json-validation",
+            "B2_EVIDENCE_AGE_RESTORE_IDENTITIES_JSON": '{"age-v1":"/old-a","age-v1":"/old-b"}',
+            "B2_EVIDENCE_RETENTION_DAYS": "30",
+            "B2_EVIDENCE_RETENTION_MODE": "GOVERNANCE",
+            "B2_EVIDENCE_APPLICATION_KEY_ID": "key-id",
+            "B2_EVIDENCE_APPLICATION_KEY": "secret",
+        }
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            build_b2_evidence_store_from_env(env, s3_client=object())
+
+
 if __name__ == "__main__": unittest.main()
