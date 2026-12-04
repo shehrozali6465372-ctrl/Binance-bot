@@ -41,3 +41,18 @@ The same account also contains separate projects `Binance-bot-production` (used 
 3. Approve the intended public-access/IP allowlist/branch-protection policy, backup/PITR retention and restore procedure.
 
 Until these are approved, do not run production migrations, change role grants, alter project settings, provision secrets, or enable recovery.
+
+## Owner approval record — exact production target identity (5 December 2026)
+
+**Approved by project owner:** The owner explicitly approved the exact Module 9 production target identity presented for confirmation:
+
+- Neon project: `Binance-bot-publisher-production` (`withered-cherry-74978567`)
+- Branch: `production` (`br-dry-sun-azrjwevu`)
+- Database: `binance_publisher_production`
+- Observed proxy host: `c-3.ap-southeast-1.aws.neon.tech`
+
+**Approval scope:** This approval establishes the intended production connection target identity only. It does not approve production migrations, schema changes, role/grant changes, public-access or IP-allowlist settings, branch protection, backup/PITR policy, restore procedures, runtime secret provisioning, deployment, provider activation, or publication. Those remain separate acceptance gates and are not changed by this record.
+
+**Blocker register effect:** Blocker #1 (formal owner approval of the exact production connection target) is **CLOSED / PASS** based on this explicit approval and the previously recorded read-only target evidence. Blockers #2–#30 are outside this change and were not modified or re-evaluated.
+
+**Safety:** No production database connection, query, migration, grant, setting change, secret operation, deployment, or publication was performed as part of recording this approval.
