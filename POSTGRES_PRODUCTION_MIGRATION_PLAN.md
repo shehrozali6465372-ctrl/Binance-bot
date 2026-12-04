@@ -90,3 +90,55 @@ The following is direct read-only evidence from the Neon connected account, not 
 - Read-only `information_schema.tables` inventory found only six on-chain tables: `layer1_onchain_asset_mappings`, `layer1_onchain_ingestion_blocks`, `layer1_onchain_ingestion_checkpoints`, `layer1_onchain_observations`, `layer1_onchain_solana_slot_journal`, `layer1_onchain_transfer_events`. Missing required current Module 9 objects include ingestion pages, page acceptance/lifecycle, quarantine, project-domain associations/events, scoped worker leases, Alchemy CU buckets and provider request-rate buckets.
 - Roles observed: `binance_publisher_app` is non-superuser and cannot create databases/roles or bypass RLS; `binance_publisher_owner` has elevated owner capabilities. The current `binance_publisher_app` has DELETE grants on all six existing on-chain tables and UPDATE grants on the append-only mappings/observations, conflicting with the checked-in least-privilege matrix. The new lease/quota/rate tables do not exist, so their grants cannot pass the runtime role audit.
 - This is an actual production blocker, not a reason to patch production in place. No production migration, grant, role, schema, data or environment change was performed. The production database must remain NO-GO until a production-derived disposable clone is brought to the exact migration/role contract, restore-tested, and separately approved for production migration.
+
+## Blocker #2 — production migration / backup / rollback authorization package (5 December 2026)
+
+**Disposition: PLAN PREPARED FOR OWNER APPROVAL — NOT AUTHORIZED FOR PRODUCTION EXECUTION.** This section is limited to Blocker #2. It does not close or alter any other blocker.
+
+### A. Pinned target and release scope
+
+- Approved target identity (Blocker #1): Neon project `Binance-bot-publisher-production` (`withered-cherry-74978567`), branch `production` (`br-dry-sun-azrjwevu`), database `binance_publisher_production`, proxy host `c-3.ap-southeast-1.aws.neon.tech`.
+- Candidate repository release at plan preparation: branch `work/main-reconciliation-2026-12-03`, commit `dffa2ad6d39b380f205c1a0645d9d9e6763458be`. This is a planning snapshot, not a production release authorization. Recompute the release SHA and both migration-directory manifests after PR review/merge; never reuse this SHA if source changes.
+- Migration scope to reconcile: 15 on-chain SQL files and 10 publication SQL files (25 source migrations total at this snapshot). The two directories share `layer1_schema_migrations`; each directory is applied as its own runner transaction with its advisory lock. Do not fabricate or replay the historical orphan migration `0002_onchain_worker_leases.sql`.
+
+### B. Backup prerequisites and evidence boundary
+
+- Intended backup destination: private Backblaze B2 bucket `binance-w2e-db-backups-2026`; encrypted `age` custom-format `pg_dump`; 14-day daily-object retention. Backup workflow is currently committed only on the draft continuation PR branch and is not active; no production backup object has been uploaded or restore-tested as of this plan.
+- Backup connection must use the dedicated read-only `binance_backup_reader`, direct Neon endpoint, `sslmode=verify-full`, and `channel_binding=require`. Never use the application or migration-owner DSN.
+- Scheduled backup workflow may become active only after its PR is reviewed/merged and a controlled default-branch dispatch succeeds. Acceptance requires object existence, read-scoped download, decryption with the offline age identity, restore to a disposable PostgreSQL database, schema/data integrity checks, and recorded duration. A green workflow alone is not DR acceptance.
+- Neon PITR retention and an exact named restore point have not been independently verified in this work item. The previously observed six-hour branch history setting is not accepted as a backup/restore guarantee. Before any production migration, record the actual Neon PITR window, selected restore timestamp/identifier, and the operator able to execute the restore.
+- Keep the age private identity offline and separately custodied; only the public recipient belongs in the backup workflow. Do not expose secret values in logs or documentation.
+
+### C. Mandatory pre-production rehearsal gates
+
+1. Freeze the exact candidate release SHA after review/merge; generate SHA-256 manifests for both migration directories and archive them with the change record.
+2. Re-read the production ledger read-only and classify every source-only migration, orphan ledger row, and checksum mismatch. No unexplained mismatch, duplicate, or fabricated historical SQL is permitted.
+3. Create a disposable Neon branch from the approved production point-in-time snapshot. Do not use the older unrelated disposable branch as a substitute for a production-derived clone.
+4. Run the exact migration runner against that clone, with production-equivalent database version and approved migration identity. Apply on-chain and publication directories separately. Capture start/end times, advisory-lock acquisition, transaction results, SQLSTATEs, and final ledger/checksum report.
+5. Verify all expected tables, indexes, constraints, foreign keys, sequences, append-only protections, and runtime/migrator role grants. Run the repository PostgreSQL integration suite against the clone. Rehearse application reads and publication/media receipt invariants without making external uploads or posts.
+6. Measure lock duration, disk headroom, migration runtime, and connection impact. The production window and numeric `lock_timeout` / `statement_timeout` must be set from clone measurements and owner/operator approval; do not invent values in advance.
+7. Restore a separate disposable database from the selected backup/PITR point. Verify schema, representative row counts, migration ledger, publication receipts, encrypted media-ticket invariants, and on-chain checkpoints. Record measured restore time and data-loss boundary.
+
+### D. Production execution sequence — requires separate explicit go authorization
+
+1. Confirm the named migration operator, independent restore operator, maintenance window, writer-quiescence method, communication channel, and rollback decision authority.
+2. Confirm a fresh successful encrypted backup object and independently verified restore path; record the exact PITR restore point and ensure it predates the migration window.
+3. Disable/quiesce all relevant writers and scheduled recovery; verify no in-flight publication/media-recovery operations. Do not enable recovery as part of this migration.
+4. Re-run target guard, TLS checks, role audit, migration-ledger audit, schema/row-count preflight, and disk/connection/long-transaction checks immediately before execution.
+5. Apply only the owner-approved forward migrations using the dedicated migration identity, strict TLS, configured timeouts, and one transaction per migration directory. Stop immediately on an unexpected ledger row, checksum mismatch, lock timeout, SQL error, or unexpected object shape.
+6. Capture the exact resulting ledger, checksums, schema/role postflight, test results, timings, and operator sign-off before resuming any writer.
+7. Resume only individually approved services after postflight passes. Keep live provider activation, media recovery, and Square publication disabled unless their own independent acceptance and activation approvals are complete.
+
+### E. Rollback and recovery decision rules
+
+- No checked-in down migrations exist; automatic SQL rollback after a committed migration is not promised.
+- If a migration fails before commit, confirm the transaction rolled back and the ledger is unchanged. Preserve logs and stop; do not delete ledger rows or edit checksums.
+- If any migration commits and postflight fails, stop writers and keep the system quiesced. The named incident/restore operator and owner must choose between a rehearsed forward-fix and PITR restore based on the recorded failure mode. Do not improvise manual reversal in production.
+- PITR restore must target a separately rehearsed restore point and a verified restore procedure. Record the expected data-loss boundary and reconcile any external side effects independently; database restore cannot undo an external Binance/Square post or object-storage write.
+- Resume traffic only after restore/forward-fix integrity checks and explicit owner release decision.
+
+### F. Explicit owner decision requested
+
+The owner is asked to approve or reject this **plan only**, including the backup/restore prerequisites, migration sequence, stop conditions, and rollback decision rules. Approval of this document would not itself authorize connecting to production, running migrations, changing roles/grants, enabling schedules, deploying, activating providers, or publishing. Those actions require a separate execution go decision after all rehearsal and operational evidence is attached.
+
+**Current status:** Blocker #2 remains **OPEN / AWAITING OWNER APPROVAL AND BACKUP/RESTORE EVIDENCE**. No production SQL, backup upload, migration, role/grant change, deployment, or activation was performed while preparing this plan.
