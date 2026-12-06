@@ -67,3 +67,34 @@ The production database currently has one application schema (`public`); no addi
 - The backup workflow uses only the public age recipient; the age private identity is intentionally not stored in GitHub.
 - Restore acceptance remains OPEN: operator must retrieve the offline age identity from its approved custody location, download the object with read-scoped access, decrypt it, restore it into a disposable PostgreSQL database, and run schema/data integrity checks. Record restore duration and recoverable point/time.
 - Migration clone rehearsal remains OPEN. No production migrations, schema writes, or application activation were performed by this backup workflow.
+
+
+## Blocker #2 continuation — restore, retention and latest backup evidence (6 December 2026)
+
+### Latest encrypted backup
+
+- Default-branch workflow run **47632240578** completed successfully after a manual dispatch on 6 December 2026. The default-branch restriction passed; the backup job completed successfully.
+- Uploaded object: `postgres/daily/binance_publisher_production-20261206T091650Z.dump.age` (86,968 bytes from independent B2 inventory).
+- Workflow log confirms B2 remote comparison: **0 differences found; 1 matching file**.
+- The prior scheduled run **47520002127** also completed successfully on 5 December 2026 and uploaded `binance_publisher_production-20261205T123041Z.dump.age`.
+- Current B2 daily-prefix inventory contains five timestamped encrypted backup objects (four from 4 December and one from 5 December) plus the new 6 December object; all observed objects are younger than 14 days. A disposable test object was uploaded and deleted successfully with `RCLONE_B2_HARD_DELETE=true`; a subsequent listing confirmed it absent.
+- A live `rclone delete --min-age 14d --dry-run` against the daily prefix returned no candidates. Because no object is yet 14 days old, actual expiry of an aged production backup has **not** been observed. Do not mark the 14-day expiry behavior fully accepted yet.
+- Backup-runner regression suite: **8 passed**.
+
+### Independent restore acceptance
+
+- Encrypted backup `binance_publisher_production-20261205T123041Z.dump.age` was downloaded, decrypted using the offline age identity, and restored into the explicitly disposable Neon database `binance_backup_restore_20261206` on branch `br-falling-butterfly-az03rryi` in project `orange-glade-36037611`.
+- Restore command pipeline completed in **68.37 seconds** (download/decrypt/restore command duration). This is a lab restore-pipeline measurement, not a complete application failover RTO.
+- Restored database read-only integrity: **38 tables, 70 indexes, 6 sequences, 5 migration rows, 0 invalid indexes, 0 unvalidated constraints**.
+- Independent live-production vs restored-backup schema digests match exactly: **294 columns, 145 constraints, 70 indexes**. The same 12 selected operational table counts also match: two terminal `layer1_runs` rows (`NO_CANDIDATE_OR_BLOCKED`), five migration rows, and zero rows in the selected publication/content tables.
+- The 6 December backup object has not itself been separately restored; the completed restore drill is against the 5 December object. The latest object is nevertheless confirmed uploaded and remotely compared byte-for-byte by the workflow.
+
+### PITR and recovery-point qualification
+
+- Production Neon project metadata still reports `history_retention_seconds=21600` (6 hours). This is the configured PITR history window, not a 14-day backup-retention guarantee.
+- The manual PITR snapshot label requested 2 December 2026 15:30Z, but the restored branch metadata reports `parent_timestamp=2026-12-02T14:53:16Z`. Schema comparison at the requested 15:30Z target was empty; exact data-time/RPO interpretation remains qualified pending provider confirmation.
+- Latest verified backup recovery point is **2026-12-06T09:16:50Z**. A contractual maximum RPO has not been measured or owner-approved. Daily scheduling is configured for 03:30 UTC; the 6 December backup was manually dispatched because no same-day scheduled run was present at the time of verification.
+
+### Disposition
+
+Backup creation, remote-object verification, one independent encrypted restore drill, schema/data spot-checks, and production-derived clone migration/role rehearsal are now evidenced. **Blocker #2 remains OPEN / NO-GO** pending live 14-day age-expiry evidence, exact PITR data-time/RPO confirmation, approved maximum RPO/RTO, latest-backup restore repetition or equivalent acceptance, and the separately authorized production migration change window. No production migration, role/grant modification, deployment, provider activation, recovery activation, or publication was performed.
