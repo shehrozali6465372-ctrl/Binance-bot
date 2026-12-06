@@ -39,6 +39,13 @@ class BackupWorkflowHealthTests(unittest.TestCase):
         self.assertFalse(result["healthy"])
         self.assertIn("failure", result["reason"])
 
+    def test_expected_slot_detector_does_not_flag_slots_before_rollout(self):
+        result = evaluate_expected_slots(
+            [], now=datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc),
+        )
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["checked_slots"], 0)
+
     def test_expected_slot_detector_flags_a_missed_due_slot(self):
         result = evaluate_expected_slots(
             [], now=datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc),
