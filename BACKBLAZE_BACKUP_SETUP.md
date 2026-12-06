@@ -65,5 +65,113 @@ The production database currently has one application schema (`public`); no addi
 - Uploaded encrypted object: `postgres/daily/binance_publisher_production-20261204T235721Z.dump.age`
 - Remote comparison output: `0 differences found`; `1 matching files`. This is an actual B2 remote comparison, not only a successful upload command.
 - The backup workflow uses only the public age recipient; the age private identity is intentionally not stored in GitHub.
-- Restore acceptance remains OPEN: operator must retrieve the offline age identity from its approved custody location, download the object with read-scoped access, decrypt it, restore it into a disposable PostgreSQL database, and run schema/data integrity checks. Record restore duration and recoverable point/time.
-- Migration clone rehearsal remains OPEN. No production migrations, schema writes, or application activation were performed by this backup workflow.
+- Historical status at the 4 December evidence checkpoint: restore acceptance was OPEN. This was superseded on 6 December by the independently verified full restore of the latest backup object recorded below.
+- Historical status at the 4 December evidence checkpoint: migration clone rehearsal was OPEN. The later disposable-clone rehearsal is recorded in the production migration readiness evidence; no production migrations, schema writes, or application activation were performed by this backup workflow.
+## Blocker #2 continuation — restore, retention and latest backup evidence (6 December 2026)
+
+### Latest encrypted backup
+
+- Default-branch workflow run **47632240578** completed successfully after a manual dispatch on 6 December 2026. The default-branch restriction passed; the backup job completed successfully.
+- Uploaded object: `postgres/daily/binance_publisher_production-20261206T091650Z.dump.age` (86,968 bytes from independent B2 inventory).
+- Workflow log confirms B2 remote comparison: **0 differences found; 1 matching file**.
+- The prior scheduled run **47520002127** also completed successfully on 5 December 2026 and uploaded `binance_publisher_production-20261205T123041Z.dump.age`.
+- Current B2 daily-prefix inventory contains five timestamped encrypted backup objects (four from 4 December and one from 5 December) plus the new 6 December object; all observed objects are younger than 14 days. A disposable test object was uploaded and deleted successfully with `RCLONE_B2_HARD_DELETE=true`; a subsequent listing confirmed it absent.
+- A live `rclone delete --min-age 14d --dry-run` against the daily prefix returned no candidates. Because no object is yet 14 days old, actual expiry of an aged production backup has **not** been observed. Do not mark the 14-day expiry behavior fully accepted yet.
+- Backup-runner regression suite: **8 passed**.
+
+### Independent restore acceptance
+
+- Encrypted backup `binance_publisher_production-20261205T123041Z.dump.age` was downloaded, decrypted using the offline age identity, and restored into the explicitly disposable Neon database `binance_backup_restore_20261206` on branch `br-falling-butterfly-az03rryi` in project `orange-glade-36037611`.
+- Restore command pipeline completed in **68.37 seconds** (download/decrypt/restore command duration). This is a lab restore-pipeline measurement, not a complete application failover RTO.
+- Restored database read-only integrity: **38 tables, 70 indexes, 6 sequences, 5 migration rows, 0 invalid indexes, 0 unvalidated constraints**.
+- Independent live-production vs restored-backup schema digests match exactly: **294 columns, 145 constraints, 70 indexes**. The same 12 selected operational table counts also match: two terminal `layer1_runs` rows (`NO_CANDIDATE_OR_BLOCKED`), five migration rows, and zero rows in the selected publication/content tables.
+- The 6 December backup object has not itself been separately restored; the completed restore drill is against the 5 December object. The latest object is nevertheless confirmed uploaded and remotely compared byte-for-byte by the workflow.
+
+### PITR and recovery-point qualification
+
+- Production Neon project metadata still reports `history_retention_seconds=21600` (6 hours). This is the configured PITR history window, not a 14-day backup-retention guarantee.
+- The manual PITR snapshot label requested 2 December 2026 15:30Z, but the restored branch metadata reports `parent_timestamp=2026-12-02T14:53:16Z`. Schema comparison at the requested 15:30Z target was empty; exact data-time/RPO interpretation remains qualified pending provider confirmation.
+- Latest verified backup recovery point is **2026-12-06T09:16:50Z**. A contractual maximum RPO has not been measured or owner-approved. Daily scheduling is configured for 03:30 UTC; the 6 December backup was manually dispatched because no same-day scheduled run was present at the time of verification.
+
+### Disposition
+
+Backup creation, remote-object verification, one independent encrypted restore drill, schema/data spot-checks, and production-derived clone migration/role rehearsal are now evidenced. **Blocker #2 remains OPEN / NO-GO** pending live 14-day age-expiry evidence, exact PITR data-time/RPO confirmation, approved maximum RPO/RTO, latest-backup restore repetition or equivalent acceptance, and the separately authorized production migration change window. No production migration, role/grant modification, deployment, provider activation, recovery activation, or publication was performed.
+
+
+**Schedule reliability caveat (6 December):** The configured cron is `30 3 * * *` (03:30 UTC), but the 5 December scheduled run was recorded at 12:30:22Z (job began at 12:30:27Z), approximately nine hours after the configured cron time. No 6 December scheduled event was visible by 09:16Z, so the 6 December backup was manually dispatched. A successful manual run proves the backup path, not reliable on-time scheduling. Add schedule-delay/missed-run monitoring and verify the next scheduled invocation before claiming the daily schedule is operationally reliable.
+
+
+**Latest-object archive validation (6 December 2026):** The 6 December object `binance_publisher_production-20261206T091650Z.dump.age` was independently downloaded from B2, decrypted with the offline identity, identified as a PostgreSQL custom archive (`v1.16-0`), and passed PostgreSQL 18 `pg_restore --list` with 189 TOC entries. The temporary ciphertext, plaintext dump, and TOC file were removed at process exit; cleanup check passed. This validates archive readability, not a second full restore. The earlier PG16 restore compatibility issue was exactly one PG18-only `SET transaction_timeout = 0;` line; removing that one generated-SQL line allowed the PG16 disposable restore to complete. No other SQL was altered.
+
+
+### Correction to backup-runner test provenance (6 December 2026)
+
+The current continuation environment `/tmp/pinterest-phase10-venv/bin/python` executed `pytest -q tests/test_backup_postgres_to_b2.py`: **8 passed**. This is a real captured test result. Earlier handoff notes saying pytest was not installed referred to an older RDC environment and are superseded by this run.
+
+### Neon-native schedule plan is not an existing configuration
+
+Neon account inventory and `get_snapshot_schedule` were rechecked on 6 December 2026. The production branch schedule is empty; the workflow's 03:30 UTC B2 cron is the only configured daily automation. Do not describe Neon daily snapshots as configured until the project is upgraded and the separate schedule is explicitly set and verified.
+
+
+### Latest 6 December backup — full independent restore acceptance (6 December 2026)
+
+- The latest B2 object `binance_publisher_production-20261206T091650Z.dump.age` was downloaded from the private `postgres/daily` prefix and decrypted with the offline age identity in a temporary directory. The temporary ciphertext, plaintext archive, generated SQL and pgpass file were removed at process exit.
+- Restore target was a **new disposable database** `binance_backup_restore_latest_20261206` on branch `blocker2-latest-backup-restore-2026-12-06`, project `orange-glade-36037611`. The existing 5 December restore database and production database were not overwritten.
+- Client connection used `sslmode=verify-full`, system CA root, and `channel_binding=require`. The target was PostgreSQL 16; the source archive was produced by PostgreSQL 18 tooling. The generated SQL contained one PostgreSQL-18-only `SET transaction_timeout = 0;` statement. That single unsupported setting line was removed from the generated restore SQL; no schema or data statements were edited. The full SQL restore then completed successfully with `ON_ERROR_STOP=1`.
+- Latest restore integrity: **38 tables, 70 indexes, 6 sequences, 5 migration-ledger rows, 0 invalid/unready indexes, 0 unvalidated constraints**.
+- Production vs latest-restore schema fingerprints match exactly: **294 columns**, **145 constraints**, **70 indexes**; all three canonical digests match byte-for-byte.
+- Production vs latest-restore selected operational/publication row counts match across 12 tables: two `layer1_runs` rows, five `layer1_schema_migrations` rows, and zero rows in the selected draft, image, publication, post, run and visual-validation tables.
+- This is a second full independent restore, now against the **6 December latest backup object**. It validates archive decryptability and database restore/integrity. It does not prove a full application failover RTO, 14-day object expiry, or an owner-approved maximum RPO.
+- Neon Free plan was retained. No plan upgrade, production branch setting, production schema, production role, production deployment, or production data was changed. The disposable restore branch/database are retained as evidence pending explicit cleanup authorization.
+
+**Updated Blocker #2 disposition:** Latest-object full restore is now **PASS**. Blocker #2 remains **OPEN / NO-GO** for the still-unproven 14-day aged-object expiry, exact PITR data-time/RPO confirmation, approved RPO/RTO, reliable scheduled-run timing/monitoring, and separately authorized production migration/change window.
+
+
+### Free-plan backup freshness monitor — implementation and local B2 verification (6 December 2026)
+
+- Added `scripts/check_backup_freshness.py` and unit tests. The checker reads only the B2 object inventory, accepts only timestamped encrypted production backup objects, and fails closed for an empty inventory, malformed matching object timestamp, stale latest object (>36 hours), or modification timestamp more than five minutes in the future.
+- Added `.github/workflows/monitor-database-backup-freshness.yml`: daily at **06:00 UTC**, plus manual dispatch restricted to the repository default branch. Permissions are `contents: read`; it uses the existing bucket-scoped B2 credentials and does not connect to PostgreSQL or read production data. A failed check produces a failed GitHub Actions run; notification delivery depends on repository/user GitHub notification settings and is not independently configured here.
+- Local live B2 inventory check on 6 December: **PASS**. Latest object was `binance_publisher_production-20261206T091650Z.dump.age`, B2 modification time `2026-12-06T09:17:16Z`, age approximately **1.07 hours** at check time.
+- TDD evidence: freshness unit tests **7 passed**; backup creation + freshness focused tests **14 passed**; complete current checkout test suite **46 passed**; `compileall` and `git diff --check` passed.
+- The monitor workflow is committed on the continuation branch only. GitHub scheduled workflows run from the repository default branch; this monitor is **not active** until the branch is merged into the default branch. No merge or production activation was performed.
+- The 36-hour threshold is a missed-backup detector with tolerance for observed GitHub schedule delays; it is not proof that the 03:30 UTC backup workflow starts exactly on time. It may detect a missed daily backup on the next monitor run rather than immediately.
+
+**Blocker #2 update:** latest backup full restore = PASS; live B2 freshness check = PASS; monitoring implementation/tests = PASS but not yet active on default branch. Blocker #2 remains **OPEN / NO-GO** pending default-branch activation and observed scheduled monitoring, real 14-day aged-object expiry, exact PITR data-time/RPO confirmation, owner-approved RPO/RTO, and production change-window authorization.
+
+
+### Critical B2 lifecycle configuration audit — 6 December 2026
+
+The bucket lifecycle was queried read-only through the Backblaze B2 Native API `b2_list_buckets` using the existing scoped application key. The actual bucket `binance-w2e-db-backups-2026` is private and reports exactly one lifecycle rule:
+
+```json
+{
+  "daysFromHidingToDeleting": 14,
+  "daysFromUploadingToHiding": null,
+  "daysFromStartingToCancelingUnfinishedLargeFiles": null,
+  "fileNamePrefix": ""
+}
+```
+
+Interpretation:
+- `daysFromUploadingToHiding=null` means the rule does **not** hide current uploaded backup objects after an age threshold.
+- `daysFromHidingToDeleting=14` deletes versions only after they have already been hidden (for example, by replacement or explicit hide).
+- The empty prefix applies this hidden-version deletion rule to the **entire bucket**, not just `postgres/daily/`.
+- Current backups use unique timestamped filenames, so daily uploads do not replace/hide prior daily objects. Therefore this lifecycle rule does **not** prove or implement automatic 14-day expiry for current timestamped backups.
+- The earlier `rclone delete --min-age 14d --dry-run` returned no candidates; that was not proof of a configured expiry policy.
+
+**Retention acceptance: FAIL / OPEN.** Do not represent the current bucket lifecycle as 14-day retention. No lifecycle rule was changed in this audit. A corrected policy must be explicitly designed to scope to `postgres/daily/`, specify whether retention is measured to hide or permanent deletion, account for B2's daily lifecycle processing, and preserve any non-backup objects in the bucket. Bucket lifecycle mutation is withheld pending explicit owner approval because the current empty prefix affects all hidden versions across the bucket.
+
+Official semantics: Backblaze states that `daysFromUploadingToHiding` also hides the most current version, while `daysFromHidingToDeleting` applies only to already hidden versions. See Backblaze's Lifecycle Rules documentation.
+
+**Updated Blocker #2 disposition:** Backup archive creation, latest full restore, schema/data spot checks and live B2 freshness verification remain PASS. The 14-day retention requirement is now explicitly **FAIL / OPEN** because the configured rule does not age-hide unique current backup objects. PITR data-time/RPO, approved RPO/RTO, and production migration/change-window authorization remain OPEN. No production data, Neon settings, or B2 lifecycle settings were modified.
+
+
+### B2 lifecycle retention rule corrected and API read-back verified (6 December 2026)
+
+- Owner explicitly approved replacing the existing broad empty-prefix rule with a backup-prefix-only rule.
+- Before mutation, the bucket was re-read by `b2_list_buckets` with the scoped `bucketId`; account-wide listing returned 401 because the key is bucket-restricted, while bucket-specific lookup succeeded. Bucket identity was confirmed as `binance-w2e-db-backups-2026`, type `allPrivate`, revision 3.
+- Using `b2_update_bucket` with `ifRevisionIs=3`, the prior lifecycle rule was replaced with exactly one rule: `fileNamePrefix=postgres/daily/`, `daysFromUploadingToHiding=14`, `daysFromHidingToDeleting=1`. The bucket remains private.
+- Update response reported revision 4. A separate fresh authorization and bucket-specific read-back confirmed the exact prefix and day values at revision 4. **API configuration verification: PASS.**
+- This rule causes current objects under `postgres/daily/` to become hidden after 14 days; hidden versions become deletion-eligible after one additional day, with actual processing performed by B2's lifecycle service (daily processing means exact permanent deletion time is not guaranteed). The rule no longer applies to other prefixes in this bucket.
+- This API read-back proves the rule is configured; it does not yet prove an aged production backup has actually been hidden/deleted. Continue to treat observed age-expiry as OPEN until an object passes the lifecycle threshold and its state is observed. Do not delete or overwrite a real backup to manufacture that evidence.
+- No backup objects were manually deleted. No production database, Neon setting, GitHub workflow activation, deployment, or application publication was changed by this B2 lifecycle update.
