@@ -127,3 +127,15 @@ Neon account inventory and `get_snapshot_schedule` were rechecked on 6 December 
 - Neon Free plan was retained. No plan upgrade, production branch setting, production schema, production role, production deployment, or production data was changed. The disposable restore branch/database are retained as evidence pending explicit cleanup authorization.
 
 **Updated Blocker #2 disposition:** Latest-object full restore is now **PASS**. Blocker #2 remains **OPEN / NO-GO** for the still-unproven 14-day aged-object expiry, exact PITR data-time/RPO confirmation, approved RPO/RTO, reliable scheduled-run timing/monitoring, and separately authorized production migration/change window.
+
+
+### Free-plan backup freshness monitor — implementation and local B2 verification (6 December 2026)
+
+- Added `scripts/check_backup_freshness.py` and unit tests. The checker reads only the B2 object inventory, accepts only timestamped encrypted production backup objects, and fails closed for an empty inventory, malformed matching object timestamp, stale latest object (>36 hours), or modification timestamp more than five minutes in the future.
+- Added `.github/workflows/monitor-database-backup-freshness.yml`: daily at **06:00 UTC**, plus manual dispatch restricted to the repository default branch. Permissions are `contents: read`; it uses the existing bucket-scoped B2 credentials and does not connect to PostgreSQL or read production data. A failed check produces a failed GitHub Actions run; notification delivery depends on repository/user GitHub notification settings and is not independently configured here.
+- Local live B2 inventory check on 6 December: **PASS**. Latest object was `binance_publisher_production-20261206T091650Z.dump.age`, B2 modification time `2026-12-06T09:17:16Z`, age approximately **1.07 hours** at check time.
+- TDD evidence: freshness unit tests **7 passed**; backup creation + freshness focused tests **14 passed**; complete current checkout test suite **46 passed**; `compileall` and `git diff --check` passed.
+- The monitor workflow is committed on the continuation branch only. GitHub scheduled workflows run from the repository default branch; this monitor is **not active** until the branch is merged into the default branch. No merge or production activation was performed.
+- The 36-hour threshold is a missed-backup detector with tolerance for observed GitHub schedule delays; it is not proof that the 03:30 UTC backup workflow starts exactly on time. It may detect a missed daily backup on the next monitor run rather than immediately.
+
+**Blocker #2 update:** latest backup full restore = PASS; live B2 freshness check = PASS; monitoring implementation/tests = PASS but not yet active on default branch. Blocker #2 remains **OPEN / NO-GO** pending default-branch activation and observed scheduled monitoring, real 14-day aged-object expiry, exact PITR data-time/RPO confirmation, owner-approved RPO/RTO, and production change-window authorization.
