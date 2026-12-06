@@ -113,3 +113,17 @@ The current continuation environment `/tmp/pinterest-phase10-venv/bin/python` ex
 ### Neon-native schedule plan is not an existing configuration
 
 Neon account inventory and `get_snapshot_schedule` were rechecked on 6 December 2026. The production branch schedule is empty; the workflow's 03:30 UTC B2 cron is the only configured daily automation. Do not describe Neon daily snapshots as configured until the project is upgraded and the separate schedule is explicitly set and verified.
+
+
+### Latest 6 December backup — full independent restore acceptance (6 December 2026)
+
+- The latest B2 object `binance_publisher_production-20261206T091650Z.dump.age` was downloaded from the private `postgres/daily` prefix and decrypted with the offline age identity in a temporary directory. The temporary ciphertext, plaintext archive, generated SQL and pgpass file were removed at process exit.
+- Restore target was a **new disposable database** `binance_backup_restore_latest_20261206` on branch `blocker2-latest-backup-restore-2026-12-06`, project `orange-glade-36037611`. The existing 5 December restore database and production database were not overwritten.
+- Client connection used `sslmode=verify-full`, system CA root, and `channel_binding=require`. The target was PostgreSQL 16; the source archive was produced by PostgreSQL 18 tooling. The generated SQL contained one PostgreSQL-18-only `SET transaction_timeout = 0;` statement. That single unsupported setting line was removed from the generated restore SQL; no schema or data statements were edited. The full SQL restore then completed successfully with `ON_ERROR_STOP=1`.
+- Latest restore integrity: **38 tables, 70 indexes, 6 sequences, 5 migration-ledger rows, 0 invalid/unready indexes, 0 unvalidated constraints**.
+- Production vs latest-restore schema fingerprints match exactly: **294 columns**, **145 constraints**, **70 indexes**; all three canonical digests match byte-for-byte.
+- Production vs latest-restore selected operational/publication row counts match across 12 tables: two `layer1_runs` rows, five `layer1_schema_migrations` rows, and zero rows in the selected draft, image, publication, post, run and visual-validation tables.
+- This is a second full independent restore, now against the **6 December latest backup object**. It validates archive decryptability and database restore/integrity. It does not prove a full application failover RTO, 14-day object expiry, or an owner-approved maximum RPO.
+- Neon Free plan was retained. No plan upgrade, production branch setting, production schema, production role, production deployment, or production data was changed. The disposable restore branch/database are retained as evidence pending explicit cleanup authorization.
+
+**Updated Blocker #2 disposition:** Latest-object full restore is now **PASS**. Blocker #2 remains **OPEN / NO-GO** for the still-unproven 14-day aged-object expiry, exact PITR data-time/RPO confirmation, approved RPO/RTO, reliable scheduled-run timing/monitoring, and separately authorized production migration/change window.
