@@ -137,3 +137,30 @@ Neon account inventory and `get_snapshot_schedule` were rechecked on 6 December 
 - The 36-hour threshold is a missed-backup detector with tolerance for observed GitHub schedule delays; it is not proof that the 03:30 UTC backup workflow starts exactly on time. It may detect a missed daily backup on the next monitor run rather than immediately.
 
 **Blocker #2 update:** latest backup full restore = PASS; live B2 freshness check = PASS; monitoring implementation/tests = PASS but not yet active on default branch. Blocker #2 remains **OPEN / NO-GO** pending default-branch activation and observed scheduled monitoring, real 14-day aged-object expiry, exact PITR data-time/RPO confirmation, owner-approved RPO/RTO, and production change-window authorization.
+
+
+### Critical B2 lifecycle configuration audit — 6 December 2026
+
+The bucket lifecycle was queried read-only through the Backblaze B2 Native API `b2_list_buckets` using the existing scoped application key. The actual bucket `binance-w2e-db-backups-2026` is private and reports exactly one lifecycle rule:
+
+```json
+{
+  "daysFromHidingToDeleting": 14,
+  "daysFromUploadingToHiding": null,
+  "daysFromStartingToCancelingUnfinishedLargeFiles": null,
+  "fileNamePrefix": ""
+}
+```
+
+Interpretation:
+- `daysFromUploadingToHiding=null` means the rule does **not** hide current uploaded backup objects after an age threshold.
+- `daysFromHidingToDeleting=14` deletes versions only after they have already been hidden (for example, by replacement or explicit hide).
+- The empty prefix applies this hidden-version deletion rule to the **entire bucket**, not just `postgres/daily/`.
+- Current backups use unique timestamped filenames, so daily uploads do not replace/hide prior daily objects. Therefore this lifecycle rule does **not** prove or implement automatic 14-day expiry for current timestamped backups.
+- The earlier `rclone delete --min-age 14d --dry-run` returned no candidates; that was not proof of a configured expiry policy.
+
+**Retention acceptance: FAIL / OPEN.** Do not represent the current bucket lifecycle as 14-day retention. No lifecycle rule was changed in this audit. A corrected policy must be explicitly designed to scope to `postgres/daily/`, specify whether retention is measured to hide or permanent deletion, account for B2's daily lifecycle processing, and preserve any non-backup objects in the bucket. Bucket lifecycle mutation is withheld pending explicit owner approval because the current empty prefix affects all hidden versions across the bucket.
+
+Official semantics: Backblaze states that `daysFromUploadingToHiding` also hides the most current version, while `daysFromHidingToDeleting` applies only to already hidden versions. See Backblaze's Lifecycle Rules documentation.
+
+**Updated Blocker #2 disposition:** Backup archive creation, latest full restore, schema/data spot checks and live B2 freshness verification remain PASS. The 14-day retention requirement is now explicitly **FAIL / OPEN** because the configured rule does not age-hide unique current backup objects. PITR data-time/RPO, approved RPO/RTO, and production migration/change-window authorization remain OPEN. No production data, Neon settings, or B2 lifecycle settings were modified.
