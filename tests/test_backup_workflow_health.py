@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-from scripts.check_backup_workflow_health import evaluate_latest_run
+from scripts.check_backup_workflow_health import evaluate_latest_run, evaluate_expected_slots
 
 
 class BackupWorkflowHealthTests(unittest.TestCase):
@@ -39,6 +39,42 @@ class BackupWorkflowHealthTests(unittest.TestCase):
         self.assertFalse(result["healthy"])
         self.assertIn("failure", result["reason"])
 
+    def test_expected_slot_detector_flags_a_missed_due_slot(self):
+        result = evaluate_expected_slots(
+            [], now=datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc),
+            slots=[(6, 7), (12, 7), (18, 7), (23, 7)], grace_hours=2,
+        )
+        self.assertFalse(result["healthy"])
+        self.assertIn("06:07", result["reason"])
+
+    def test_expected_slot_detector_accepts_run_inside_grace_window(self):
+        run = self.run_record(created=datetime(2026, 12, 7, 7, 30, tzinfo=timezone.utc))
+        prior = [self.run_record(created=datetime(2026, 12, 6, h, 20, tzinfo=timezone.utc)) for h in (12, 18, 23)]
+        result = evaluate_expected_slots(
+            [run, *prior], now=datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc),
+            slots=[(6, 7), (12, 7), (18, 7), (23, 7)], grace_hours=2,
+        )
+        self.assertTrue(result["healthy"])
+
+    def test_expected_slot_detector_flags_failed_slot_even_when_later_slot_succeeded(self):
+        runs = [
+            self.run_record(created=datetime(2026, 12, 7, 6, 20, tzinfo=timezone.utc), conclusion="failure"),
+            *[self.run_record(created=datetime(2026, 12, 6, h, 20, tzinfo=timezone.utc)) for h in (12, 18, 23)],
+        ]
+        result = evaluate_expected_slots(
+            runs, now=datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc),
+        )
+        self.assertFalse(result["healthy"])
+        self.assertIn("concluded failure", result["reason"])
+
+    def test_expected_slot_detector_ignores_not_yet_due_slots(self):
+        prior = [self.run_record(created=datetime(2026, 12, 6, h, 20, tzinfo=timezone.utc)) for h in (12, 18, 23)]
+        result = evaluate_expected_slots(
+            prior, now=datetime(2026, 12, 7, 7, 0, tzinfo=timezone.utc),
+            slots=[(6, 7), (12, 7), (18, 7), (23, 7)], grace_hours=2,
+        )
+        self.assertTrue(result["healthy"])
+
     def test_recent_successful_scheduled_run_is_healthy(self):
         result = evaluate_latest_run([self.run_record()], now=self.now, max_age_hours=30)
         self.assertTrue(result["healthy"])
@@ -53,9 +89,9 @@ class BackupWorkflowHealthTests(unittest.TestCase):
 
 
 class BackupWorkflowHealthWorkflowTests(unittest.TestCase):
-    def test_watchdog_is_daily_read_only_and_uses_only_alert_secrets(self):
+    def test_watchdog_runs_every_six_hours_read_only_and_uses_only_alert_secrets(self):
         workflow = Path(".github/workflows/backup-workflow-health-alert.yml").read_text()
-        self.assertIn('cron: "0 9 * * *"', workflow)
+        self.assertIn('cron: "0 3,9,15,21 * * *"', workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("actions: read", workflow)
         self.assertIn("contents: read", workflow)

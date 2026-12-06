@@ -52,7 +52,7 @@ class BackupFreshnessTests(unittest.TestCase):
 class BackupFreshnessWorkflowTests(unittest.TestCase):
     def test_monitor_is_daily_read_only_and_has_no_code_push_or_pr_trigger(self):
         workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
-        self.assertIn('cron: "0 6,12,18,23 * * *"', workflow)
+        self.assertIn('cron: "7 6,12,18,23 * * *"', workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("pull_request:", workflow)
         self.assertNotIn("push:", workflow)
