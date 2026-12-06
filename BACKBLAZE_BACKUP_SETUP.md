@@ -164,3 +164,14 @@ Interpretation:
 Official semantics: Backblaze states that `daysFromUploadingToHiding` also hides the most current version, while `daysFromHidingToDeleting` applies only to already hidden versions. See Backblaze's Lifecycle Rules documentation.
 
 **Updated Blocker #2 disposition:** Backup archive creation, latest full restore, schema/data spot checks and live B2 freshness verification remain PASS. The 14-day retention requirement is now explicitly **FAIL / OPEN** because the configured rule does not age-hide unique current backup objects. PITR data-time/RPO, approved RPO/RTO, and production migration/change-window authorization remain OPEN. No production data, Neon settings, or B2 lifecycle settings were modified.
+
+
+### B2 lifecycle retention rule corrected and API read-back verified (6 December 2026)
+
+- Owner explicitly approved replacing the existing broad empty-prefix rule with a backup-prefix-only rule.
+- Before mutation, the bucket was re-read by `b2_list_buckets` with the scoped `bucketId`; account-wide listing returned 401 because the key is bucket-restricted, while bucket-specific lookup succeeded. Bucket identity was confirmed as `binance-w2e-db-backups-2026`, type `allPrivate`, revision 3.
+- Using `b2_update_bucket` with `ifRevisionIs=3`, the prior lifecycle rule was replaced with exactly one rule: `fileNamePrefix=postgres/daily/`, `daysFromUploadingToHiding=14`, `daysFromHidingToDeleting=1`. The bucket remains private.
+- Update response reported revision 4. A separate fresh authorization and bucket-specific read-back confirmed the exact prefix and day values at revision 4. **API configuration verification: PASS.**
+- This rule causes current objects under `postgres/daily/` to become hidden after 14 days; hidden versions become deletion-eligible after one additional day, with actual processing performed by B2's lifecycle service (daily processing means exact permanent deletion time is not guaranteed). The rule no longer applies to other prefixes in this bucket.
+- This API read-back proves the rule is configured; it does not yet prove an aged production backup has actually been hidden/deleted. Continue to treat observed age-expiry as OPEN until an object passes the lifecycle threshold and its state is observed. Do not delete or overwrite a real backup to manufacture that evidence.
+- No backup objects were manually deleted. No production database, Neon setting, GitHub workflow activation, deployment, or application publication was changed by this B2 lifecycle update.
