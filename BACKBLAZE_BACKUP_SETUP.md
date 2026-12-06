@@ -67,8 +67,6 @@ The production database currently has one application schema (`public`); no addi
 - The backup workflow uses only the public age recipient; the age private identity is intentionally not stored in GitHub.
 - Restore acceptance remains OPEN: operator must retrieve the offline age identity from its approved custody location, download the object with read-scoped access, decrypt it, restore it into a disposable PostgreSQL database, and run schema/data integrity checks. Record restore duration and recoverable point/time.
 - Migration clone rehearsal remains OPEN. No production migrations, schema writes, or application activation were performed by this backup workflow.
-
-
 ## Blocker #2 continuation — restore, retention and latest backup evidence (6 December 2026)
 
 ### Latest encrypted backup
