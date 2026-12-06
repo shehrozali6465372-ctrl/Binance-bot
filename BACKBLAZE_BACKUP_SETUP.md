@@ -104,3 +104,12 @@ Backup creation, remote-object verification, one independent encrypted restore d
 
 
 **Latest-object archive validation (6 December 2026):** The 6 December object `binance_publisher_production-20261206T091650Z.dump.age` was independently downloaded from B2, decrypted with the offline identity, identified as a PostgreSQL custom archive (`v1.16-0`), and passed PostgreSQL 18 `pg_restore --list` with 189 TOC entries. The temporary ciphertext, plaintext dump, and TOC file were removed at process exit; cleanup check passed. This validates archive readability, not a second full restore. The earlier PG16 restore compatibility issue was exactly one PG18-only `SET transaction_timeout = 0;` line; removing that one generated-SQL line allowed the PG16 disposable restore to complete. No other SQL was altered.
+
+
+### Correction to backup-runner test provenance (6 December 2026)
+
+The current continuation environment `/tmp/pinterest-phase10-venv/bin/python` executed `pytest -q tests/test_backup_postgres_to_b2.py`: **8 passed**. This is a real captured test result. Earlier handoff notes saying pytest was not installed referred to an older RDC environment and are superseded by this run.
+
+### Neon-native schedule plan is not an existing configuration
+
+Neon account inventory and `get_snapshot_schedule` were rechecked on 6 December 2026. The production branch schedule is empty; the workflow's 03:30 UTC B2 cron is the only configured daily automation. Do not describe Neon daily snapshots as configured until the project is upgraded and the separate schedule is explicitly set and verified.
