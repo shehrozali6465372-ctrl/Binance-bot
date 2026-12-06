@@ -1,0 +1,158 @@
+"""Alert when scheduled encrypted-backup workflows stop running or fail."""
+from __future__ import annotations
+
+import json
+import os
+import smtplib
+import ssl
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from email.message import EmailMessage
+from typing import Any
+
+
+WORKFLOWS = {
+    "daily-database-backup.yml": 30,
+    # The freshness monitor runs at 06:00, 12:00, 18:00 and 23:00 UTC.
+    "monitor-database-backup-freshness.yml": 8,
+}
+
+
+def _timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("workflow run timestamp must include timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def evaluate_latest_run(
+    runs: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+    max_age_hours: int = 30,
+) -> dict[str, Any]:
+    """Evaluate the latest scheduled workflow run; missing/stale/failure is unhealthy."""
+    if max_age_hours <= 0:
+        raise ValueError("maximum run age must be positive")
+    if not runs:
+        return {"healthy": False, "reason": "no scheduled run was found", "url": ""}
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    latest = max(runs, key=lambda item: _timestamp(item["created_at"]))
+    created = _timestamp(latest["created_at"])
+    age_seconds = max(0, int((current - created).total_seconds()))
+    url = str(latest.get("html_url") or "")
+    if age_seconds > max_age_hours * 3600:
+        return {
+            "healthy": False,
+            "reason": f"latest scheduled run is older than {max_age_hours} hours",
+            "url": url,
+            "age_seconds": age_seconds,
+        }
+    if latest.get("status") == "completed" and latest.get("conclusion") != "success":
+        return {
+            "healthy": False,
+            "reason": f"latest scheduled run concluded {latest.get('conclusion') or 'without a conclusion'}",
+            "url": url,
+            "age_seconds": age_seconds,
+        }
+    return {
+        "healthy": True,
+        "reason": "recent scheduled run is healthy or still in progress",
+        "url": url,
+        "age_seconds": age_seconds,
+    }
+
+
+def _github_get(url: str, token: str) -> dict[str, Any]:
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("GitHub API returned an unexpected response")
+    return payload
+
+
+def collect_health(repository: str, token: str, api_url: str) -> list[dict[str, Any]]:
+    root = api_url.rstrip("/")
+    workflows = _github_get(
+        f"{root}/repos/{repository}/actions/workflows?per_page=100", token
+    ).get("workflows", [])
+    by_name = {item.get("path", "").rsplit("/", 1)[-1]: item for item in workflows}
+    results = []
+    for filename, max_age in WORKFLOWS.items():
+        workflow = by_name.get(filename)
+        if not workflow:
+            health = evaluate_latest_run([], max_age_hours=max_age)
+        else:
+            encoded = urllib.parse.quote(str(workflow["id"]), safe="")
+            runs = _github_get(
+                f"{root}/repos/{repository}/actions/workflows/{encoded}/runs"
+                "?event=schedule&per_page=1",
+                token,
+            ).get("workflow_runs", [])
+            health = evaluate_latest_run(runs, max_age_hours=max_age)
+        results.append({"workflow": filename, **health})
+    return results
+
+
+def send_alert(results: list[dict[str, Any]]) -> None:
+    username = os.environ["ALERT_SMTP_USERNAME"]
+    password = os.environ["ALERT_SMTP_PASSWORD"].replace(" ", "")
+    recipient = os.environ["ALERT_EMAIL_TO"]
+    message = EmailMessage()
+    message["Subject"] = "[Binance W2E] Backup workflow alert"
+    message["From"] = username
+    message["To"] = recipient
+    lines = [
+        "One or more scheduled encrypted-backup workflows need attention.",
+        "",
+    ]
+    for item in results:
+        lines.extend(
+            [
+                f"Workflow: {item['workflow']}",
+                f"Status: {'HEALTHY' if item['healthy'] else 'ALERT'}",
+                f"Reason: {item['reason']}",
+                f"Run: {item.get('url') or 'No scheduled run found'}",
+                "",
+            ]
+        )
+    lines.append("This alert does not authorize production publishing or database changes.")
+    message.set_content("\n".join(lines))
+    context = ssl.create_default_context()
+    with smtplib.SMTP("smtp.gmail.com", 587, timeout=20) as server:
+        server.ehlo()
+        server.starttls(context=context)
+        server.ehlo()
+        server.login(username, password)
+        server.send_message(message)
+
+
+def main() -> int:
+    repository = os.environ["GITHUB_REPOSITORY"]
+    token = os.environ["GITHUB_TOKEN"]
+    api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    results = collect_health(repository, token, api_url)
+    for item in results:
+        print(
+            f"{'BACKUP_WORKFLOW=PASS' if item['healthy'] else 'BACKUP_WORKFLOW=ALERT'} "
+            f"workflow={item['workflow']} reason={item['reason']} url={item.get('url', '')}"
+        )
+    unhealthy = [item for item in results if not item["healthy"]]
+    if unhealthy:
+        send_alert(unhealthy)
+        print(f"BACKUP_ALERT_EMAIL_SENT count={len(unhealthy)}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
