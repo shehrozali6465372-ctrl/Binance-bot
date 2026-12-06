@@ -2,7 +2,7 @@ name: Daily encrypted PostgreSQL backup freshness monitor
 
 on:
   schedule:
-    - cron: "0 6,12,18,23 * * *"
+    - cron: "7 6,12,18,23 * * *"
   workflow_dispatch:
 
 permissions:
