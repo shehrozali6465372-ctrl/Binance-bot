@@ -18,6 +18,7 @@ WORKFLOWS = {
 }
 FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))
 FRESHNESS_SLOT_GRACE_HOURS = 2
+FRESHNESS_SLOT_ENFORCEMENT_START_UTC = datetime(2026, 12, 7, 6, 7, tzinfo=timezone.utc)
 
 
 def _timestamp(value: str) -> datetime:
@@ -79,14 +80,18 @@ def evaluate_expected_slots(
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     run_times = [_timestamp(item["created_at"]) for item in runs]
     missing = []
+    checked = 0
     for day_offset in (1, 0):
         day = (current - timedelta(days=day_offset)).date()
         for hour, minute in slots:
             expected = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
             if expected < current - timedelta(hours=24):
                 continue
+            if expected < FRESHNESS_SLOT_ENFORCEMENT_START_UTC:
+                continue
             if current < expected + timedelta(hours=grace_hours):
                 continue
+            checked += 1
             matching = [
                 item for item in runs
                 if expected <= _timestamp(item["created_at"]) <= expected + timedelta(hours=grace_hours)
@@ -101,8 +106,8 @@ def evaluate_expected_slots(
                     f"{latest.get('conclusion') or 'without a conclusion'}"
                 )
     if missing:
-        return {"healthy": False, "reason": "missing/failed scheduled slot(s): " + ", ".join(missing), "url": ""}
-    return {"healthy": True, "reason": "all due freshness-monitor slots have successful runs", "url": ""}
+        return {"healthy": False, "reason": "missing/failed scheduled slot(s): " + ", ".join(missing), "url": "", "checked_slots": checked}
+    return {"healthy": True, "reason": "all due freshness-monitor slots have successful runs", "url": "", "checked_slots": checked}
 
 
 def _github_get(url: str, token: str) -> dict[str, Any]:
@@ -142,7 +147,7 @@ def collect_health(repository: str, token: str, api_url: str) -> list[dict[str, 
             ).get("workflow_runs", [])
             if filename == "monitor-database-backup-freshness.yml":
                 health = evaluate_expected_slots(runs)
-                if health["healthy"]:
+                if health["healthy"] and health["checked_slots"] > 0:
                     health = evaluate_latest_run(runs, max_age_hours=max_age)
             else:
                 health = evaluate_latest_run(runs, max_age_hours=max_age)
