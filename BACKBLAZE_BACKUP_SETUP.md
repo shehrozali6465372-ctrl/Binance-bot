@@ -65,8 +65,8 @@ The production database currently has one application schema (`public`); no addi
 - Uploaded encrypted object: `postgres/daily/binance_publisher_production-20261204T235721Z.dump.age`
 - Remote comparison output: `0 differences found`; `1 matching files`. This is an actual B2 remote comparison, not only a successful upload command.
 - The backup workflow uses only the public age recipient; the age private identity is intentionally not stored in GitHub.
-- Restore acceptance remains OPEN: operator must retrieve the offline age identity from its approved custody location, download the object with read-scoped access, decrypt it, restore it into a disposable PostgreSQL database, and run schema/data integrity checks. Record restore duration and recoverable point/time.
-- Migration clone rehearsal remains OPEN. No production migrations, schema writes, or application activation were performed by this backup workflow.
+- Historical status at the 4 December evidence checkpoint: restore acceptance was OPEN. This was superseded on 6 December by the independently verified full restore of the latest backup object recorded below.
+- Historical status at the 4 December evidence checkpoint: migration clone rehearsal was OPEN. The later disposable-clone rehearsal is recorded in the production migration readiness evidence; no production migrations, schema writes, or application activation were performed by this backup workflow.
 ## Blocker #2 continuation — restore, retention and latest backup evidence (6 December 2026)
 
 ### Latest encrypted backup
