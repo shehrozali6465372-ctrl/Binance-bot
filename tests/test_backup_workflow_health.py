@@ -45,6 +45,10 @@ class BackupWorkflowHealthTests(unittest.TestCase):
         )
         self.assertTrue(result["healthy"])
         self.assertEqual(result["checked_slots"], 0)
+        self.assertEqual(
+            result["reason"],
+            "no freshness-monitor slots have reached their grace deadline yet",
+        )
 
     def test_expected_slot_detector_flags_a_missed_due_slot(self):
         result = evaluate_expected_slots(
