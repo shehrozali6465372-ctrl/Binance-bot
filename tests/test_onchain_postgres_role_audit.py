@@ -144,6 +144,16 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             {"SELECT", "INSERT", "UPDATE", "DELETE"},
         )
 
+    def test_project_domain_event_identity_sequence_is_audited(self):
+        sequence = "layer1_onchain_project_domain_association_events_event_id_seq"
+        self.assertIn(sequence, role_audit.AUDIT_SEQUENCES)
+        report = audit_association_role_boundary(
+            FakeConnection(missing={sequence}),
+            migration_role="schema_migrator",
+            application_role="onchain_app",
+        )
+        self.assertEqual(report["status"], "FAIL")
+
     def test_onchain_ingestion_privileges_match_append_only_and_mutable_paths(self):
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_asset_mappings"], {"SELECT", "INSERT"})
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_observations"], {"SELECT", "INSERT"})
