@@ -1,4 +1,68 @@
-# Production Readiness Report — Binance-bot
+# Current production readiness — 2026-12-08
+
+**Current verdict: NO-GO.** This addendum supersedes the older assessment below. No production database migration, production privilege handoff, deployment, or Square publishing activation was performed in this verification cycle.
+
+**Repository:** `shehrozali6465372-ctrl/Binance-bot`  
+**Verified main commit:** `ec30d6c1ba7c5c13aa44e988656804e4f8401419`
+
+## Changes merged and verified
+
+- **PR #43** — backup workflow missed-slot detection; merged. Its head CI had 7 successful checks, 1 expected skip, 0 failures.
+- **PR #48** — migration-login, migrator schema-create, replication/elevated-role and SET-membership checks; merged. Head CI had 7 successful checks, 1 expected skip, 0 failures.
+- **PR #49** — one-time owner-only PostgreSQL role handoff SQL and contract tests; merged. Head CI had 7 successful checks, 1 expected skip, 0 failures.
+- PR #49's handoff script was executed on a disposable production-derived Neon branch. The endpoint was suspended after the rehearsal.
+
+## Current verified blockers
+
+### PB-2 — backup monitoring and recovery
+
+- Latest scheduled daily backup found: **2026-12-07 14:04 UTC**, successful. B2 object: `binance_publisher_production-20261207T140417Z.dump.age` in `binance-w2e-db-backups-2026/postgres/daily`.
+- The configured daily slot is 03:30 UTC, but the observed scheduled run started at 14:04 UTC; the delay remains unexplained.
+- Latest scheduled freshness monitor found: **2026-12-07 19:03 UTC**, successful for the 18:07 UTC slot. Log reported `BACKUP_FRESHNESS=PASS` and object age 4.98 hours.
+- Freshness slots 06:07 and 12:07 UTC on Dec 7 were missed; 18:07 passed; the 23:07 slot was still within its two-hour grace window at the last check (23:14 UTC).
+- The watchdog has **no verified scheduled runs**; only manual runs were found. Its 15:11 and 21:11 UTC slots had no scheduled run; the latter had passed its two-hour grace deadline at the last check.
+- PR #43 improves missed-slot detection, but no post-merge scheduled evidence was present in the latest run-history check. Scheduled alert delivery is therefore still unproven. Manual-run email evidence does not close this gate.
+- B2's 14-day hide plus one-day delete lifecycle configuration was read back successfully; actual expiry of an aged backup object has not yet been observed.
+- Latest full restore evidence remains the Dec 6 09:16 UTC backup. The Dec 7 14:04 UTC object has not been independently restored.
+- Production Neon PITR history is **6 hours**. The production branch's automatic snapshot schedule is empty and its snapshot listing was empty.
+- Approved recovery targets are RPO ≤1 hour and RTO ≤4 hours; a measured restore drill against the newest backup and PITR continuity evidence remain open.
+
+### PB-5 — PostgreSQL migration and role boundary
+
+Production target: Neon project `withered-cherry-74978567`, branch `production` (`br-dry-sun-azrjwevu`), database `binance_publisher_production`, PostgreSQL 16, `aws-ap-southeast-1`.
+
+Read-only production snapshot:
+- 38 public tables, 6 sequences, and 5 migration-ledger rows.
+- 12 of the 41 expected application tables are absent; 20 source migrations remain pending (14 on-chain and 6 publication).
+- 35 tables are owned by `binance_publisher_owner`; 3 are already owned by `binance_publisher_migrator`.
+- The application role has broad table DML grants; the owner's default table ACL grants SELECT/INSERT/UPDATE/DELETE to the application role.
+- The migrator has public-schema CREATE; the migration login can SET the migrator role; the application role cannot CREATE in the schema and is not a member of the migrator.
+
+Disposable rehearsal branch: `pb5-role-handoff-script-test-2026-12-08` (`br-twilight-paper-azve67cj`):
+- All 25 source migration versions were represented in the ledger with 25 distinct checksums.
+- 50/50 tables and 9/9 sequences ended owned by `binance_publisher_migrator`.
+- Application table grants: 0 missing, 0 extra against the role-audit contract.
+- No application default table grants and no PUBLIC table/sequence grants remained.
+- Application could not assume the migrator; migration login could SET the migrator; owner's temporary SET option was restored to false.
+- The one-time handoff script completed successfully. The disposable compute endpoint was suspended afterward.
+
+The rehearsal mirrored the repository's directory-scoped transaction/advisory-lock sequence through Neon SQL transactions; it did not invoke the Python migration runner itself. CI covers the runner and role-audit tests. Production remains unchanged: the 20 migrations are still pending and the role handoff has not been executed there.
+
+## Remaining gates before production GO
+
+1. Obtain post-merge scheduled backup, freshness, watchdog, and scheduled email-delivery evidence.
+2. Independently restore the Dec 7 backup object to an isolated target and measure RTO; verify PITR/WAL continuity against the approved RPO.
+3. Observe the B2 14-day lifecycle expiry on an aged object.
+4. Confirm the Neon PITR/snapshot retention strategy meets the approved recovery target.
+5. Execute the rehearsed production migration sequence only in an explicitly approved change window, then run the role audit against production.
+6. Complete live CMS connectivity and publication safety checks before any publisher activation.
+
+**No production GO has been granted.** A successful code merge or disposable rehearsal is not production activation.
+
+---
+
+## Historical assessment (2026-11-10; superseded)
+
 
 **Assessment date:** 2026-11-10 UTC  
 **Repository:** `shehrozali6465372-ctrl/Binance-bot`  
