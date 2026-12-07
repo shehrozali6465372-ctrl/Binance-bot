@@ -139,5 +139,68 @@ class BackupWorkflowHealthWorkflowTests(unittest.TestCase):
         self.assertEqual(WORKFLOWS["monitor-database-backup-freshness.yml"], 8)
 
 
+class BackupWorkflowScheduleCoverageTests(unittest.TestCase):
+    def test_schedule_registry_includes_daily_backup_freshness_and_watchdog(self):
+        from scripts.check_backup_workflow_health import SCHEDULES, WORKFLOWS
+
+        self.assertEqual(
+            set(WORKFLOWS),
+            {
+                "daily-database-backup.yml",
+                "monitor-database-backup-freshness.yml",
+                "backup-workflow-health-alert.yml",
+            },
+        )
+        self.assertEqual(SCHEDULES["daily-database-backup.yml"]["slots"], ((3, 30),))
+        self.assertEqual(
+            SCHEDULES["backup-workflow-health-alert.yml"]["slots"],
+            ((3, 11), (9, 11), (15, 11), (21, 11)),
+        )
+
+    def test_collect_health_alerts_for_late_backup_and_missing_watchdog_slots(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_health
+
+        now = datetime(2026, 12, 7, 21, 37, tzinfo=timezone.utc)
+        workflows = [
+            {"id": 441503108, "path": ".github/workflows/daily-database-backup.yml"},
+            {"id": 442927671, "path": ".github/workflows/monitor-database-backup-freshness.yml"},
+            {"id": 443455756, "path": ".github/workflows/backup-workflow-health-alert.yml"},
+        ]
+        responses = {
+            "workflows": {"workflows": workflows},
+            "441503108": {"workflow_runs": [self_run("2026-12-07T14:04:05Z")]},
+            "442927671": {"workflow_runs": [self_run("2026-12-07T19:03:29Z")]},
+            "443455756": {"workflow_runs": []},
+        }
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return responses["workflows"]
+            for workflow_id, payload in responses.items():
+                if workflow_id != "workflows" and f"/{workflow_id}/runs" in url:
+                    return payload
+            self.fail(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get):
+            results = collect_health("owner/repo", "token", "https://api.github.com", now=now)
+
+        by_name = {item["workflow"]: item for item in results}
+        self.assertEqual(set(by_name), {item["path"].split("/")[-1] for item in workflows})
+        self.assertFalse(by_name["daily-database-backup.yml"]["healthy"])
+        self.assertIn("03:30", by_name["daily-database-backup.yml"]["reason"])
+        self.assertFalse(by_name["backup-workflow-health-alert.yml"]["healthy"])
+        self.assertIn("15:11", by_name["backup-workflow-health-alert.yml"]["reason"])
+
+
+def self_run(created_at):
+    return {
+        "created_at": created_at,
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://github.com/example/repo/actions/runs/123",
+    }
+
+
 if __name__ == "__main__":
     unittest.main()
