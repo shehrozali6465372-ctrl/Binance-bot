@@ -31,7 +31,7 @@ class FakeConnection:
                  migration_bypassrls=False, migration_login=False, application_superuser=False,
                  application_createdb=False, application_createrole=False,
                  application_bypassrls=False, application_login=True, public_grants=(),
-                 default_public_grants=()):
+                 default_public_grants=(), default_application_grants=()):
         self.owner = owner
         self.update = update
         self.delete = delete
@@ -49,6 +49,7 @@ class FakeConnection:
         self.missing_update_tables = set(missing_update_tables)
         self.public_grants = list(public_grants)
         self.default_public_grants = list(default_public_grants)
+        self.default_application_grants = list(default_application_grants)
         self.role_flags = {
             "schema_migrator": (migration_superuser, migration_createdb, migration_createrole, migration_bypassrls, migration_login),
             "onchain_app": (application_superuser, application_createdb, application_createrole, application_bypassrls, application_login),
@@ -57,7 +58,7 @@ class FakeConnection:
 
     def execute(self, query, params=()):
         self.queries.append((query, params))
-        if "FROM pg_roles" in query:
+        if "SELECT rolname, rolsuper" in query and "FROM pg_roles" in query:
             return FakeResult([
                 {"rolname": name, "rolsuper": self.role_flags[name][0],
                  "rolcreatedb": self.role_flags[name][1], "rolcreaterole": self.role_flags[name][2],
@@ -69,7 +70,9 @@ class FakeConnection:
         if "has_schema_privilege" in query:
             return FakeResult([{"can_usage": self.schema_usage, "can_create": self.can_create}])
         if "FROM pg_default_acl" in query:
-            return FakeResult(self.default_public_grants)
+            if "a.grantee = 0" in query:
+                return FakeResult(self.default_public_grants)
+            return FakeResult(self.default_application_grants)
         if "aclexplode" in query:
             return FakeResult(self.public_grants)
         if "c.relkind = 'S'" in query:
@@ -82,7 +85,7 @@ class FakeConnection:
         if "FROM pg_class" in query:
             rows = []
             update_tables = {
-                "layer1_event_lifecycle", "layer1_onchain_worker_leases",
+                "layer1_event_lifecycle", "layer1_identity_proofs", "layer1_onchain_worker_leases",
                 "layer1_onchain_ingestion_checkpoints", "layer1_onchain_ingestion_pages",
                 "layer1_onchain_transfer_events",
                 "layer1_onchain_ingestion_blocks", "layer1_onchain_solana_slot_journal",
@@ -90,7 +93,7 @@ class FakeConnection:
                 "layer1_onchain_provider_request_buckets", "publication_attempts",
                              "publication_quota_reservations", "publication_media_upload_intents",
                              "post_analytics", "layer1_runs"}
-            delete_tables = {"layer1_run_lease"}
+            delete_tables = {"layer1_run_lease", "layer1_identity_proofs"}
             for table in params[-1]:
                 if table in self.missing:
                     continue
@@ -121,7 +124,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             "content_draft_versions", "content_draft_validation_results",
             "visual_validation_results", "image_generation_artifacts",
             "opportunity_decisions", "layer1_claim_verification_runs",
-            "posts", "post_analytics", "metrics", "runs", "layer1_run_lease",
+            "posts", "post_analytics", "metrics", "runs", "layer1_run_lease", "layer1_identity_proofs",
             "layer1_onchain_worker_leases", "layer1_onchain_project_domain_association_events",
             "layer1_onchain_asset_mappings", "layer1_onchain_observations",
             "layer1_onchain_ingestion_checkpoints", "layer1_onchain_transfer_events",
@@ -132,6 +135,14 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             "layer1_runs",
         }
         self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
+
+    def test_identity_proof_cache_has_scoped_delete_privilege(self):
+        self.assertIn("layer1_identity_proofs", role_audit.AUDIT_TABLES)
+        self.assertIn("layer1_identity_proofs", role_audit.DELETE_ALLOWED_TABLES)
+        self.assertEqual(
+            role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_identity_proofs"],
+            {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        )
 
     def test_onchain_ingestion_privileges_match_append_only_and_mutable_paths(self):
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_asset_mappings"], {"SELECT", "INSERT"})
@@ -170,6 +181,8 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             {"public_grants": ({"object_type": "sequence", "object_name": "posts_id_seq", "privilege_type": "USAGE"},)},
             {"public_grants": ({"object_type": "schema", "object_name": "public", "privilege_type": "CREATE"},)},
             {"default_public_grants": ({"owner_role": "schema_migrator", "object_type": "r", "privilege_type": "INSERT"},)},
+            {"default_application_grants": ({"owner_role": "schema_migrator", "object_type": "r", "privilege_type": "DELETE"},)},
+            {"default_application_grants": ({"owner_role": "schema_migrator", "object_type": "S", "privilege_type": "UPDATE"},)},
         )
         for case in cases:
             with self.subTest(case=case):
