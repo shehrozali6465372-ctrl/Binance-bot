@@ -31,7 +31,7 @@ class FakeConnection:
                  migration_bypassrls=False, migration_login=False, application_superuser=False,
                  application_createdb=False, application_createrole=False,
                  application_bypassrls=False, application_login=True, public_grants=(),
-                 default_public_grants=()):
+                 default_public_grants=(), default_application_grants=()):
         self.owner = owner
         self.update = update
         self.delete = delete
@@ -49,6 +49,7 @@ class FakeConnection:
         self.missing_update_tables = set(missing_update_tables)
         self.public_grants = list(public_grants)
         self.default_public_grants = list(default_public_grants)
+        self.default_application_grants = list(default_application_grants)
         self.role_flags = {
             "schema_migrator": (migration_superuser, migration_createdb, migration_createrole, migration_bypassrls, migration_login),
             "onchain_app": (application_superuser, application_createdb, application_createrole, application_bypassrls, application_login),
@@ -69,7 +70,9 @@ class FakeConnection:
         if "has_schema_privilege" in query:
             return FakeResult([{"can_usage": self.schema_usage, "can_create": self.can_create}])
         if "FROM pg_default_acl" in query:
-            return FakeResult(self.default_public_grants)
+            if "a.grantee = 0" in query:
+                return FakeResult(self.default_public_grants)
+            return FakeResult(self.default_application_grants)
         if "aclexplode" in query:
             return FakeResult(self.public_grants)
         if "c.relkind = 'S'" in query:
@@ -177,6 +180,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             {"public_grants": ({"object_type": "sequence", "object_name": "posts_id_seq", "privilege_type": "USAGE"},)},
             {"public_grants": ({"object_type": "schema", "object_name": "public", "privilege_type": "CREATE"},)},
             {"default_public_grants": ({"owner_role": "schema_migrator", "object_type": "r", "privilege_type": "INSERT"},)},
+            {"default_application_grants": ({"owner_role": "schema_migrator", "object_type": "r", "privilege_type": "DELETE"},)},
         )
         for case in cases:
             with self.subTest(case=case):
