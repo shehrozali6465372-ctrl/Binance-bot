@@ -1,8 +1,8 @@
 -- ONE-TIME OWNER-ONLY ROLE HANDOFF. DO NOT RUN BEFORE ALL 25 SOURCE MIGRATIONS ARE APPLIED.
 -- Connect as binance_publisher_owner. Execute the entire file in ONE transaction.
 -- This is not a normal migration; do not run it as binance_publisher_migration_login.
--- It transfers 47 tables: 35 existing owner-owned tables plus 12 tables created by the initial owner-run migrations.
--- Three pre-existing tables are already migrator-owned and are intentionally excluded.
+-- It transfers 44 tables: 35 existing owner-owned tables plus 9 on-chain tables created by the owner-run on-chain migrations.
+-- Three pre-existing tables and three publication tables created by the migrator are already migrator-owned and intentionally excluded.
 -- Afterward run scripts/audit_onchain_postgres_roles.py and verify every gate before production GO.
 
 GRANT CREATE ON SCHEMA public TO binance_publisher_migrator;
@@ -57,9 +57,6 @@ ALTER TABLE public."layer1_onchain_provider_quota_buckets" OWNER TO binance_publ
 ALTER TABLE public."layer1_onchain_provider_request_buckets" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."layer1_onchain_solana_quarantine" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."layer1_onchain_worker_leases" OWNER TO binance_publisher_migrator;
-ALTER TABLE public."publication_acceptance_receipts" OWNER TO binance_publisher_migrator;
-ALTER TABLE public."publication_media_upload_intents" OWNER TO binance_publisher_migrator;
-ALTER TABLE public."publication_media_upload_receipts" OWNER TO binance_publisher_migrator;
 
 SET LOCAL ROLE binance_publisher_migrator;
 ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM binance_publisher_app;
