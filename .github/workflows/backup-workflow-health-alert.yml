@@ -2,7 +2,7 @@ name: Backup workflow missed-run and failure email alert
 
 on:
   schedule:
-    - cron: "0 3,9,15,21 * * *"
+    - cron: "11 3,9,15,21 * * *"
   workflow_dispatch:
 
 permissions:

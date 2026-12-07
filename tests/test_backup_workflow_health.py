@@ -74,6 +74,27 @@ class BackupWorkflowHealthTests(unittest.TestCase):
         self.assertFalse(result["healthy"])
         self.assertIn("concluded failure", result["reason"])
 
+    def test_daily_backup_is_not_declared_missed_before_30_hour_staleness_limit(self):
+        result = evaluate_latest_run(
+            [self.run_record(created=self.now - timedelta(hours=18))],
+            now=self.now,
+            max_age_hours=30,
+        )
+        self.assertTrue(result["healthy"])
+
+    def test_expected_slot_detector_rejects_run_still_in_progress_after_grace(self):
+        run = self.run_record(
+            created=datetime(2026, 12, 7, 6, 20, tzinfo=timezone.utc),
+            status="in_progress",
+            conclusion=None,
+        )
+        result = evaluate_expected_slots(
+            [run],
+            now=datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc),
+        )
+        self.assertFalse(result["healthy"])
+        self.assertIn("did not complete successfully", result["reason"])
+
     def test_expected_slot_detector_ignores_not_yet_due_slots(self):
         prior = [self.run_record(created=datetime(2026, 12, 6, h, 20, tzinfo=timezone.utc)) for h in (12, 18, 23)]
         result = evaluate_expected_slots(
@@ -98,7 +119,7 @@ class BackupWorkflowHealthTests(unittest.TestCase):
 class BackupWorkflowHealthWorkflowTests(unittest.TestCase):
     def test_watchdog_runs_every_six_hours_read_only_and_uses_only_alert_secrets(self):
         workflow = Path(".github/workflows/backup-workflow-health-alert.yml").read_text()
-        self.assertIn('cron: "0 3,9,15,21 * * *"', workflow)
+        self.assertIn('cron: "11 3,9,15,21 * * *"', workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("actions: read", workflow)
         self.assertIn("contents: read", workflow)

@@ -78,7 +78,6 @@ def evaluate_expected_slots(
     if not 0 < grace_hours < 24:
         raise ValueError("slot grace period must be between 0 and 24 hours")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    run_times = [_timestamp(item["created_at"]) for item in runs]
     missing = []
     checked = 0
     for day_offset in (1, 0):
@@ -100,9 +99,15 @@ def evaluate_expected_slots(
                 missing.append(expected.strftime("%Y-%m-%d %H:%M UTC"))
                 continue
             latest = max(matching, key=lambda item: _timestamp(item["created_at"]))
-            if latest.get("status") == "completed" and latest.get("conclusion") != "success":
+            slot_label = expected.strftime("%Y-%m-%d %H:%M UTC")
+            if latest.get("status") != "completed":
                 missing.append(
-                    f"{expected.strftime('%Y-%m-%d %H:%M UTC')} concluded "
+                    f"{slot_label} did not complete successfully "
+                    f"(status={latest.get('status') or 'unknown'})"
+                )
+            elif latest.get("conclusion") != "success":
+                missing.append(
+                    f"{slot_label} concluded "
                     f"{latest.get('conclusion') or 'without a conclusion'}"
                 )
     if missing:
