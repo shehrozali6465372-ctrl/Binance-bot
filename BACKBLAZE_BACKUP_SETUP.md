@@ -175,3 +175,16 @@ Official semantics: Backblaze states that `daysFromUploadingToHiding` also hides
 - This rule causes current objects under `postgres/daily/` to become hidden after 14 days; hidden versions become deletion-eligible after one additional day, with actual processing performed by B2's lifecycle service (daily processing means exact permanent deletion time is not guaranteed). The rule no longer applies to other prefixes in this bucket.
 - This API read-back proves the rule is configured; it does not yet prove an aged production backup has actually been hidden/deleted. Continue to treat observed age-expiry as OPEN until an object passes the lifecycle threshold and its state is observed. Do not delete or overwrite a real backup to manufacture that evidence.
 - No backup objects were manually deleted. No production database, Neon setting, GitHub workflow activation, deployment, or application publication was changed by this B2 lifecycle update.
+
+
+### Owner-approved recovery objectives (6 December 2026)
+
+- Owner approval recorded for **RPO <= 1 hour** and **RTO <= 4 hours**.
+- These are required service objectives, not evidence that the current implementation meets them.
+- Neon production project metadata was re-read after approval: history retention is 21,600 seconds (6 hours); the production branch has no automatic snapshot schedule. The 6-hour history window is a provider configuration fact, not a successful point-in-time recovery drill or a guarantee of exact data-time restoration.
+- The latest B2 backup object uploaded on 6 December 2026 at 12:56:34Z is `binance_publisher_production-20261206T125634Z.dump.age`. Its upload and B2 remote comparison succeeded. This specific object has not yet had a separately evidenced full disposable restore.
+- A separate 6 December object `binance_publisher_production-20261206T091650Z.dump.age` has a documented full disposable restore, with matching schema fingerprints and selected operational table counts. That prior restore does not establish the restore status of the 12:56Z object.
+- The 1-hour RPO is not satisfied by the daily B2 backup schedule alone. It requires verified PITR/WAL coverage or another recovery mechanism with a measured maximum recovery-point gap of no more than one hour.
+- The 4-hour RTO remains unproven until a timed end-to-end recovery drill includes provisioning/branch selection, restore or PITR, integrity checks, application connection cutover rehearsal, and validation within four hours.
+- No production schema, data, branch protection, deployment, provider activation, or publication setting was changed for this approval.
+- **Disposition remains OPEN / NO-GO** until both objectives are demonstrated, the exact PITR target semantics are confirmed, 14-day B2 expiry is observed, and the separately authorized production change window is approved.
