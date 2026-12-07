@@ -82,7 +82,7 @@ class FakeConnection:
         if "FROM pg_class" in query:
             rows = []
             update_tables = {
-                "layer1_event_lifecycle", "layer1_onchain_worker_leases",
+                "layer1_event_lifecycle", "layer1_identity_proofs", "layer1_onchain_worker_leases",
                 "layer1_onchain_ingestion_checkpoints", "layer1_onchain_ingestion_pages",
                 "layer1_onchain_transfer_events",
                 "layer1_onchain_ingestion_blocks", "layer1_onchain_solana_slot_journal",
@@ -90,7 +90,7 @@ class FakeConnection:
                 "layer1_onchain_provider_request_buckets", "publication_attempts",
                              "publication_quota_reservations", "publication_media_upload_intents",
                              "post_analytics", "layer1_runs"}
-            delete_tables = {"layer1_run_lease"}
+            delete_tables = {"layer1_run_lease", "layer1_identity_proofs"}
             for table in params[-1]:
                 if table in self.missing:
                     continue
@@ -132,6 +132,13 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             "layer1_runs",
         }
         self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
+
+    def test_identity_proof_cache_has_scoped_delete_privilege(self):
+        self.assertIn("layer1_identity_proofs", role_audit.DELETE_ALLOWED_TABLES)
+        self.assertEqual(
+            role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_identity_proofs"],
+            {"SELECT", "INSERT", "UPDATE", "DELETE"},
+        )
 
     def test_onchain_ingestion_privileges_match_append_only_and_mutable_paths(self):
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_asset_mappings"], {"SELECT", "INSERT"})
