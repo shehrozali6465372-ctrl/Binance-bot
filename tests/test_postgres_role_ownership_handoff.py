@@ -16,7 +16,6 @@ HANDOFF_SQL = ROOT / "scripts" / "production" / "role_ownership_handoff.sql"
 # pending on-chain and publication migrations are applied. New migration-created
 # tables are already owned by the migrator and must not be transferred here.
 LEGACY_TABLES = {
-    "content_draft_validation_results",
     "content_draft_versions",
     "editorial_brief_versions",
     "image_generation_artifacts",
@@ -41,7 +40,6 @@ LEGACY_TABLES = {
     "layer1_research_package_versions",
     "layer1_run_lease",
     "layer1_runs",
-    "layer1_schema_migrations",
     "layer1_trend_clusters",
     "layer1_trend_signals",
     "metrics",
@@ -53,7 +51,6 @@ LEGACY_TABLES = {
     "publication_quota_reservations",
     "publication_reconciliation_events",
     "runs",
-    "visual_validation_results",
 }
 
 
@@ -65,7 +62,7 @@ class PostgresRoleOwnershipHandoffTests(unittest.TestCase):
 
     def test_handoff_file_is_parseable_by_production_migration_splitter(self):
         self.assertTrue(self.statements)
-        self.assertEqual(len(LEGACY_TABLES), 38)
+        self.assertEqual(len(LEGACY_TABLES), 35)
         self.assertFalse(any(s.upper() in {"BEGIN", "COMMIT"} for s in self.statements))
 
     def test_only_preexisting_production_tables_are_transferred(self):
