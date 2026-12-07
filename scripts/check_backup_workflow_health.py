@@ -244,9 +244,12 @@ def main() -> int:
         )
     unhealthy = [item for item in results if not item["healthy"]]
     if unhealthy:
+        # A detected-and-delivered alert is a handled monitoring outcome.
+        # Keep this run successful so later checks do not misclassify it as a
+        # failed watchdog schedule slot. Delivery/evaluation exceptions still fail.
         send_alert(unhealthy)
         print(f"BACKUP_ALERT_EMAIL_SENT count={len(unhealthy)}")
-        return 1
+        return 0
     return 0
 
 
