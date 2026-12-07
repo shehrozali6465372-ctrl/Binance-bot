@@ -202,7 +202,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             application_role="onchain_app",
         )
         self.assertEqual(report["status"], "FAIL")
-        self.assertIn("MIGRATION_ROLE_MISSING_SCHEMA_CREATE", [item["violation"] for item in report["violations"]])
+        self.assertIn("MIGRATION_ROLE_MISSING_SCHEMA_CREATE", [item["violation"] for item in report["tables"]])
 
     def test_rejects_migration_login_without_set_membership(self):
         report = audit_association_role_boundary(
@@ -212,7 +212,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             application_role="onchain_app",
         )
         self.assertEqual(report["status"], "FAIL")
-        self.assertIn("MIGRATION_LOGIN_CANNOT_SET_MIGRATOR", [item["violation"] for item in report["violations"]])
+        self.assertIn("MIGRATION_LOGIN_CANNOT_SET_MIGRATOR", [item["violation"] for item in report["tables"]])
 
     def test_rejects_migration_login_with_replication_privilege(self):
         report = audit_association_role_boundary(
@@ -222,7 +222,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             application_role="onchain_app",
         )
         self.assertEqual(report["status"], "FAIL")
-        self.assertIn("MIGRATION_LOGIN_ROLE_ELEVATED", [item["violation"] for item in report["violations"]])
+        self.assertIn("MIGRATION_LOGIN_ROLE_ELEVATED", [item["violation"] for item in report["tables"]])
 
     def test_rejects_application_role_with_update_delete_or_truncate(self):
         for privilege in ("update", "delete", "truncate"):
