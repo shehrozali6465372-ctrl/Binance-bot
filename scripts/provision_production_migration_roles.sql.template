@@ -1,0 +1,29 @@
+-- OWNER-EXECUTED TEMPLATE ONLY. Do not run without the approved change window.
+-- The existing owner role temporarily grants the new migrator membership so
+-- ownership can be transferred; that membership is revoked before commit.
+BEGIN;
+
+CREATE ROLE binance_publisher_migrator
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+
+GRANT USAGE, CREATE ON SCHEMA public TO binance_publisher_migrator;
+GRANT binance_publisher_migrator TO binance_publisher_owner;
+
+ALTER TABLE content_draft_validation_results OWNER TO binance_publisher_migrator;
+ALTER TABLE visual_validation_results OWNER TO binance_publisher_migrator;
+ALTER TABLE layer1_schema_migrations OWNER TO binance_publisher_migrator;
+
+REVOKE binance_publisher_migrator FROM binance_publisher_owner;
+
+GRANT REFERENCES ON TABLE publication_authorizations,
+    publication_quota_reservations, publication_attempts
+    TO binance_publisher_migrator;
+
+CREATE ROLE binance_publisher_migration_login
+    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+GRANT binance_publisher_migrator TO binance_publisher_migration_login;
+
+COMMIT;
+
+-- Set the migration login password separately through the approved secret
+-- manager / secure console. Never commit a password or connection URI here.

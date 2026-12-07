@@ -5,6 +5,15 @@ from unittest.mock import MagicMock, patch
 from layer1 import publication_postgres_production as production
 
 
+def _preflight_row():
+    return [
+        "binance_publisher_migration_login",
+        False, False, False, False, False, True,
+        True, False, False, False, False, False,
+        True, True, True, True, True, True, True, True, False,
+    ]
+
+
 class ProductionPublicationMigrationProfileTests(unittest.TestCase):
     def test_production_manifest_refuses_missing_or_extra_files(self):
         import tempfile
@@ -35,8 +44,32 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         source = Path("layer1/migrations/publication_postgresql")
         target = Path("layer1/migrations/publication_postgresql_production")
         for name in production.production_migration_names():
-            if name not in {"0011_production_acceptance_receipts.sql", "0012_publication_media_runtime_grants.sql"}:
+            if name not in {"0011_production_acceptance_receipts.sql", "0012_publication_media_runtime_grants.sql", "0013_publication_migration_ledger_runtime_readonly.sql"}:
                 self.assertEqual((target / name).read_bytes(), (source / name).read_bytes(), name)
+
+    def test_runtime_migration_ledger_is_select_only(self):
+        from layer1.onchain_postgres import _split_sql_statements
+        source = Path("layer1/migrations/publication_postgresql_production/0013_publication_migration_ledger_runtime_readonly.sql").read_text()
+        sql = " ".join(_split_sql_statements(source)).upper()
+        self.assertIn("REVOKE ALL PRIVILEGES ON TABLE LAYER1_SCHEMA_MIGRATIONS", sql)
+        self.assertIn("GRANT SELECT ON TABLE LAYER1_SCHEMA_MIGRATIONS TO BINANCE_PUBLISHER_APP", sql)
+        self.assertNotIn("INSERT", sql)
+        self.assertNotIn("UPDATE", sql)
+        self.assertNotIn("DELETE", sql)
+
+    def test_migration_role_provisioning_template_is_least_privilege_and_no_secret(self):
+        from layer1.onchain_postgres import _split_sql_statements
+        source = Path("scripts/provision_production_migration_roles.sql.template").read_text()
+        sql = " ".join(_split_sql_statements(source)).upper()
+        self.assertIn("CREATE ROLE BINANCE_PUBLISHER_MIGRATOR", sql)
+        self.assertIn("NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS", sql)
+        self.assertIn("CREATE ROLE BINANCE_PUBLISHER_MIGRATION_LOGIN", sql)
+        self.assertIn("LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS", sql)
+        self.assertIn("ALTER TABLE CONTENT_DRAFT_VALIDATION_RESULTS OWNER TO BINANCE_PUBLISHER_MIGRATOR", sql)
+        self.assertIn("ALTER TABLE VISUAL_VALIDATION_RESULTS OWNER TO BINANCE_PUBLISHER_MIGRATOR", sql)
+        self.assertIn("ALTER TABLE LAYER1_SCHEMA_MIGRATIONS OWNER TO BINANCE_PUBLISHER_MIGRATOR", sql)
+        self.assertIn("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM BINANCE_PUBLISHER_OWNER", sql)
+        self.assertNotIn("PASSWORD", sql)
 
     def test_production_runtime_grants_are_minimal_and_match_privilege_matrix(self):
         from layer1.onchain_postgres import _split_sql_statements
@@ -166,11 +199,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
 
     def test_production_migrator_must_exist_as_nologin_and_be_granted_to_login(self):
         connection = MagicMock()
-        connection.execute.return_value.fetchone.side_effect = [
-            ("migration_login", False, False, False, False, False, True,
-             False, False, False, False),
-            None,
-        ]
+        connection.execute.return_value.fetchone.side_effect = [_preflight_row(), None]
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             production._validate_production_migration_authority(
                 "postgresql://example", "binance_publisher_production", "db.example.test",
@@ -180,11 +209,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
 
     def test_disposable_only_migration_in_ledger_blocks_production_authority(self):
         connection = MagicMock()
-        connection.execute.return_value.fetchone.side_effect = [
-            ("migration_login", False, False, False, False, False, True,
-             False, False, False, False),
-            (1,),
-        ]
+        connection.execute.return_value.fetchone.side_effect = [_preflight_row(), (1,)]
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "disposable-only publication migration 0007"):
                 production._validate_production_migration_authority(
@@ -192,6 +217,30 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
                     "binance_publisher_migrator",
                 )
         connection.close.assert_called_once()
+
+    def test_migrator_missing_schema_or_ownership_gate_fails_closed(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[15] = False
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "missing schema, ownership, ledger"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
+
+    def test_migrator_cannot_inherit_elevated_legacy_owner(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[21] = True
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "must not inherit the elevated legacy owner"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
 
     def test_production_migrator_missing_fails_closed(self):
         connection = MagicMock()
@@ -203,14 +252,37 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
                     "binance_publisher_migrator",
                 )
 
+    def test_inheriting_migration_login_fails_closed(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[12] = True
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "must be NOINHERIT"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
+
     def test_production_login_with_elevated_cluster_privileges_fails_closed(self):
         connection = MagicMock()
-        connection.execute.return_value.fetchone.return_value = (
-            "owner_login", False, False, False, False, False, True,
-            True, False, False, False,
-        )
+        row = _preflight_row()
+        row[8] = True
+        connection.execute.return_value.fetchone.return_value = tuple(row)
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "login role must not have"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
+
+    def test_only_exact_migration_login_role_is_accepted(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[0] = "other_login"
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "dedicated binance_publisher_migration_login"):
                 production._validate_production_migration_authority(
                     "postgresql://example", "binance_publisher_production", "db.example.test",
                     "binance_publisher_migrator",
