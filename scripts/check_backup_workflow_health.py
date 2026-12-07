@@ -112,6 +112,13 @@ def evaluate_expected_slots(
                 )
     if missing:
         return {"healthy": False, "reason": "missing/failed scheduled slot(s): " + ", ".join(missing), "url": "", "checked_slots": checked}
+    if checked == 0:
+        return {
+            "healthy": True,
+            "reason": "no freshness-monitor slots have reached their grace deadline yet",
+            "url": "",
+            "checked_slots": 0,
+        }
     return {"healthy": True, "reason": "all due freshness-monitor slots have successful runs", "url": "", "checked_slots": checked}
 
 
