@@ -1,0 +1,48 @@
+name: Backup workflow missed-run and failure email alert
+
+on:
+  schedule:
+    - cron: "11 3,9,15,21 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: binance-backup-workflow-health-alert
+  cancel-in-progress: false
+
+jobs:
+  check-scheduled-backup-workflows:
+    name: Check scheduled backup workflows and email on alert
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restrict manual dispatch to default branch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          ACTUAL_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -eu
+          test "$ACTUAL_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo "::error::Backup workflow health checks are restricted to the default branch"
+            exit 2
+          }
+
+      - name: Checkout trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check scheduled backup and freshness workflow runs
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
+          ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
+          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+        run: python scripts/check_backup_workflow_health.py
