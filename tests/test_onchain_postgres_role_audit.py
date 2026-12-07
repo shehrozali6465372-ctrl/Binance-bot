@@ -198,7 +198,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
     def test_rejects_application_privileges_on_unclassified_tables(self):
         connection = FakeConnection(extra_table_grants=({
             "table_name": "legacy_unclassified_table",
-            "privileges": "DELETE,INSERT,SELECT,UPDATE",
+            "privileges": "TRUNCATE",
         },))
         report = audit_association_role_boundary(
             connection, migration_role="schema_migrator", application_role="onchain_app",
