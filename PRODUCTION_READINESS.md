@@ -46,7 +46,7 @@ Disposable rehearsal branch: `pb5-role-handoff-script-test-2026-12-08` (`br-twil
 - Application could not assume the migrator; migration login could SET the migrator; owner's temporary SET option was restored to false.
 - The one-time handoff script completed successfully. The disposable compute endpoint was suspended afterward.
 
-The rehearsal mirrored the repository's directory-scoped transaction/advisory-lock sequence through Neon SQL transactions; it did not invoke the Python migration runner itself. CI covers the runner and role-audit tests. Production remains unchanged: the 20 migrations are still pending and the role handoff has not been executed there.
+The rehearsal mirrored the repository's directory-scoped transaction/advisory-lock sequence through Neon SQL transactions; it did not invoke the Python migration runner itself. The publication transaction used the connector's owner session with a temporary SET option to exercise the effective migrator role; the migration-login role's SET capability was independently verified, but its own credential was not used. CI covers the runner and role-audit tests. Production remains unchanged: the 20 migrations are still pending and the role handoff has not been executed there.
 
 ## Remaining gates before production GO
 
