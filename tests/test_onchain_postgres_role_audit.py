@@ -58,7 +58,7 @@ class FakeConnection:
 
     def execute(self, query, params=()):
         self.queries.append((query, params))
-        if "FROM pg_roles" in query:
+        if "SELECT rolname, rolsuper" in query and "FROM pg_roles" in query:
             return FakeResult([
                 {"rolname": name, "rolsuper": self.role_flags[name][0],
                  "rolcreatedb": self.role_flags[name][1], "rolcreaterole": self.role_flags[name][2],
