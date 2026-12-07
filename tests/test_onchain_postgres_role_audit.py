@@ -30,7 +30,13 @@ class FakeConnection:
                  migration_createdb=False, migration_createrole=False,
                  migration_bypassrls=False, migration_login=False, application_superuser=False,
                  application_createdb=False, application_createrole=False,
-                 application_bypassrls=False, application_login=True, public_grants=(),
+                 application_bypassrls=False, application_login=True, migration_replication=False,
+                 application_replication=False, migration_login_role_login=True,
+                 migration_login_superuser=False, migration_login_createdb=False,
+                 migration_login_createrole=False, migration_login_replication=False,
+                 migration_login_bypassrls=False, migration_login_can_set=True,
+                 migration_schema_create=True, migration_login_schema_usage=True,
+                 migration_login_schema_create=False, public_grants=(),
                  default_public_grants=(), default_application_grants=(), extra_table_grants=()):
         self.owner = owner
         self.update = update
@@ -51,9 +57,14 @@ class FakeConnection:
         self.default_public_grants = list(default_public_grants)
         self.default_application_grants = list(default_application_grants)
         self.extra_table_grants = list(extra_table_grants)
+        self.migration_login_can_set = migration_login_can_set
+        self.migration_schema_create = migration_schema_create
+        self.migration_login_schema_usage = migration_login_schema_usage
+        self.migration_login_schema_create = migration_login_schema_create
         self.role_flags = {
-            "schema_migrator": (migration_superuser, migration_createdb, migration_createrole, migration_bypassrls, migration_login),
-            "onchain_app": (application_superuser, application_createdb, application_createrole, application_bypassrls, application_login),
+            "schema_migrator": (migration_superuser, migration_createdb, migration_createrole, migration_replication, migration_bypassrls, migration_login),
+            "onchain_app": (application_superuser, application_createdb, application_createrole, application_replication, application_bypassrls, application_login),
+            "schema_migration_login": (migration_login_superuser, migration_login_createdb, migration_login_createrole, migration_login_replication, migration_login_bypassrls, migration_login_role_login),
         }
         self.queries = []
 
@@ -63,13 +74,16 @@ class FakeConnection:
             return FakeResult([
                 {"rolname": name, "rolsuper": self.role_flags[name][0],
                  "rolcreatedb": self.role_flags[name][1], "rolcreaterole": self.role_flags[name][2],
-                 "rolbypassrls": self.role_flags[name][3], "rolcanlogin": self.role_flags[name][4]}
+                 "rolreplication": self.role_flags[name][3], "rolbypassrls": self.role_flags[name][4],
+                 "rolcanlogin": self.role_flags[name][5]}
                 for name in params[0] if name not in self.missing
             ])
         if "pg_has_role" in query:
+            if "'SET'" in query:
+                return FakeResult([{"can_set": self.migration_login_can_set}])
             return FakeResult([{"is_member": self.member}])
         if "has_schema_privilege" in query:
-            return FakeResult([{"can_usage": self.schema_usage, "can_create": self.can_create}])
+            return FakeResult([{"can_usage": self.schema_usage, "can_create": self.can_create, "migration_role_schema_create": self.migration_schema_create, "migration_login_schema_usage": self.migration_login_schema_usage, "migration_login_schema_create": self.migration_login_schema_create}])
         if "FROM pg_default_acl" in query:
             if "a.grantee = 0" in query:
                 return FakeResult(self.default_public_grants)
@@ -153,6 +167,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
         report = audit_association_role_boundary(
             FakeConnection(missing={sequence}),
             migration_role="schema_migrator",
+            migration_login_role="schema_migration_login",
             application_role="onchain_app",
         )
         self.assertEqual(report["status"], "FAIL")
@@ -170,7 +185,8 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
     def test_accepts_distinct_owner_and_read_append_only_application_role(self):
         connection = FakeConnection()
         report = audit_association_role_boundary(
-            connection, migration_role="schema_migrator", application_role="onchain_app",
+            connection, migration_role="schema_migrator",
+            migration_login_role="schema_migration_login", application_role="onchain_app",
         )
         self.assertEqual(report["status"], "PASS")
         self.assertEqual(len([row for row in report["tables"] if "table" in row]), len(role_audit.AUDIT_TABLES))
@@ -178,12 +194,43 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
         self.assertTrue(any("has_table_privilege" in query and "TRUNCATE" in query for query, _ in connection.queries))
         self.assertTrue(any("has_sequence_privilege" in query for query, _ in connection.queries))
 
+    def test_rejects_migration_role_without_schema_create(self):
+        report = audit_association_role_boundary(
+            FakeConnection(migration_schema_create=False),
+            migration_role="schema_migrator",
+            migration_login_role="schema_migration_login",
+            application_role="onchain_app",
+        )
+        self.assertEqual(report["status"], "FAIL")
+        self.assertIn("MIGRATION_ROLE_MISSING_SCHEMA_CREATE", [item.get("violation") for item in report["tables"]])
+
+    def test_rejects_migration_login_without_set_membership(self):
+        report = audit_association_role_boundary(
+            FakeConnection(migration_login_can_set=False),
+            migration_role="schema_migrator",
+            migration_login_role="schema_migration_login",
+            application_role="onchain_app",
+        )
+        self.assertEqual(report["status"], "FAIL")
+        self.assertIn("MIGRATION_LOGIN_CANNOT_SET_MIGRATOR", [item.get("violation") for item in report["tables"]])
+
+    def test_rejects_migration_login_with_replication_privilege(self):
+        report = audit_association_role_boundary(
+            FakeConnection(migration_login_replication=True),
+            migration_role="schema_migrator",
+            migration_login_role="schema_migration_login",
+            application_role="onchain_app",
+        )
+        self.assertEqual(report["status"], "FAIL")
+        self.assertIn("MIGRATION_LOGIN_ROLE_ELEVATED", [item.get("violation") for item in report["tables"]])
+
     def test_rejects_application_role_with_update_delete_or_truncate(self):
         for privilege in ("update", "delete", "truncate"):
             with self.subTest(privilege=privilege):
                 connection = FakeConnection(**{privilege: True})
                 report = audit_association_role_boundary(
-                    connection, migration_role="schema_migrator", application_role="onchain_app",
+                    connection, migration_role="schema_migrator",
+            migration_login_role="schema_migration_login", application_role="onchain_app",
                 )
                 self.assertEqual(report["status"], "FAIL")
                 self.assertTrue(any(row["status"] == "FAIL" for row in report["tables"]))
@@ -201,6 +248,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             with self.subTest(case=case):
                 report = audit_association_role_boundary(
                     FakeConnection(**case), migration_role="schema_migrator",
+            migration_login_role="schema_migration_login",
                     application_role="onchain_app",
                 )
                 self.assertEqual(report["status"], "FAIL")
@@ -211,7 +259,8 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             "privileges": "TRUNCATE",
         },))
         report = audit_association_role_boundary(
-            connection, migration_role="schema_migrator", application_role="onchain_app",
+            connection, migration_role="schema_migrator",
+            migration_login_role="schema_migration_login", application_role="onchain_app",
         )
         self.assertEqual(report["status"], "FAIL")
         self.assertTrue(any(
@@ -230,6 +279,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             with self.subTest(case=case):
                 report = audit_association_role_boundary(
                     FakeConnection(**case), migration_role="schema_migrator",
+            migration_login_role="schema_migration_login",
                     application_role="onchain_app",
                 )
                 self.assertEqual(report["status"], "FAIL")
@@ -238,7 +288,8 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
         for connection in (FakeConnection(migration_login=True), FakeConnection(application_login=False)):
             with self.subTest(connection=connection.role_flags):
                 report = audit_association_role_boundary(
-                    connection, migration_role="schema_migrator", application_role="onchain_app",
+                    connection, migration_role="schema_migrator",
+            migration_login_role="schema_migration_login", application_role="onchain_app",
                 )
                 self.assertEqual(report["status"], "FAIL")
                 self.assertTrue(any(
@@ -252,7 +303,8 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
     def test_rejects_missing_scoped_worker_lease_update_privilege(self):
         report = audit_association_role_boundary(
             FakeConnection(missing_update_tables=("layer1_onchain_worker_leases",)),
-            migration_role="schema_migrator", application_role="onchain_app",
+            migration_role="schema_migrator",
+            migration_login_role="schema_migration_login", application_role="onchain_app",
         )
         self.assertEqual(report["status"], "FAIL")
         lease = next(row for row in report["tables"] if row.get("table") == "layer1_onchain_worker_leases")
@@ -264,7 +316,8 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
                            FakeConnection(sequence_select=False),
                            FakeConnection(schema_usage=False)):
             report = audit_association_role_boundary(
-                connection, migration_role="schema_migrator", application_role="onchain_app",
+                connection, migration_role="schema_migrator",
+            migration_login_role="schema_migration_login", application_role="onchain_app",
             )
             self.assertEqual(report["status"], "FAIL")
 
@@ -273,7 +326,8 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
                            FakeConnection(can_create=True), FakeConnection(sequence_update=True),
                            FakeConnection(references=True), FakeConnection(trigger=True)):
             report = audit_association_role_boundary(
-                connection, migration_role="schema_migrator", application_role="onchain_app",
+                connection, migration_role="schema_migrator",
+            migration_login_role="schema_migration_login", application_role="onchain_app",
             )
             self.assertEqual(report["status"], "FAIL")
 
@@ -321,11 +375,13 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
         connection = FakeConnection(missing=("missing",))
         with self.assertRaisesRegex(ValueError, "must be distinct"):
             audit_association_role_boundary(
-                connection, migration_role="same", application_role="same",
+                connection, migration_role="same",
+            migration_login_role="schema_migration_login", application_role="same",
             )
         with self.assertRaisesRegex(ValueError, "do not exist"):
             audit_association_role_boundary(
-                connection, migration_role="missing", application_role="onchain_app",
+                connection, migration_role="missing",
+            migration_login_role="schema_migration_login", application_role="onchain_app",
             )
         self.assertFalse(any("FROM pg_class" in query for query, _ in connection.queries))
 

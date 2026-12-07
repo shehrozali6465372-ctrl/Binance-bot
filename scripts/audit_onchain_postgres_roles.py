@@ -107,24 +107,29 @@ UPDATE_ALLOWED_TABLES = {
 
 
 
-def audit_association_role_boundary(connection, *, migration_role: str, application_role: str):
-    """Audit ownership and excessive privileges across publication + on-chain tables."""
+def audit_association_role_boundary(
+    connection, *, migration_role: str, migration_login_role: str, application_role: str
+):
+    """Audit migration, application, and ownership role boundaries."""
     if not isinstance(migration_role, str) or not migration_role.strip():
         raise ValueError("an explicit migration-owner role is required")
+    if not isinstance(migration_login_role, str) or not migration_login_role.strip():
+        raise ValueError("an explicit migration-login role is required")
     if not isinstance(application_role, str) or not application_role.strip():
         raise ValueError("an explicit application role is required")
     migration_role = migration_role.strip()
+    migration_login_role = migration_login_role.strip()
     application_role = application_role.strip()
-    if migration_role == application_role:
-        raise ValueError("migration-owner and application roles must be distinct")
+    if len({migration_role, migration_login_role, application_role}) != 3:
+        raise ValueError("migration-owner, migration-login, and application roles must be distinct")
 
     roles = connection.execute(
-        "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolcanlogin "
+        "SELECT rolname, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls, rolcanlogin "
         "FROM pg_roles WHERE rolname = ANY(%s)",
-        ([migration_role, application_role],),
+        ([migration_role, migration_login_role, application_role],),
     ).fetchall()
     role_info = {row["rolname"]: dict(row) for row in roles}
-    missing = sorted({migration_role, application_role} - set(role_info))
+    missing = sorted({migration_role, migration_login_role, application_role} - set(role_info))
     if missing:
         raise ValueError("required PostgreSQL role(s) do not exist: " + ", ".join(missing))
 
@@ -132,13 +137,23 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         "SELECT pg_has_role(%s, %s, 'MEMBER') AS is_member",
         (application_role, migration_role),
     ).fetchone()["is_member"]
+    migration_login_can_set = connection.execute(
+        "SELECT pg_has_role(%s, %s, 'SET') AS can_set",
+        (migration_login_role, migration_role),
+    ).fetchone()["can_set"]
     schema_privileges = connection.execute(
         "SELECT has_schema_privilege(%s, current_schema(), 'USAGE') AS can_usage, "
-        "has_schema_privilege(%s, current_schema(), 'CREATE') AS can_create",
-        (application_role, application_role),
+        "has_schema_privilege(%s, current_schema(), 'CREATE') AS can_create, "
+        "has_schema_privilege(%s, current_schema(), 'CREATE') AS migration_role_schema_create, "
+        "has_schema_privilege(%s, current_schema(), 'USAGE') AS migration_login_schema_usage, "
+        "has_schema_privilege(%s, current_schema(), 'CREATE') AS migration_login_schema_create",
+        (application_role, application_role, migration_role, migration_login_role, migration_login_role),
     ).fetchone()
     schema_usage = schema_privileges["can_usage"]
     schema_create = schema_privileges["can_create"]
+    migration_role_schema_create = schema_privileges["migration_role_schema_create"]
+    migration_login_schema_usage = schema_privileges["migration_login_schema_usage"]
+    migration_login_schema_create = schema_privileges["migration_login_schema_create"]
 
     public_acl_rows = connection.execute(
         """SELECT 'schema' AS object_type, n.nspname AS object_name, a.privilege_type
@@ -251,16 +266,21 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         }
         for row in unclassified_rows
     ]
-    for role_name in (migration_role, application_role):
+    for role_name in (migration_role, migration_login_role, application_role):
         role = role_info[role_name]
-        for flag in ("rolsuper", "rolcreatedb", "rolcreaterole", "rolbypassrls"):
+        elevated_flags = ("rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls")
+        for flag in elevated_flags:
             if role[flag]:
                 findings.append({
                     "status": "FAIL",
                     "violation": f"ROLE_HAS_ELEVATED_PRIVILEGE:{role_name}:{flag}",
                 })
+                if role_name == migration_login_role:
+                    findings.append({"status": "FAIL", "violation": "MIGRATION_LOGIN_ROLE_ELEVATED"})
         if role_name == migration_role and role["rolcanlogin"]:
             findings.append({"status": "FAIL", "violation": "MIGRATION_ROLE_MUST_NOT_LOGIN"})
+        if role_name == migration_login_role and not role["rolcanlogin"]:
+            findings.append({"status": "FAIL", "violation": "MIGRATION_LOGIN_ROLE_MUST_LOGIN"})
         if role_name == application_role and not role["rolcanlogin"]:
             findings.append({"status": "FAIL", "violation": "APPLICATION_ROLE_MUST_LOGIN"})
     for table in AUDIT_TABLES:
@@ -344,6 +364,14 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         findings.append({"status": "FAIL", "violation": "APPLICATION_ROLE_IS_MEMBER_OF_MIGRATION_OWNER"})
     if schema_create:
         findings.append({"status": "FAIL", "violation": "APPLICATION_ROLE_CAN_CREATE_IN_SCHEMA"})
+    if not migration_role_schema_create:
+        findings.append({"status": "FAIL", "violation": "MIGRATION_ROLE_MISSING_SCHEMA_CREATE"})
+    if not migration_login_can_set:
+        findings.append({"status": "FAIL", "violation": "MIGRATION_LOGIN_CANNOT_SET_MIGRATOR"})
+    if not migration_login_schema_usage:
+        findings.append({"status": "FAIL", "violation": "MIGRATION_LOGIN_MISSING_SCHEMA_USAGE"})
+    if migration_login_schema_create:
+        findings.append({"status": "FAIL", "violation": "MIGRATION_LOGIN_HAS_DIRECT_SCHEMA_CREATE"})
     for row in public_acl_violations:
         findings.append({
             "status": "FAIL",
@@ -374,18 +402,24 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
     return {
         "mode": "READ_ONLY_ROLE_ACCEPTANCE_AUDIT",
         "migration_role": migration_role,
+        "migration_login_role": migration_login_role,
         "application_role": application_role,
         "role_attributes": {
             name: {
                 "superuser": bool(role_info[name]["rolsuper"]),
                 "createdb": bool(role_info[name]["rolcreatedb"]),
                 "createrole": bool(role_info[name]["rolcreaterole"]),
+                "replication": bool(role_info[name]["rolreplication"]),
                 "bypassrls": bool(role_info[name]["rolbypassrls"]),
                 "can_login": bool(role_info[name]["rolcanlogin"]),
             }
-            for name in (migration_role, application_role)
+            for name in (migration_role, migration_login_role, application_role)
         },
         "application_is_member_of_migration_role": bool(can_assume_owner),
+        "migration_login_can_set_migration_role": bool(migration_login_can_set),
+        "migration_role_can_create_in_schema": bool(migration_role_schema_create),
+        "migration_login_can_use_schema": bool(migration_login_schema_usage),
+        "migration_login_can_create_in_schema": bool(migration_login_schema_create),
         "application_can_use_schema": bool(schema_usage),
         "application_can_create_in_schema": bool(schema_create),
         "public_acl": [dict(row) for row in public_acl_rows],
@@ -423,12 +457,14 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--postgres-dsn", default=os.environ.get("POSTGRES_DSN", ""))
     parser.add_argument("--migration-role", required=True)
+    parser.add_argument("--migration-login-role", default="binance_publisher_migration_login")
     parser.add_argument("--application-role", required=True)
     args = parser.parse_args(argv)
     connection = open_postgres_readonly(args.postgres_dsn)
     try:
         report = audit_association_role_boundary(
             connection, migration_role=args.migration_role,
+            migration_login_role=args.migration_login_role,
             application_role=args.application_role,
         )
     finally:
