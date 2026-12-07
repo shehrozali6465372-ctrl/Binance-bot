@@ -12,9 +12,9 @@ from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE
 ROOT = Path(__file__).resolve().parents[1]
 HANDOFF_SQL = ROOT / "scripts" / "production" / "role_ownership_handoff.sql"
 
-# These are the 47 public tables owned by binance_publisher_owner after the initial
-# owner-run migrations: 35 pre-existing tables plus 12 newly created tables. The
-# three pre-existing migrator-owned tables are intentionally excluded.
+# These are the 44 public tables owned by binance_publisher_owner after the owner-run
+# on-chain migrations: 35 pre-existing tables plus 9 new on-chain tables. Existing
+# migrator-owned tables and publication tables created by migrator are excluded.
 LEGACY_TABLES = {
     "content_draft_versions",
     "editorial_brief_versions",
@@ -51,9 +51,6 @@ LEGACY_TABLES = {
     "publication_quota_reservations",
     "publication_reconciliation_events",
     "runs",
-    "publication_media_upload_receipts",
-    "publication_media_upload_intents",
-    "publication_acceptance_receipts",
     "layer1_onchain_worker_leases",
     "layer1_onchain_solana_quarantine",
     "layer1_onchain_provider_request_buckets",
@@ -74,7 +71,7 @@ class PostgresRoleOwnershipHandoffTests(unittest.TestCase):
 
     def test_handoff_file_is_parseable_by_production_migration_splitter(self):
         self.assertTrue(self.statements)
-        self.assertEqual(len(LEGACY_TABLES), 47)
+        self.assertEqual(len(LEGACY_TABLES), 44)
         self.assertFalse(any(s.upper() in {"BEGIN", "COMMIT"} for s in self.statements))
 
     def test_only_preexisting_production_tables_are_transferred(self):
