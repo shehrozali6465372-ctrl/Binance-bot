@@ -217,7 +217,10 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
                     CASE WHEN has_table_privilege(%s, c.oid, 'SELECT') THEN 'SELECT' END,
                     CASE WHEN has_table_privilege(%s, c.oid, 'INSERT') THEN 'INSERT' END,
                     CASE WHEN has_table_privilege(%s, c.oid, 'UPDATE') THEN 'UPDATE' END,
-                    CASE WHEN has_table_privilege(%s, c.oid, 'DELETE') THEN 'DELETE' END
+                    CASE WHEN has_table_privilege(%s, c.oid, 'DELETE') THEN 'DELETE' END,
+                    CASE WHEN has_table_privilege(%s, c.oid, 'TRUNCATE') THEN 'TRUNCATE' END,
+                    CASE WHEN has_table_privilege(%s, c.oid, 'REFERENCES') THEN 'REFERENCES' END,
+                    CASE WHEN has_table_privilege(%s, c.oid, 'TRIGGER') THEN 'TRIGGER' END
                   ) AS privileges
            FROM pg_class c
            JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -229,10 +232,15 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
                OR has_table_privilege(%s, c.oid, 'INSERT')
                OR has_table_privilege(%s, c.oid, 'UPDATE')
                OR has_table_privilege(%s, c.oid, 'DELETE')
+               OR has_table_privilege(%s, c.oid, 'TRUNCATE')
+               OR has_table_privilege(%s, c.oid, 'REFERENCES')
+               OR has_table_privilege(%s, c.oid, 'TRIGGER')
              )
            ORDER BY c.relname""",
         (application_role, application_role, application_role, application_role,
-         list(AUDIT_TABLES), application_role, application_role, application_role, application_role),
+         application_role, application_role, application_role, list(AUDIT_TABLES),
+         application_role, application_role, application_role, application_role,
+         application_role, application_role, application_role),
     ).fetchall()
     findings = [
         {
