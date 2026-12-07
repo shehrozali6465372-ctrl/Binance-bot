@@ -8,9 +8,14 @@ import json
 import os
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MIGRATION_DIRS = (
-    Path(__file__).resolve().parents[1] / "layer1" / "migrations" / "postgresql",
-    Path(__file__).resolve().parents[1] / "layer1" / "migrations" / "publication_postgresql",
+    ROOT / "layer1" / "migrations" / "postgresql",
+    ROOT / "layer1" / "migrations" / "publication_postgresql",
+)
+PRODUCTION_MIGRATION_DIRS = (
+    ROOT / "layer1" / "migrations" / "postgresql",
+    ROOT / "layer1" / "migrations" / "publication_postgresql_production",
 )
 
 
@@ -61,6 +66,7 @@ def audit_migration_ledger(connection, migration_dirs=DEFAULT_MIGRATION_DIRS):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--postgres-dsn", default=os.environ.get("POSTGRES_DSN", ""))
+    parser.add_argument("--profile", choices=("disposable", "production"), default="disposable")
     args = parser.parse_args(argv)
     try:
         from scripts.audit_onchain_postgres_roles import open_postgres_readonly
@@ -68,7 +74,7 @@ def main(argv=None) -> int:
         from audit_onchain_postgres_roles import open_postgres_readonly
     connection = open_postgres_readonly(args.postgres_dsn)
     try:
-        report = audit_migration_ledger(connection)
+        report = audit_migration_ledger(connection, PRODUCTION_MIGRATION_DIRS if args.profile == "production" else DEFAULT_MIGRATION_DIRS)
     finally:
         connection.close()
     print(json.dumps(report, indent=2, sort_keys=True))
