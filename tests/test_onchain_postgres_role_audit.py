@@ -31,7 +31,7 @@ class FakeConnection:
                  migration_bypassrls=False, migration_login=False, application_superuser=False,
                  application_createdb=False, application_createrole=False,
                  application_bypassrls=False, application_login=True, public_grants=(),
-                 default_public_grants=(), default_application_grants=()):
+                 default_public_grants=(), default_application_grants=(), extra_table_grants=()):
         self.owner = owner
         self.update = update
         self.delete = delete
@@ -50,6 +50,7 @@ class FakeConnection:
         self.public_grants = list(public_grants)
         self.default_public_grants = list(default_public_grants)
         self.default_application_grants = list(default_application_grants)
+        self.extra_table_grants = list(extra_table_grants)
         self.role_flags = {
             "schema_migrator": (migration_superuser, migration_createdb, migration_createrole, migration_bypassrls, migration_login),
             "onchain_app": (application_superuser, application_createdb, application_createrole, application_bypassrls, application_login),
@@ -82,6 +83,8 @@ class FakeConnection:
                  "can_update": self.sequence_update}
                 for name in role_audit.AUDIT_SEQUENCES if name not in self.missing
             ])
+        if "c.relname <> ALL" in query:
+            return FakeResult(self.extra_table_grants)
         if "FROM pg_class" in query:
             rows = []
             update_tables = {
@@ -191,6 +194,20 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
                     application_role="onchain_app",
                 )
                 self.assertEqual(report["status"], "FAIL")
+
+    def test_rejects_application_privileges_on_unclassified_tables(self):
+        connection = FakeConnection(extra_table_grants=({
+            "table_name": "legacy_unclassified_table",
+            "privileges": "DELETE,INSERT,SELECT,UPDATE",
+        },))
+        report = audit_association_role_boundary(
+            connection, migration_role="schema_migrator", application_role="onchain_app",
+        )
+        self.assertEqual(report["status"], "FAIL")
+        self.assertTrue(any(
+            item.get("violation", "").startswith("UNCLASSIFIED_APPLICATION_TABLE_PRIVILEGE:")
+            for item in report["tables"]
+        ))
 
     def test_rejects_superuser_createdb_createrole_or_bypassrls_roles(self):
         cases = (
