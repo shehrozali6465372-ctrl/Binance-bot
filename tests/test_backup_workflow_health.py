@@ -202,5 +202,49 @@ def self_run(created_at):
     }
 
 
+class BackupWorkflowMainTests(unittest.TestCase):
+    def test_successfully_sent_alert_does_not_fail_watchdog_run(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import main
+
+        unhealthy = [{
+            "workflow": "daily-database-backup.yml",
+            "healthy": False,
+            "reason": "missing scheduled slot",
+            "url": "",
+        }]
+        env = {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_API_URL": "https://api.github.com",
+        }
+        with patch.dict("os.environ", env), \
+             patch("scripts.check_backup_workflow_health.collect_health", return_value=unhealthy), \
+             patch("scripts.check_backup_workflow_health.send_alert") as send_alert:
+            self.assertEqual(main(), 0)
+            send_alert.assert_called_once_with(unhealthy)
+
+    def test_failed_alert_delivery_still_fails_watchdog_run(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import main
+
+        unhealthy = [{
+            "workflow": "daily-database-backup.yml",
+            "healthy": False,
+            "reason": "missing scheduled slot",
+            "url": "",
+        }]
+        env = {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_API_URL": "https://api.github.com",
+        }
+        with patch.dict("os.environ", env), \
+             patch("scripts.check_backup_workflow_health.collect_health", return_value=unhealthy), \
+             patch("scripts.check_backup_workflow_health.send_alert", side_effect=RuntimeError("SMTP unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "SMTP unavailable"):
+                main()
+
+
 if __name__ == "__main__":
     unittest.main()
