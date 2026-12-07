@@ -1,7 +1,7 @@
 -- ONE-TIME OWNER-ONLY ROLE HANDOFF. DO NOT RUN BEFORE ALL 25 SOURCE MIGRATIONS ARE APPLIED.
 -- Connect as binance_publisher_owner. Execute the entire file in ONE transaction.
 -- This is not a normal migration; do not run it as binance_publisher_migration_login.
--- It transfers only the 38 tables present on production before pending migrations.
+-- It transfers only the 35 production tables currently owned by binance_publisher_owner.
 -- Migration-created tables/sequences must already be owned by binance_publisher_migrator.
 -- Afterward run scripts/audit_onchain_postgres_roles.py and verify every gate before production GO.
 
@@ -13,7 +13,6 @@ ALTER DEFAULT PRIVILEGES FOR ROLE binance_publisher_owner IN SCHEMA public REVOK
 ALTER DEFAULT PRIVILEGES FOR ROLE binance_publisher_owner REVOKE ALL ON TABLES FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE binance_publisher_owner IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC;
 
-ALTER TABLE public."content_draft_validation_results" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."content_draft_versions" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."editorial_brief_versions" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."image_generation_artifacts" OWNER TO binance_publisher_migrator;
@@ -38,7 +37,6 @@ ALTER TABLE public."layer1_onchain_transfer_events" OWNER TO binance_publisher_m
 ALTER TABLE public."layer1_research_package_versions" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."layer1_run_lease" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."layer1_runs" OWNER TO binance_publisher_migrator;
-ALTER TABLE public."layer1_schema_migrations" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."layer1_trend_clusters" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."layer1_trend_signals" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."metrics" OWNER TO binance_publisher_migrator;
@@ -50,7 +48,6 @@ ALTER TABLE public."publication_authorizations" OWNER TO binance_publisher_migra
 ALTER TABLE public."publication_quota_reservations" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."publication_reconciliation_events" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."runs" OWNER TO binance_publisher_migrator;
-ALTER TABLE public."visual_validation_results" OWNER TO binance_publisher_migrator;
 
 SET LOCAL ROLE binance_publisher_migrator;
 ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM binance_publisher_app;
