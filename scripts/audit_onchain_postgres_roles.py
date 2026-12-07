@@ -64,6 +64,7 @@ AUDIT_TABLES = (
 )
 AUDIT_SEQUENCES = (
     "content_draft_validation_sequence_seq", "layer1_event_transitions_transition_id_seq",
+    "layer1_onchain_project_domain_association_events_event_id_seq",
     "metrics_id_seq", "post_analytics_id_seq", "posts_id_seq",
     "publication_attempts_id_seq", "runs_id_seq", "visual_validation_sequence_seq",
 )
