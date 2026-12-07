@@ -10,7 +10,7 @@ def _preflight_row():
         "binance_publisher_migration_login",
         False, False, False, False, False, True,
         True, False, False, False, False, False,
-        True, True, True, True, True, True, True, True, False,
+        True, True, True, True, True, True, True, True, False, False,
     ]
 
 
@@ -30,6 +30,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         self.assertIn("0009_durable_media_ticket_recovery.sql", names)
         self.assertIn("0010_media_upload_terminal_failure.sql", names)
         self.assertIn("0011_production_acceptance_receipts.sql", names)
+        self.assertIn("0014_validation_results_runtime_grants.sql", names)
         self.assertNotIn("0007_publication_acceptance_receipts.sql", names)
 
     def test_production_manifest_retains_required_baseline_and_chronology(self):
@@ -44,7 +45,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         source = Path("layer1/migrations/publication_postgresql")
         target = Path("layer1/migrations/publication_postgresql_production")
         for name in production.production_migration_names():
-            if name not in {"0011_production_acceptance_receipts.sql", "0012_publication_media_runtime_grants.sql", "0013_publication_migration_ledger_runtime_readonly.sql"}:
+            if name not in {"0011_production_acceptance_receipts.sql", "0012_publication_media_runtime_grants.sql", "0013_publication_migration_ledger_runtime_readonly.sql", "0014_validation_results_runtime_grants.sql"}:
                 self.assertEqual((target / name).read_bytes(), (source / name).read_bytes(), name)
 
     def test_runtime_migration_ledger_is_select_only(self):
@@ -70,6 +71,26 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         self.assertIn("ALTER TABLE LAYER1_SCHEMA_MIGRATIONS OWNER TO BINANCE_PUBLISHER_MIGRATOR", sql)
         self.assertIn("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM BINANCE_PUBLISHER_OWNER", sql)
         self.assertNotIn("PASSWORD", sql)
+
+    def test_existing_owner_membership_remediation_is_explicit_and_verified(self):
+        source = Path("scripts/remediate_production_migrator_owner_membership.sql.template").read_text()
+        sql = " ".join(" ".join(statement.split()) for statement in source.split(";") if statement.strip()).upper()
+        self.assertIn("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM BINANCE_PUBLISHER_OWNER", sql)
+        self.assertIn("PG_HAS_ROLE('BINANCE_PUBLISHER_OWNER','BINANCE_PUBLISHER_MIGRATOR','MEMBER')", "".join(sql.split()))
+        self.assertIn("RAISE EXCEPTION", sql)
+        self.assertIn("BEGIN", sql)
+        self.assertIn("COMMIT", sql)
+        self.assertNotIn("PASSWORD", sql)
+
+    def test_validation_result_runtime_grants_are_read_insert_only(self):
+        from layer1.onchain_postgres import _split_sql_statements
+        source = Path("layer1/migrations/publication_postgresql_production/0014_validation_results_runtime_grants.sql").read_text()
+        sql = " ".join(" ".join(statement.split()) for statement in _split_sql_statements(source)).upper()
+        self.assertIn("REVOKE ALL PRIVILEGES ON TABLE CONTENT_DRAFT_VALIDATION_RESULTS, VISUAL_VALIDATION_RESULTS FROM BINANCE_PUBLISHER_APP", sql)
+        self.assertIn("GRANT SELECT, INSERT ON TABLE CONTENT_DRAFT_VALIDATION_RESULTS, VISUAL_VALIDATION_RESULTS TO BINANCE_PUBLISHER_APP", sql)
+        self.assertNotIn("UPDATE", sql)
+        self.assertNotIn("DELETE", sql)
+        self.assertNotIn("TRUNCATE", sql)
 
     def test_production_runtime_grants_are_minimal_and_match_privilege_matrix(self):
         from layer1.onchain_postgres import _split_sql_statements
@@ -205,6 +226,22 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
                 "postgresql://example", "binance_publisher_production", "db.example.test",
                 "binance_publisher_migrator",
             )
+        query = connection.execute.call_args_list[0].args[0]
+        self.assertIn("pg_has_role(current_user,r.rolname,'SET')", query)
+        self.assertIn("pg_has_role('binance_publisher_owner',r.rolname,'MEMBER')", query)
+        connection.close.assert_called_once()
+
+    def test_migration_login_must_have_set_role_option(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[6] = False
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "connection role cannot SET ROLE"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
         connection.close.assert_called_once()
 
     def test_disposable_only_migration_in_ledger_blocks_production_authority(self):
@@ -241,6 +278,19 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
                     "postgresql://example", "binance_publisher_production", "db.example.test",
                     "binance_publisher_migrator",
                 )
+
+    def test_elevated_legacy_owner_must_not_be_member_of_production_migrator(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[22] = True
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "legacy owner must not be a member of the production migrator"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
+        connection.close.assert_called_once()
 
     def test_production_migrator_missing_fails_closed(self):
         connection = MagicMock()

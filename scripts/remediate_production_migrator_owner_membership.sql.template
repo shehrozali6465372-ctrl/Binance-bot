@@ -1,0 +1,22 @@
+-- OWNER-EXECUTED REMEDIATION TEMPLATE ONLY.
+-- Run only as binance_publisher_owner in an approved change window.
+-- This removes the elevated legacy owner from the dedicated migrator role.
+-- Do not run the production migration profile until the postcondition passes.
+BEGIN;
+
+REVOKE binance_publisher_migrator FROM binance_publisher_owner;
+
+DO $verify$
+BEGIN
+    IF pg_has_role(
+        'binance_publisher_owner',
+        'binance_publisher_migrator',
+        'MEMBER'
+    ) THEN
+        RAISE EXCEPTION
+            'production owner still has membership in the dedicated migrator role';
+    END IF;
+END
+$verify$;
+
+COMMIT;

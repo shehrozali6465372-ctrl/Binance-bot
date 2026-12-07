@@ -133,6 +133,10 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
         }
         self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
 
+    def test_validation_result_privileges_match_append_only_runtime_path(self):
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["content_draft_validation_results"], {"SELECT", "INSERT"})
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["visual_validation_results"], {"SELECT", "INSERT"})
+
     def test_onchain_ingestion_privileges_match_append_only_and_mutable_paths(self):
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_asset_mappings"], {"SELECT", "INSERT"})
         self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_onchain_observations"], {"SELECT", "INSERT"})

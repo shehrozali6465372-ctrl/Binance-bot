@@ -26,6 +26,7 @@ _EXPECTED_MIGRATIONS = (
     "0011_production_acceptance_receipts.sql",
     "0012_publication_media_runtime_grants.sql",
     "0013_publication_migration_ledger_runtime_readonly.sql",
+    "0014_validation_results_runtime_grants.sql",
 )
 _MIGRATION_DIR = Path(__file__).resolve().parent / "migrations" / "publication_postgresql_production"
 
@@ -99,7 +100,7 @@ def _validate_production_migration_authority(
     try:
         row = conn.execute(
             "SELECT current_user, r.rolcanlogin, r.rolsuper, r.rolcreatedb, "
-            "r.rolcreaterole, r.rolbypassrls, pg_has_role(current_user,r.rolname,'MEMBER'), "
+            "r.rolcreaterole, r.rolbypassrls, pg_has_role(current_user,r.rolname,'SET'), "
             "u.rolcanlogin, u.rolsuper, u.rolcreatedb, u.rolcreaterole, u.rolbypassrls, u.rolinherit, "
             "has_schema_privilege(r.rolname,'public','USAGE'), "
             "has_schema_privilege(r.rolname,'public','CREATE'), "
@@ -112,21 +113,22 @@ def _validate_production_migration_authority(
             "has_table_privilege(r.rolname,'publication_authorizations','REFERENCES'), "
             "has_table_privilege(r.rolname,'publication_quota_reservations','REFERENCES'), "
             "has_table_privilege(r.rolname,'publication_attempts','REFERENCES'), "
-            "pg_has_role(r.rolname,'binance_publisher_owner','MEMBER') "
+            "pg_has_role(r.rolname,'binance_publisher_owner','MEMBER'), "
+            "pg_has_role('binance_publisher_owner',r.rolname,'MEMBER') "
             "FROM pg_roles r JOIN pg_roles u ON u.rolname=current_user WHERE r.rolname=%s",
             (migration_role,),
         ).fetchone()
         if row is None:
             raise RuntimeError("dedicated production migration role is absent")
         (current_user, can_login, superuser, createdb, createrole, bypassrls,
-         member, login_can_login, login_superuser, login_createdb, login_createrole, login_bypassrls, login_inherit,
+         can_set_role, login_can_login, login_superuser, login_createdb, login_createrole, login_bypassrls, login_inherit,
          schema_usage, schema_create, owns_validation, owns_visual, owns_ledger,
          references_authorizations, references_quotas, references_attempts,
-         member_of_legacy_owner) = row
+         member_of_legacy_owner, legacy_owner_is_member_of_migrator) = row
         if can_login or superuser or createdb or createrole or bypassrls:
             raise RuntimeError("production migrator must be NOLOGIN and hold no elevated cluster attributes")
-        if not member:
-            raise RuntimeError("connection role is not authorized to SET ROLE to the dedicated migrator")
+        if not can_set_role:
+            raise RuntimeError("connection role cannot SET ROLE to the dedicated migrator")
         if current_user != "binance_publisher_migration_login" or current_user == migration_role or not login_can_login:
             raise RuntimeError("connect only with the dedicated binance_publisher_migration_login role")
         if login_superuser or login_createdb or login_createrole or login_bypassrls:
@@ -135,6 +137,8 @@ def _validate_production_migration_authority(
             raise RuntimeError("production migration login role must be NOINHERIT and SET ROLE explicitly")
         if member_of_legacy_owner:
             raise RuntimeError("production migrator must not inherit the elevated legacy owner role")
+        if legacy_owner_is_member_of_migrator:
+            raise RuntimeError("elevated legacy owner must not be a member of the production migrator")
         if not (schema_usage and schema_create and owns_validation and owns_visual and owns_ledger
                 and references_authorizations and references_quotas and references_attempts):
             raise RuntimeError("production migrator is missing schema, ownership, ledger, or foreign-key privileges")
