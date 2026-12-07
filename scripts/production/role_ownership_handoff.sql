@@ -1,8 +1,8 @@
 -- ONE-TIME OWNER-ONLY ROLE HANDOFF. DO NOT RUN BEFORE ALL 25 SOURCE MIGRATIONS ARE APPLIED.
 -- Connect as binance_publisher_owner. Execute the entire file in ONE transaction.
 -- This is not a normal migration; do not run it as binance_publisher_migration_login.
--- It transfers only the 35 production tables currently owned by binance_publisher_owner.
--- Migration-created tables/sequences must already be owned by binance_publisher_migrator.
+-- It transfers 47 tables: 35 existing owner-owned tables plus 12 tables created by the initial owner-run migrations.
+-- Three pre-existing tables are already migrator-owned and are intentionally excluded.
 -- Afterward run scripts/audit_onchain_postgres_roles.py and verify every gate before production GO.
 
 GRANT CREATE ON SCHEMA public TO binance_publisher_migrator;
@@ -48,6 +48,18 @@ ALTER TABLE public."publication_authorizations" OWNER TO binance_publisher_migra
 ALTER TABLE public."publication_quota_reservations" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."publication_reconciliation_events" OWNER TO binance_publisher_migrator;
 ALTER TABLE public."runs" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."layer1_onchain_project_domain_association_events" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."layer1_onchain_project_domain_associations" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."layer1_onchain_ingestion_page_acceptances" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."layer1_onchain_ingestion_page_acceptance_lifecycle" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."layer1_onchain_ingestion_pages" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."layer1_onchain_provider_quota_buckets" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."layer1_onchain_provider_request_buckets" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."layer1_onchain_solana_quarantine" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."layer1_onchain_worker_leases" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."publication_acceptance_receipts" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."publication_media_upload_intents" OWNER TO binance_publisher_migrator;
+ALTER TABLE public."publication_media_upload_receipts" OWNER TO binance_publisher_migrator;
 
 SET LOCAL ROLE binance_publisher_migrator;
 ALTER DEFAULT PRIVILEGES REVOKE ALL ON TABLES FROM binance_publisher_app;
