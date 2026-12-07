@@ -124,7 +124,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             "content_draft_versions", "content_draft_validation_results",
             "visual_validation_results", "image_generation_artifacts",
             "opportunity_decisions", "layer1_claim_verification_runs",
-            "posts", "post_analytics", "metrics", "runs", "layer1_run_lease",
+            "posts", "post_analytics", "metrics", "runs", "layer1_run_lease", "layer1_identity_proofs",
             "layer1_onchain_worker_leases", "layer1_onchain_project_domain_association_events",
             "layer1_onchain_asset_mappings", "layer1_onchain_observations",
             "layer1_onchain_ingestion_checkpoints", "layer1_onchain_transfer_events",
@@ -137,6 +137,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
         self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
 
     def test_identity_proof_cache_has_scoped_delete_privilege(self):
+        self.assertIn("layer1_identity_proofs", role_audit.AUDIT_TABLES)
         self.assertIn("layer1_identity_proofs", role_audit.DELETE_ALLOWED_TABLES)
         self.assertEqual(
             role_audit.REQUIRED_TABLE_PRIVILEGES["layer1_identity_proofs"],
@@ -181,6 +182,7 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
             {"public_grants": ({"object_type": "schema", "object_name": "public", "privilege_type": "CREATE"},)},
             {"default_public_grants": ({"owner_role": "schema_migrator", "object_type": "r", "privilege_type": "INSERT"},)},
             {"default_application_grants": ({"owner_role": "schema_migrator", "object_type": "r", "privilege_type": "DELETE"},)},
+            {"default_application_grants": ({"owner_role": "schema_migrator", "object_type": "S", "privilege_type": "UPDATE"},)},
         )
         for case in cases:
             with self.subTest(case=case):
