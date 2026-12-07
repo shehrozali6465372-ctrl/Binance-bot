@@ -12,6 +12,7 @@ import os
 
 ASSOCIATION_TABLES = ("layer1_onchain_project_domain_associations",)
 UNUSED_TABLES = ()
+IDENTITY_PROOF_TABLES = ("layer1_identity_proofs",)
 ONCHAIN_APPEND_ONLY_TABLES = (
     "layer1_onchain_asset_mappings",
     "layer1_onchain_observations",
@@ -55,10 +56,10 @@ PUBLICATION_TABLES = (
     "runs",
 )
 LEASE_TABLES = ("layer1_run_lease",)
-LEASE_DELETE_ALLOWED = set(LEASE_TABLES)
+DELETE_ALLOWED_TABLES = set(LEASE_TABLES) | set(IDENTITY_PROOF_TABLES)
 AUDIT_TABLES = (
     ASSOCIATION_TABLES + ONCHAIN_APPEND_ONLY_TABLES + ONCHAIN_MUTABLE_TABLES
-    + PUBLICATION_TABLES + LEASE_TABLES + WORKER_LEASE_TABLES + UNUSED_TABLES
+    + IDENTITY_PROOF_TABLES + PUBLICATION_TABLES + LEASE_TABLES + WORKER_LEASE_TABLES + UNUSED_TABLES
     + ("layer1_runs", "layer1_schema_migrations")
 )
 AUDIT_SEQUENCES = (
@@ -70,6 +71,7 @@ REQUIRED_TABLE_PRIVILEGES = {
     **{name: {"SELECT", "INSERT"} for name in ASSOCIATION_TABLES},
     **{name: {"SELECT", "INSERT"} for name in ONCHAIN_APPEND_ONLY_TABLES},
     **{name: {"SELECT", "INSERT", "UPDATE"} for name in ONCHAIN_MUTABLE_TABLES},
+    **{name: {"SELECT", "INSERT", "UPDATE", "DELETE"} for name in IDENTITY_PROOF_TABLES},
     **{name: {"SELECT", "INSERT", "UPDATE"} for name in WORKER_LEASE_TABLES},
     "layer1_event_lifecycle": {"SELECT", "INSERT", "UPDATE"},
     "layer1_event_revisions": {"SELECT", "INSERT"},
@@ -170,6 +172,24 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
            ORDER BY owner_role, object_type, privilege_type"""
     ).fetchall()
     default_public_violations = [dict(row) for row in default_public_rows]
+    application_default_rows = connection.execute(
+        """SELECT pg_get_userbyid(d.defaclrole) AS owner_role,
+                  d.defaclobjtype AS object_type, a.privilege_type
+           FROM pg_default_acl d
+           CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+           WHERE (d.defaclnamespace = 0 OR d.defaclnamespace = (
+               SELECT oid FROM pg_namespace WHERE nspname = current_schema()
+           ))
+             AND d.defaclobjtype IN ('r', 'S')
+             AND a.grantee = (SELECT oid FROM pg_roles WHERE rolname = %s)
+           ORDER BY owner_role, object_type, privilege_type""",
+        (application_role,),
+    ).fetchall()
+    application_default_violations = [
+        dict(row) for row in application_default_rows
+        if row["object_type"] == "r"
+        or (row["object_type"] == "S" and row["privilege_type"] not in {"SELECT", "USAGE"})
+    ]
 
     rows = connection.execute(
         """SELECT c.relname AS table_name,
@@ -219,7 +239,7 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         missing_privileges = sorted(REQUIRED_TABLE_PRIVILEGES[table] - actual)
         if missing_privileges:
             violations.append("MISSING_REQUIRED_PRIVILEGES:" + ",".join(missing_privileges))
-        if row["can_delete"] and table not in LEASE_DELETE_ALLOWED:
+        if row["can_delete"] and table not in DELETE_ALLOWED_TABLES:
             violations.append("APPLICATION_ROLE_CAN_DELETE")
         if row["can_truncate"]:
             violations.append("APPLICATION_ROLE_CAN_TRUNCATE")
@@ -299,6 +319,13 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
                 (row["owner_role"], row["object_type"], row["privilege_type"])
             ),
         })
+    for row in application_default_violations:
+        findings.append({
+            "status": "FAIL",
+            "violation": "APPLICATION_DEFAULT_GRANT:" + ":".join(
+                (row["owner_role"], row["object_type"], row["privilege_type"])
+            ),
+        })
     passed = (
         len([item for item in findings if "table" in item]) == len(AUDIT_TABLES)
         and all(item.get("status") == "PASS" for item in findings)
@@ -324,6 +351,7 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
         "application_can_create_in_schema": bool(schema_create),
         "public_acl": [dict(row) for row in public_acl_rows],
         "public_default_table_sequence_privileges": [dict(row) for row in default_public_rows],
+        "application_default_table_sequence_privileges": [dict(row) for row in application_default_rows],
         "status": "PASS" if passed else "FAIL",
         "tables": findings,
         "sequences": sequences,
