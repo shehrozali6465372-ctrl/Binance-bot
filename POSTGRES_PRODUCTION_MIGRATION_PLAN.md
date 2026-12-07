@@ -36,7 +36,7 @@ Branch: `pb5-role-handoff-script-test-2026-12-08` (`br-twilight-paper-azve67cj`)
 - Application role cannot assume migrator or CREATE in public; migration login can SET migrator; owner's temporary SET option is false after cleanup.
 - The disposable compute endpoint was suspended after verification.
 
-**Execution limitation:** This was a Neon SQL-transaction rehearsal matching the repository's per-directory transaction and advisory-lock semantics. The Python migration runner itself was not invoked against this branch. Its CI tests passed, but a production run must still use the reviewed runner and verify each resulting ledger checksum.
+**Execution limitation:** This was a Neon SQL-transaction rehearsal matching the repository's per-directory transaction and advisory-lock semantics. The Python migration runner itself was not invoked against this branch. Its CI tests passed, but a production run must still use the reviewed runner and verify each resulting ledger checksum. The disposable publication-migration transaction used the Neon connector's owner session with a temporary SET option to exercise the effective migrator role; the dedicated migration-login role's SET capability was independently verified. The actual database connection authenticated as `binance_publisher_migration_login` was not exercised in this rehearsal and must be used for the production publication migration run.
 
 ## Production gate
 
