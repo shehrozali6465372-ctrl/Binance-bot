@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Scheduled, bounded status-only reconciliation of in-flight Binance media uploads."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from psycopg import connect
+from psycopg.conninfo import conninfo_to_dict
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from image_engine import ImageUploader
+from layer1.media_ticket_crypto import media_ticket_cipher_from_env
+from layer1.media_ticket_recovery import reconcile_in_flight_media_uploads
+from layer1.publication_postgres import PostgresPublicationStore, verify_publication_postgres_migrations
+
+
+def validate_media_recovery_target(dsn: str, allowed_host: str, allowed_database: str) -> None:
+    """Fail closed unless the recovery DSN matches the explicitly configured publication database and host allowlists."""
+    try:
+        info = conninfo_to_dict(dsn)
+    except Exception:
+        raise RuntimeError("production database connection settings are invalid") from None
+    if not isinstance(allowed_database, str) or not allowed_database.strip():
+        raise RuntimeError("media recovery database allowlist is required")
+    if info.get("dbname") != allowed_database:
+        raise RuntimeError("media recovery database allowlist mismatch")
+    host = info.get("host", "")
+    if not allowed_host or host != allowed_host:
+        raise RuntimeError("media recovery database host allowlist mismatch")
+    if info.get("hostaddr") or info.get("service"):
+        raise RuntimeError("media recovery DSN hostaddr/service overrides are not permitted")
+    if info.get("sslmode") != "verify-full":
+        raise RuntimeError("media recovery requires sslmode=verify-full")
+    if info.get("channel_binding") != "require":
+        raise RuntimeError("media recovery requires channel_binding=require")
+    conn = connect(
+        dsn, connect_timeout=15,
+        options="-c default_transaction_read_only=on",
+        application_name="binance_media_ticket_recovery_target_guard",
+    )
+    try:
+        if not conn.pgconn.ssl_in_use:
+            raise RuntimeError("media recovery client TLS is not active")
+        row = conn.execute("SELECT current_database()").fetchone()
+        if not row or row[0] != allowed_database:
+            raise RuntimeError("connected database identity does not match the configured allowlist")
+    finally:
+        conn.close()
+
+
+def recovery_result_exit_code(result: dict) -> int:
+    """Surface terminal provider failures and poll errors as failed job outcomes."""
+    if not isinstance(result, dict):
+        return 1
+    for key in ("failed", "poll_errors"):
+        value = result.get(key, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return 1
+        if value:
+            return 1
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--limit", type=int, default=5)
+    args = parser.parse_args(argv)
+    if not 1 <= args.limit <= 25:
+        parser.error("--limit must be between 1 and 25")
+    if os.environ.get("MEDIA_RECOVERY_ENABLED", "").strip().lower() != "true":
+        print("media recovery disabled: MEDIA_RECOVERY_ENABLED is not true", file=sys.stderr)
+        return 0
+    dsn = os.environ.get("POSTGRES_DSN", "")
+    api_key = os.environ.get("SQUARE_API_KEY", "")
+    allowed_host = os.environ.get("POSTGRES_ALLOWED_HOST", "")
+    allowed_database = os.environ.get("POSTGRES_ALLOWED_DATABASE", "")
+    if not dsn.strip() or not api_key.strip() or not allowed_host.strip() or not allowed_database.strip():
+        print("media recovery blocked: POSTGRES_DSN, POSTGRES_ALLOWED_HOST, POSTGRES_ALLOWED_DATABASE and SQUARE_API_KEY are required", file=sys.stderr)
+        return 2
+    try:
+        validate_media_recovery_target(dsn, allowed_host, allowed_database)
+        cipher = media_ticket_cipher_from_env()
+        verify_publication_postgres_migrations(dsn)
+        store = PostgresPublicationStore(dsn)
+        try:
+            result = reconcile_in_flight_media_uploads(
+                store=store, cipher=cipher, api_key=api_key,
+                poll_fn=ImageUploader().poll_media_upload_ticket_for_recovery, limit=args.limit,
+            )
+        finally:
+            store.conn.close()
+    except Exception as exc:
+        print(f"media recovery failed closed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    print("media recovery: " + ", ".join(f"{key}={value}" for key, value in result.items()))
+    # A terminal provider failure is durably fenced in PostgreSQL; terminal
+    # failures and unresolved polling errors also fail the job for operator review.
+    return recovery_result_exit_code(result)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

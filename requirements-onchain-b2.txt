@@ -1,0 +1,2 @@
+# Optional B2 S3-compatible runtime client for Module 9 evidence storage.
+boto3>=1.44.18,<2
