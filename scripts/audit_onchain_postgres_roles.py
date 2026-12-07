@@ -211,7 +211,45 @@ def audit_association_role_boundary(connection, *, migration_role: str, applicat
          application_role, application_role, application_role, list(AUDIT_TABLES)),
     ).fetchall()
     by_name = {row["table_name"]: dict(row) for row in rows}
-    findings = []
+    unclassified_rows = connection.execute(
+        """SELECT c.relname AS table_name,
+                  concat_ws(',',
+                    CASE WHEN has_table_privilege(%s, c.oid, 'SELECT') THEN 'SELECT' END,
+                    CASE WHEN has_table_privilege(%s, c.oid, 'INSERT') THEN 'INSERT' END,
+                    CASE WHEN has_table_privilege(%s, c.oid, 'UPDATE') THEN 'UPDATE' END,
+                    CASE WHEN has_table_privilege(%s, c.oid, 'DELETE') THEN 'DELETE' END,
+                    CASE WHEN has_table_privilege(%s, c.oid, 'TRUNCATE') THEN 'TRUNCATE' END,
+                    CASE WHEN has_table_privilege(%s, c.oid, 'REFERENCES') THEN 'REFERENCES' END,
+                    CASE WHEN has_table_privilege(%s, c.oid, 'TRIGGER') THEN 'TRIGGER' END
+                  ) AS privileges
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = current_schema()
+             AND c.relkind IN ('r', 'p')
+             AND c.relname <> ALL(%s)
+             AND (
+               has_table_privilege(%s, c.oid, 'SELECT')
+               OR has_table_privilege(%s, c.oid, 'INSERT')
+               OR has_table_privilege(%s, c.oid, 'UPDATE')
+               OR has_table_privilege(%s, c.oid, 'DELETE')
+               OR has_table_privilege(%s, c.oid, 'TRUNCATE')
+               OR has_table_privilege(%s, c.oid, 'REFERENCES')
+               OR has_table_privilege(%s, c.oid, 'TRIGGER')
+             )
+           ORDER BY c.relname""",
+        (application_role, application_role, application_role, application_role,
+         application_role, application_role, application_role, list(AUDIT_TABLES),
+         application_role, application_role, application_role, application_role,
+         application_role, application_role, application_role),
+    ).fetchall()
+    findings = [
+        {
+            "status": "FAIL",
+            "violation": "UNCLASSIFIED_APPLICATION_TABLE_PRIVILEGE:"
+                + row["table_name"] + ":" + row["privileges"],
+        }
+        for row in unclassified_rows
+    ]
     for role_name in (migration_role, application_role):
         role = role_info[role_name]
         for flag in ("rolsuper", "rolcreatedb", "rolcreaterole", "rolbypassrls"):
