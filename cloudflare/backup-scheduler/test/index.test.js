@@ -143,6 +143,41 @@ test("fails closed when GitHub run history cannot be verified", async () => {
   assert.equal(dispatches, 0);
 });
 
+test("fails closed when GitHub returns malformed run history", async () => {
+  let dispatches = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      fetchImpl: async (_url, init = {}) => {
+        if (init.method === "POST") dispatches += 1;
+        return jsonResponse({ workflow_runs: "unexpected" });
+      },
+    }),
+    /GitHub workflow run history response is invalid/,
+  );
+  assert.equal(dispatches, 0);
+});
+
+test("does not report dispatch success when GitHub rejects workflow dispatch", async () => {
+  let calls = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      fetchImpl: async (_url, init = {}) => {
+        calls += 1;
+        if (init.method === "POST") return jsonResponse({ message: "forbidden" }, 403);
+        return jsonResponse({ workflow_runs: [] });
+      },
+    }),
+    /GitHub API request failed with status 403/,
+  );
+  assert.equal(calls, 2);
+});
+
 test("rejects missing scheduler credentials without making network calls", async () => {
   let calls = 0;
   await assert.rejects(
