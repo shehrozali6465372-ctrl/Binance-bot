@@ -78,6 +78,30 @@ test("does not dispatch when the scheduled workflow already started", async () =
   assert.equal(dispatches, 0);
 });
 
+test("does not automatically retry a backup that started but failed", async () => {
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") dispatches += 1;
+      return jsonResponse({
+        workflow_runs: [{
+          event: "schedule",
+          head_branch: "main",
+          created_at: "2026-12-08T03:31:00Z",
+          status: "completed",
+          conclusion: "failure",
+        }],
+      });
+    },
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(dispatches, 0);
+});
+
 test("ignores runs from another branch and older runs before dispatching", async () => {
   let dispatches = 0;
   const result = await runBackupFallback({
