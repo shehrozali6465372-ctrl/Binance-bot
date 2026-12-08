@@ -12,7 +12,7 @@
 
 ## Required table privileges
 
-The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_onchain_postgres_roles.py`. Privileges not listed are not granted to the runtime role. `TRUNCATE`, `REFERENCES`, and `TRIGGER` are never runtime privileges. `DELETE` is restricted to `layer1_run_lease` for lease release. The Module 9 worker lease uses conditional UPDATE to clear ownership and must not receive DELETE.
+The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_onchain_postgres_roles.py`. Privileges not listed are not granted to the runtime role. `TRUNCATE`, `REFERENCES`, and `TRIGGER` are never runtime privileges. `DELETE` is restricted to `layer1_run_lease` for lease release and `layer1_identity_proofs` for bounded proof-cache expiry/cleanup. No other runtime table receives DELETE. The Module 9 worker lease uses conditional UPDATE to clear ownership and must not receive DELETE.
 
 | Table | Runtime privileges | Mutability rationale |
 |---|---|---|
@@ -54,6 +54,7 @@ The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_on
 | `layer1_runs` | SELECT, INSERT, UPDATE | Run state lifecycle |
 | `layer1_schema_migrations` | SELECT | Runtime migration verification only |
 | `layer1_onchain_worker_leases` | SELECT, INSERT, UPDATE | Scoped Module 9 provider-read lease acquire/renew/release and transaction-time fencing; DELETE is not used (release clears ownership conditionally) |
+| `layer1_identity_proofs` | SELECT, INSERT, UPDATE, DELETE | Bounded proof-cache persistence and expiry/cleanup; DELETE is explicitly scoped to this cache table |
 | `layer1_onchain_provider_quota_buckets` | SELECT, INSERT, UPDATE | Shared account-wide Alchemy throughput-CU token bucket; atomic reservations consume tokens before provider requests |
 | `layer1_onchain_provider_request_buckets` | SELECT, INSERT, UPDATE | Operator-configured shared provider request-rate bucket (XRPL egress); no DELETE |
 
@@ -76,3 +77,27 @@ The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_on
 ## Current disposable-branch observation
 
 On `binance_onchain_test`, the queried `binance_bot_staging_owner` owns existing tables but has CREATEDB, CREATEROLE and BYPASSRLS; it is not suitable as the proposed production migration owner without a separate reviewed role design. `binance_announcement_worker` has schema USAGE and no CREATE, but no publication table/sequence grants and is not an identified publisher runtime role. The announcement migrator role exists but does not own the tables. These are test-branch observations only; no role or grant was changed.
+
+
+## Production role observation — 8 December 2026 (read-only)
+
+Target inspected: Neon project `withered-cherry-74978567`, default branch `br-dry-sun-azrjwevu`, database `binance_publisher_production`. No production role, grant, ownership, schema, or data was changed.
+
+Observed role identities:
+
+| Role | Login | Elevated flags | Observed ownership / relationship |
+|---|---:|---|---|
+| `binance_publisher_app` | YES | None | Runtime role; not a member of the migrator or owner role |
+| `binance_publisher_migration_login` | YES | None | Member of `binance_publisher_migrator` with SET option |
+| `binance_publisher_migrator` | NO | None | Owns 3 public tables and the migration ledger |
+| `binance_publisher_owner` | YES | CREATEDB, CREATEROLE, REPLICATION, BYPASSRLS | Owns 35 public tables and 6 sequences; administrative/owner role, not acceptable as the proposed least-privilege migration owner |
+
+Additional observed runtime grants:
+
+- `binance_publisher_app` has SELECT, INSERT, UPDATE and DELETE on 35 public tables.
+- Default privileges for `binance_publisher_owner` grant the same four table privileges to `binance_publisher_app` for future tables.
+- Runtime schema privileges are USAGE=true and CREATE=false.
+- PUBLIC has schema USAGE only; no PUBLIC table/sequence ACL rows were returned.
+- The role and ownership distribution is inconsistent with the intended matrix: 35 tables are owned by the elevated `binance_publisher_owner`, while only 3 are owned by the NOLOGIN `binance_publisher_migrator`.
+
+Disposition: Blockers #4 and #5 remain OPEN / NO-GO. The new read-only role audit must be run against the exact production target after all required tables exist. A least-privilege migration-owner design, ownership transfer, direct grant reconciliation, and default-privilege correction require a separately approved production change. A disposable clone rehearsal is not production acceptance.

@@ -1,3 +1,37 @@
+# Backup monitoring verification addendum — 2026-12-08
+
+**PB-2 remains OPEN.** PR #43's missed-slot detection is merged, but live post-merge scheduled-run and alert-delivery evidence is not yet available.
+
+## Last verified GitHub Actions evidence (checked 2026-12-07 23:14 UTC)
+
+- Daily backup workflow: latest scheduled run `47837488637` succeeded at 14:04 UTC on Dec 7. It uploaded `binance_publisher_production-20261207T140417Z.dump.age` to B2 bucket `binance-w2e-db-backups-2026`, path `postgres/daily`. The workflow's configured daily slot is 03:30 UTC; the observed run start was 14:04 UTC and the delay is unexplained.
+- Freshness monitor: latest scheduled run `47897876148` succeeded at 19:03 UTC on Dec 7 for the 18:07 UTC slot. Log reported `BACKUP_FRESHNESS=PASS`, object age 4.98 hours.
+- Freshness monitor slots 06:07 and 12:07 UTC on Dec 7 were missed; 18:07 passed; the 23:07 slot had no run yet at the last check and remained within the two-hour grace window.
+- Backup workflow watchdog: no scheduled runs were found; only manual runs existed. Dec 7 15:11 and 21:11 UTC slots had no scheduled run; the 21:11 slot had passed its two-hour grace deadline at the last check.
+- Manual watchdog run `47712727996` failed at workflow level but its log recorded `BACKUP_ALERT_EMAIL_SENT count=1`; manual run `47716158387` succeeded. Neither proves scheduled watchdog delivery.
+
+## Code change merged
+
+PR #43 (`Draft: detect missed backup and watchdog schedule slots`) is merged to `main`. It adds explicit expected UTC slots and two-hour grace checks for:
+- Daily backup: 03:30 UTC.
+- Freshness monitor: 06:07, 12:07, 18:07, 23:07 UTC.
+- Watchdog: 03:11, 09:11, 15:11, 21:11 UTC.
+
+The latest run-history query after the merge still showed no post-merge scheduled run for these workflows. The watchdog cannot prove its own scheduled delivery until a scheduled run actually executes; the separate hourly monitoring task remains an external check.
+
+## Recovery and retention gates still open
+
+- B2 lifecycle configuration was read back as 14-day hide plus one additional day before deletion. Actual expiry of an aged backup object has not yet been observed.
+- Latest full restore evidence remains the Dec 6 09:16 UTC backup. The Dec 7 14:04 UTC backup object has not been independently restored.
+- Production Neon PITR history is 6 hours; the production branch has no automatic snapshot schedule and no listed snapshots.
+- Approved recovery targets are RPO ≤1 hour and RTO ≤4 hours. A measured restore drill against the newest backup and PITR/WAL continuity proof remain required.
+
+Do not close PB-2 until scheduled backup/freshness/watchdog runs and scheduled alert delivery are evidenced, the newest backup is restored in isolation, the RPO/RTO drill passes, and the B2 expiry event is observed. No manual workflow dispatch or test email was used for this verification.
+
+---
+
+## Setup guide and historical verification
+
 # Daily PostgreSQL backup to Backblaze B2
 
 ## Current implementation status
@@ -175,3 +209,16 @@ Official semantics: Backblaze states that `daysFromUploadingToHiding` also hides
 - This rule causes current objects under `postgres/daily/` to become hidden after 14 days; hidden versions become deletion-eligible after one additional day, with actual processing performed by B2's lifecycle service (daily processing means exact permanent deletion time is not guaranteed). The rule no longer applies to other prefixes in this bucket.
 - This API read-back proves the rule is configured; it does not yet prove an aged production backup has actually been hidden/deleted. Continue to treat observed age-expiry as OPEN until an object passes the lifecycle threshold and its state is observed. Do not delete or overwrite a real backup to manufacture that evidence.
 - No backup objects were manually deleted. No production database, Neon setting, GitHub workflow activation, deployment, or application publication was changed by this B2 lifecycle update.
+
+
+### Owner-approved recovery objectives (6 December 2026)
+
+- Owner approval recorded for **RPO <= 1 hour** and **RTO <= 4 hours**.
+- These are required service objectives, not evidence that the current implementation meets them.
+- Neon production project metadata was re-read after approval: history retention is 21,600 seconds (6 hours); the production branch has no automatic snapshot schedule. The 6-hour history window is a provider configuration fact, not a successful point-in-time recovery drill or a guarantee of exact data-time restoration.
+- The latest B2 backup object uploaded on 6 December 2026 at 12:56:34Z is `binance_publisher_production-20261206T125634Z.dump.age`. Its upload and B2 remote comparison succeeded. This specific object has not yet had a separately evidenced full disposable restore.
+- A separate 6 December object `binance_publisher_production-20261206T091650Z.dump.age` has a documented full disposable restore, with matching schema fingerprints and selected operational table counts. That prior restore does not establish the restore status of the 12:56Z object.
+- The 1-hour RPO is not satisfied by the daily B2 backup schedule alone. It requires verified PITR/WAL coverage or another recovery mechanism with a measured maximum recovery-point gap of no more than one hour.
+- The 4-hour RTO remains unproven until a timed end-to-end recovery drill includes provisioning/branch selection, restore or PITR, integrity checks, application connection cutover rehearsal, and validation within four hours.
+- No production schema, data, branch protection, deployment, provider activation, or publication setting was changed for this approval.
+- **Disposition remains OPEN / NO-GO** until both objectives are demonstrated, the exact PITR target semantics are confirmed, 14-day B2 expiry is observed, and the separately authorized production change window is approved.

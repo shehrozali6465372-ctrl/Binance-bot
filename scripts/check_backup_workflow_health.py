@@ -19,7 +19,23 @@ WORKFLOWS = {
 }
 FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))
 FRESHNESS_SLOT_GRACE_HOURS = 2
-FRESHNESS_SLOT_ENFORCEMENT_START_UTC = datetime(2026, 12, 7, 6, 7, tzinfo=timezone.utc)
+SCHEDULES = {
+    "daily-database-backup.yml": {
+        "slots": ((3, 30),),
+        "grace_hours": 2,
+        "enforcement_start_utc": datetime(2026, 12, 7, 3, 30, tzinfo=timezone.utc),
+    },
+    "monitor-database-backup-freshness.yml": {
+        "slots": FRESHNESS_SLOTS_UTC,
+        "grace_hours": FRESHNESS_SLOT_GRACE_HOURS,
+        "enforcement_start_utc": datetime(2026, 12, 7, 6, 7, tzinfo=timezone.utc),
+    },
+    "backup-workflow-health-alert.yml": {
+        "slots": ((3, 11), (9, 11), (15, 11), (21, 11)),
+        "grace_hours": 2,
+        "enforcement_start_utc": datetime(2026, 12, 7, 3, 11, tzinfo=timezone.utc),
+    },
+}
 
 
 def _timestamp(value: str) -> datetime:
@@ -74,10 +90,14 @@ def evaluate_expected_slots(
     now: datetime | None = None,
     slots: tuple[tuple[int, int], ...] = FRESHNESS_SLOTS_UTC,
     grace_hours: int = FRESHNESS_SLOT_GRACE_HOURS,
+    enforcement_start_utc: datetime = datetime(2026, 12, 7, 6, 7, tzinfo=timezone.utc),
 ) -> dict[str, Any]:
-    """Ensure every freshness-monitor slot due in the last 24h has a run."""
+    """Ensure every configured scheduled slot due in the last 24h has a successful run."""
     if not 0 < grace_hours < 24:
         raise ValueError("slot grace period must be between 0 and 24 hours")
+    if enforcement_start_utc.tzinfo is None:
+        raise ValueError("schedule enforcement start must include timezone")
+    enforcement_start = enforcement_start_utc.astimezone(timezone.utc)
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     missing = []
     checked = 0
@@ -87,7 +107,7 @@ def evaluate_expected_slots(
             expected = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
             if expected < current - timedelta(hours=24):
                 continue
-            if expected < FRESHNESS_SLOT_ENFORCEMENT_START_UTC:
+            if expected < enforcement_start:
                 continue
             if current < expected + timedelta(hours=grace_hours):
                 continue
@@ -153,6 +173,7 @@ def collect_health(
     run to fall inside an arbitrary two-hour wall-clock slot.
     """
     root = api_url.rstrip("/")
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     workflows = _github_get(
         f"{root}/repos/{repository}/actions/workflows?per_page=100", token
     ).get("workflows", [])
@@ -161,7 +182,7 @@ def collect_health(
     for filename, max_age in WORKFLOWS.items():
         workflow = by_name.get(filename)
         if not workflow:
-            health = evaluate_latest_run([], max_age_hours=max_age)
+            health = evaluate_latest_run([], now=current, max_age_hours=max_age)
         else:
             encoded = urllib.parse.quote(str(workflow["id"]), safe="")
             runs = _github_get(
@@ -169,7 +190,7 @@ def collect_health(
                 f"?event=schedule&per_page=100",
                 token,
             ).get("workflow_runs", [])
-            health = evaluate_latest_run(runs, now=now, max_age_hours=max_age)
+            health = evaluate_latest_run(runs, now=current, max_age_hours=max_age)
         results.append({"workflow": filename, **health})
     return results
 
@@ -219,9 +240,12 @@ def main() -> int:
         )
     unhealthy = [item for item in results if not item["healthy"]]
     if unhealthy:
+        # A detected-and-delivered alert is a handled monitoring outcome.
+        # Keep this run successful so later checks do not misclassify it as a
+        # failed watchdog schedule slot. Delivery/evaluation exceptions still fail.
         send_alert(unhealthy)
         print(f"BACKUP_ALERT_EMAIL_SENT count={len(unhealthy)}")
-        return 1
+        return 0
     return 0
 
 
