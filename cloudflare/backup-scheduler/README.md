@@ -31,12 +31,13 @@ Non-secret repository/workflow settings are in `wrangler.toml`.
 2. Review the GitHub Actions test workflow result.
 3. Verify the fine-grained token permissions and configure `GITHUB_TOKEN` as a
    Cloudflare Worker secret without printing it.
-4. Deploy initially without a Cron Trigger and verify the Worker bundle and
-   configuration in a non-production test environment.
-5. Exercise mocked GitHub history cases and confirm no dispatch on an existing
-   run or API failure.
-6. Only after all gates pass, enable the `5 4 * * *` Cron Trigger and monitor
-   at least one controlled cycle.
+4. Run `npx wrangler deploy --dry-run` to validate the bundle and configuration;
+   this must not upload or deploy the Worker.
+5. Exercise the mocked GitHub history cases in `npm test` and confirm no dispatch
+   on an existing run, malformed response, API failure, or missing credentials.
+6. Only after all gates pass and a separate activation approval, deploy the
+   production configuration (which attaches the `5 4 * * *` UTC Cron Trigger)
+   and monitor at least one controlled cycle.
 
 **No Worker deployment, secret creation, Cron activation, GitHub workflow
 modification, database access, or production backup dispatch is performed by
