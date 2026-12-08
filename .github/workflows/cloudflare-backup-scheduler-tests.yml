@@ -1,0 +1,36 @@
+name: Cloudflare backup scheduler tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "cloudflare/backup-scheduler/**"
+      - ".github/workflows/cloudflare-backup-scheduler-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-backup-scheduler-tests-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  unit-tests:
+    name: Cloudflare scheduler unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: cloudflare/backup-scheduler
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@60edb5dd545a775178f52524783378180f7d1b36 # v4
+        with:
+          node-version: "22"
+      - name: Run scheduler tests
+        run: npm test
