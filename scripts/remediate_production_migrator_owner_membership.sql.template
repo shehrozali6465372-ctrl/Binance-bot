@@ -2,6 +2,12 @@
 -- Run only as binance_publisher_owner in an approved change window.
 -- This removes the elevated legacy owner from the dedicated migrator role.
 -- Do not run the production migration profile until the postcondition passes.
+-- NEON CAVEAT: if pg_auth_members.grantor is cloud_admin, the connected
+-- project role may not have authority to revoke that provider-granted edge.
+-- PostgreSQL/Neon may accept REVOKE as a no-op; the DO guard below must then
+-- raise and roll back this transaction. Do not remove the guard or retry
+-- with CASCADE, GRANTED BY, DROP ROLE, or another production-side workaround.
+-- In that case, request Neon operator/support remediation of only this edge.
 BEGIN;
 
 REVOKE binance_publisher_migrator FROM binance_publisher_owner;
