@@ -50,7 +50,8 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   if (currentTime < window.graceDeadline.getTime()) {
     return { action: "not_due", expected_backup_at: window.start.toISOString(), grace_deadline: window.graceDeadline.toISOString() };
   }
-  const apiRoot = (env.GITHUB_API_URL || "https://api.github.com").replace(/\\/$/, "");
+  const configuredApiRoot = env.GITHUB_API_URL || "https://api.github.com";
+  const apiRoot = configuredApiRoot.endsWith("/") ? configuredApiRoot.slice(0, -1) : configuredApiRoot;
   const base = apiRoot + "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo);
   const workflow = encodeURIComponent(workflowId);
   const runsUrl = new URL(base + "/actions/workflows/" + workflow + "/runs");
