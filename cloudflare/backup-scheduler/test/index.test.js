@@ -1,0 +1,134 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { runBackupFallback } from "../src/index.js";
+
+const scheduledTime = Date.parse("2026-12-08T04:05:00.000Z");
+const env = {
+  GITHUB_TOKEN: "test-token",
+  GITHUB_OWNER: "owner",
+  GITHUB_REPO: "repo",
+  GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+  GITHUB_DEFAULT_BRANCH: "main",
+};
+
+function jsonResponse(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+test("dispatches fallback only when the scheduled backup is absent after grace", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (init.method === "POST") return new Response(null, { status: 204 });
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].url, /actions\/workflows\/441503108\/runs\?branch=main/);
+  assert.match(calls[1].url, /actions\/workflows\/441503108\/dispatches$/);
+  assert.deepEqual(JSON.parse(calls[1].init.body), { ref: "main" });
+  assert.equal(calls[1].init.headers.Authorization, "Bearer test-token");
+});
+
+test("does not dispatch before the 30-minute grace period expires", async () => {
+  let calls = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T03:59:59.000Z"),
+    fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
+  });
+
+  assert.equal(result.action, "not_due");
+  assert.equal(calls, 0);
+});
+
+test("does not dispatch when the scheduled workflow already started", async () => {
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") dispatches += 1;
+      return jsonResponse({
+        workflow_runs: [{
+          event: "schedule",
+          head_branch: "main",
+          created_at: "2026-12-08T03:30:10Z",
+          status: "in_progress",
+          conclusion: null,
+        }],
+      });
+    },
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(dispatches, 0);
+});
+
+test("ignores runs from another branch and older runs before dispatching", async () => {
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({
+        workflow_runs: [
+          { head_branch: "feature", created_at: "2026-12-08T03:35:00Z" },
+          { head_branch: "main", created_at: "2026-12-07T03:30:00Z" },
+        ],
+      });
+    },
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(dispatches, 1);
+});
+
+test("fails closed when GitHub run history cannot be verified", async () => {
+  let dispatches = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      fetchImpl: async (_url, init = {}) => {
+        if (init.method === "POST") dispatches += 1;
+        return jsonResponse({ message: "forbidden" }, 403);
+      },
+    }),
+    /GitHub API request failed with status 403/,
+  );
+  assert.equal(dispatches, 0);
+});
+
+test("rejects missing scheduler credentials without making network calls", async () => {
+  let calls = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env: { ...env, GITHUB_TOKEN: "" },
+      scheduledTime,
+      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
+    }),
+    /GITHUB_TOKEN is required/,
+  );
+  assert.equal(calls, 0);
+});
