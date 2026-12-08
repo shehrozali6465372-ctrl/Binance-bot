@@ -15,6 +15,7 @@ from typing import Any
 WORKFLOWS = {
     "daily-database-backup.yml": 30,
     "monitor-database-backup-freshness.yml": 8,
+    "backup-workflow-health-alert.yml": 8,
 }
 FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))
 FRESHNESS_SLOT_GRACE_HOURS = 2
@@ -138,7 +139,19 @@ def _github_get(url: str, token: str) -> dict[str, Any]:
     return payload
 
 
-def collect_health(repository: str, token: str, api_url: str) -> list[dict[str, Any]]:
+def collect_health(
+    repository: str,
+    token: str,
+    api_url: str,
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Check recent scheduled executions, tolerating scheduler dispatch delays.
+
+    GitHub Actions cron dispatch is best-effort rather than an exact-time SLA.
+    Evaluate successful completion and maximum run age instead of requiring a
+    run to fall inside an arbitrary two-hour wall-clock slot.
+    """
     root = api_url.rstrip("/")
     workflows = _github_get(
         f"{root}/repos/{repository}/actions/workflows?per_page=100", token
@@ -151,18 +164,12 @@ def collect_health(repository: str, token: str, api_url: str) -> list[dict[str, 
             health = evaluate_latest_run([], max_age_hours=max_age)
         else:
             encoded = urllib.parse.quote(str(workflow["id"]), safe="")
-            per_page = 100 if filename == "monitor-database-backup-freshness.yml" else 1
             runs = _github_get(
                 f"{root}/repos/{repository}/actions/workflows/{encoded}/runs"
-                f"?event=schedule&per_page={per_page}",
+                f"?event=schedule&per_page=100",
                 token,
             ).get("workflow_runs", [])
-            if filename == "monitor-database-backup-freshness.yml":
-                health = evaluate_expected_slots(runs)
-                if health["healthy"] and health["checked_slots"] > 0:
-                    health = evaluate_latest_run(runs, max_age_hours=max_age)
-            else:
-                health = evaluate_latest_run(runs, max_age_hours=max_age)
+            health = evaluate_latest_run(runs, now=now, max_age_hours=max_age)
         results.append({"workflow": filename, **health})
     return results
 
