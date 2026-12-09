@@ -1,0 +1,34 @@
+# 2026-12-09 — Blocker #19 and workflow/artifact audit continuation
+
+This is an incremental continuation record; it does not replace earlier project history.
+
+## Blocker #19 — read-only media recovery backlog monitoring
+
+- New PR: https://github.com/shehrozali6465372-ctrl/Binance-bot/pull/57
+- Branch: `fix/media-recovery-monitoring-readonly-2026-12-09`
+- Latest code head: `9554651eb3bfbb12db23d1aa613da954525aba88`
+- PR #57 remains OPEN / unmerged. No merge or deployment was performed.
+- TDD RED was observed on the test-only head `23ffe60761d999fefdac3417d00e66cdf00b52b0`: five monitoring tests failed with the expected missing-module error. The implementation then added aggregate state counts, pending/failed totals, oldest activity ages, expired lease counts and unacknowledged-upload counts.
+- The query is SELECT-only and does not select encrypted ticket envelopes, owner tokens, per-ticket identities or provider credentials. The connection enforces `default_transaction_read_only=on`, TLS `verify-full`, channel binding and exact host/database allowlists. `--monitor-only` never calls the provider, decrypts tickets or mutates recovery state.
+- When `MEDIA_RECOVERY_ENABLED` is false, the scheduled entrypoint attempts aggregate monitoring only when the allowlisted database settings are present; otherwise it logs that monitoring was skipped and preserves the existing disabled recovery behavior.
+- Hosted verification on exact code head: full mocked suite **2,000 tests, 0 failures, 106 skipped**; isolated PostgreSQL integration **227 tests, 0 failures**, including the new migrated-schema/read-only-session monitoring test. Four workflows passed: Phase 1 Safety Tests run `48332533441`, CMS Worker Tests `48332533470`, Module 9 Safe Validation `48332533318`, and Binance Square Auto Poster `48332533541`. Seven executable jobs passed; the PR-event live agent job was skipped. The four runs produced zero artifacts.
+- Render read-only recheck in workspace `3rd render 3500`: Cron `binance-media-upload-recovery` (ID `crn-dc67756c6qcc73bao9gg`) remains scheduled every 15 minutes, auto-deploy OFF, not suspended, and recovery disabled. Latest sampled run 9 Dec 2026 14:45 UTC completed successfully but logged `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. This is only disabled-path smoke evidence.
+- Direct environment-name listing returned only `MEDIA_RECOVERY_ENABLED`; the Render API omits linked environment-group variables. Therefore effective availability of `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST` and `POSTGRES_ALLOWED_DATABASE` is unknown. No secret values were read.
+- Disposition: **Blocker #19 PARTIAL / CODE + HOSTED CI PASS / RENDER RUNTIME UNVERIFIED**. Closure still requires reviewed merge/deployment, confirmation that aggregate metrics appear in Render logs, and owner-approved alert/threshold policy. Do not invent thresholds. Blocker #18 alert destination and accountable operator acknowledgement remains OPEN.
+- Recovery remains disabled. No production DB access, database mutation, migration, provider polling, media upload, deployment, publishing or merge occurred. Overall production verdict remains **NO-GO**.
+
+## GitHub Actions permissions and artifact handling
+
+- Audited all 11 workflow files present on current `main`, plus the Cloudflare scheduler test workflow on PR #56. Current workflows use least-privilege read scopes: `contents: read`; the backup workflow-health monitor additionally uses `actions: read`. No current workflow contains `actions/upload-artifact` or `actions/download-artifact`.
+- Current `run_bot.yml` uses `contents: read`, checkout `persist-credentials: false`, dry-run mode and `PUBLISHER_ENABLED=0`; the PR-event agent job does not run. Current PR #57 workflow runs produced zero artifacts.
+- Historical workflow version at commit `a2c71635ef5bfdb6d15c99c2f1b15cfb98f00307` had `contents: write` and `actions: write`, exposed `GITHUB_TOKEN` as `GH_TOKEN`, and uploaded `agent-output-*` artifacts containing paths including `posts/`, `research/`, `prompts/`, `drafts/`, `images/`, `agent.db` and `published_posts.jsonl`. The current main workflow no longer contains those permissions or artifact upload steps.
+- GitHub's current artifact inventory contains **398 unexpired `agent-output-*` artifacts**, total **412,647,123 bytes**, created 10 Sep–29 Nov 2026. Earliest expiry is 9 Dec 2026 17:07:20 UTC; latest is 27 Feb 2027 09:21:27 UTC. The repository is public. Artifact contents were not downloaded or inspected, so the presence of secrets is unverified; treat the persisted database/research/draft material as a potential exposure until the owner decides retention/deletion.
+- No historical artifact was deleted. Deletion is destructive and was not requested/authorized. Record this as a separate open security/retention follow-up; do not conflate it with Blocker #19.
+
+## Continuation order
+
+1. Keep PR #57 open for review; do not merge or deploy until all required checks and review gates are satisfied.
+2. Verify whether the Render Cron's linked environment group provides the read-only DSN/host/database allowlist without exposing values. If not, owner-controlled provisioning is required before runtime monitoring can execute.
+3. After a separately approved deployment, confirm aggregate metrics in Render logs while `MEDIA_RECOVERY_ENABLED` remains false.
+4. Resolve Blocker #18's alert destination/operator and thresholds through explicit owner policy.
+5. Obtain an explicit owner decision on deletion/retention of the 398 historical GitHub artifacts. Do not delete them autonomously.
