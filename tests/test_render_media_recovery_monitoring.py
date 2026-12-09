@@ -205,3 +205,17 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
                     "crn-example", "render-token", "https://api.render.com/v1",
                     now=datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc), window_hours=24,
                 )
+
+
+class RenderMediaMonitoringUnavailableTests(unittest.TestCase):
+    def test_database_target_monitoring_skipped_is_unhealthy_not_hidden_by_disabled_guard(self):
+        from scripts.check_backup_workflow_health import summarize_render_media_logs
+
+        result = summarize_render_media_logs([
+            {"message": "media recovery monitoring skipped: read-only database target settings are not configured"},
+            {"message": "media recovery disabled: MEDIA_RECOVERY_ENABLED is not true"},
+        ])
+
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["monitoring_skipped_count"], 1)
+        self.assertEqual(result["disabled_guard_log_count"], 1)
