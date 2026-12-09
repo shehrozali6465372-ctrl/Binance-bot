@@ -233,7 +233,7 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 
 
 
-## 2026-12-09 — Blocker #21 branch protection verified CLOSED
+## 2026-12-09 — Blocker #21 baseline protection evidence; review enforcement unverified
 
 GitHub main-branch protection was enabled and read back successfully after the preceding unprotected-branch observation.
 
@@ -251,7 +251,7 @@ Overall production verdict remains **NO-GO**; branch protection does not close N
 
 - **#7 VERIFIED CLOSED for isolated PostgreSQL integration acceptance:** the final PR #41 hosted Phase 1 Safety Tests included the isolated PostgreSQL integration acceptance and PostgreSQL security integration jobs; both were part of the four successful hosted workflows. This closes the isolated test-acceptance requirement only, not production database acceptance or production migration.
 - **#20 VERIFIED CLOSED for baseline required CI enforcement:** hosted PR CI is active and the three currently configured required contexts are strict on canonical `main`. Code-path-specific workflows must still be checked when their paths change; this does not mean all specialized workflows are required for documentation-only changes.
-- **#21 VERIFIED CLOSED:** main branch protection is enabled as recorded above.
+- **#21 PARTIAL / OPEN:** main protection and three strict required contexts are observed, but independent-review enforcement and the remaining release-governance settings are not verified; keep the blocker open until an authorized readback confirms them.
 - **#22 PARTIAL:** PR #41 and PR #53 are merged to main, and future promotion is protected by PR/CI/review rules. The new docs checkpoint PR #54 remains Draft pending independent review; do not claim the full release process complete until the reviewed promotion is merged.
 - **#23 OPEN:** final release SHA/deployment reconciliation and rollback readiness remain unaccepted.
 
