@@ -10,4 +10,4 @@ GITHUB_BACKUP_WORKFLOW_ID = "441503108"
 GITHUB_DEFAULT_BRANCH = "main"
 
 [triggers]
-crons = ["5 4 * * *"]
+crons = ["*/15 * * * *"]

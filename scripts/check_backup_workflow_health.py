@@ -70,7 +70,7 @@ def evaluate_latest_run(
             "age_seconds": age_seconds,
         }
     status = latest.get("status")
-    if status not in {"completed", "queued", "in_progress"}:
+    if status not in {"completed", "queued", "in_progress", "requested", "waiting", "pending"}:
         return {
             "healthy": False,
             "reason": f"latest scheduled run has unknown workflow run status {status!r}",
@@ -86,7 +86,7 @@ def evaluate_latest_run(
         }
     return {
         "healthy": True,
-        "reason": "recent scheduled run is successful, queued, or in progress",
+        "reason": "recent scheduled run is successful or in a documented in-flight state",
         "url": url,
         "age_seconds": age_seconds,
     }

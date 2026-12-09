@@ -111,6 +111,17 @@ class BackupWorkflowHealthTests(unittest.TestCase):
         result = evaluate_latest_run([self.run_record()], now=self.now, max_age_hours=30)
         self.assertTrue(result["healthy"])
 
+    def test_requested_waiting_and_pending_workflow_runs_are_healthy_in_flight_states(self):
+        for status in ("requested", "waiting", "pending"):
+            with self.subTest(status=status):
+                result = evaluate_latest_run(
+                    [self.run_record(status=status, conclusion=None)],
+                    now=self.now,
+                    max_age_hours=30,
+                )
+                self.assertTrue(result["healthy"], result["reason"])
+                self.assertIn("in-flight", result["reason"])
+
     def test_unknown_workflow_run_status_fails_closed(self):
         result = evaluate_latest_run(
             [self.run_record(status="unexpected_status", conclusion=None)],

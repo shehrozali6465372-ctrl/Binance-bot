@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { runBackupFallback } from "../src/index.js";
 
-const scheduledTime = Date.parse("2026-12-08T04:05:00.000Z");
+const scheduledTime = Date.parse("2026-12-08T22:00:00.000Z");
 const env = {
   GITHUB_TOKEN: "test-token",
   GITHUB_OWNER: "owner",
@@ -38,7 +39,7 @@ test("dispatches fallback only when the scheduled backup is absent after grace",
   const result = await runBackupFallback({
     env,
     scheduledTime,
-    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
     fetchImpl,
   });
 
@@ -50,12 +51,26 @@ test("dispatches fallback only when the scheduled backup is absent after grace",
   assert.equal(calls[1].init.headers.Authorization, "Bearer test-token");
 });
 
-test("does not dispatch before the 30-minute grace period expires", async () => {
+test("does not dispatch before the 18-hour delayed-schedule grace period expires", async () => {
   let calls = 0;
   const result = await runBackupFallback({
     env,
     scheduledTime,
-    now: Date.parse("2026-12-08T03:59:59.000Z"),
+    now: Date.parse("2026-12-08T21:29:59.000Z"),
+    fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
+  });
+
+  assert.equal(result.action, "not_due");
+  assert.equal(calls, 0);
+});
+
+
+test("does not dispatch during the observed delayed primary-workflow window", async () => {
+  let calls = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T15:30:00.000Z"),
     fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
   });
 
@@ -68,7 +83,7 @@ test("does not dispatch when the scheduled workflow already started", async () =
   const result = await runBackupFallback({
     env,
     scheduledTime,
-    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
     fetchImpl: async (_url, init = {}) => {
       if (init.method === "POST") dispatches += 1;
       return jsonResponse({
@@ -92,7 +107,7 @@ test("does not automatically retry a backup that started but failed", async () =
   const result = await runBackupFallback({
     env,
     scheduledTime,
-    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
     fetchImpl: async (_url, init = {}) => {
       if (init.method === "POST") dispatches += 1;
       return jsonResponse({
@@ -116,7 +131,7 @@ test("ignores runs from another branch and older runs before dispatching", async
   const result = await runBackupFallback({
     env,
     scheduledTime,
-    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
     fetchImpl: async (_url, init = {}) => {
       if (init.method === "POST") {
         dispatches += 1;
@@ -141,7 +156,7 @@ test("fails closed when GitHub run history cannot be verified", async () => {
     runBackupFallback({
       env,
       scheduledTime,
-      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
       fetchImpl: async (_url, init = {}) => {
         if (init.method === "POST") dispatches += 1;
         return jsonResponse({ message: "forbidden" }, 403);
@@ -158,7 +173,7 @@ test("fails closed when GitHub returns malformed run history", async () => {
     runBackupFallback({
       env,
       scheduledTime,
-      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
       fetchImpl: async (_url, init = {}) => {
         if (init.method === "POST") dispatches += 1;
         return jsonResponse({ workflow_runs: "unexpected" });
@@ -175,7 +190,7 @@ test("does not report dispatch success when GitHub rejects workflow dispatch", a
     runBackupFallback({
       env,
       scheduledTime,
-      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
       fetchImpl: async (_url, init = {}) => {
         calls += 1;
         if (init.method === "POST") return jsonResponse({ message: "forbidden" }, 403);
@@ -193,7 +208,7 @@ test("rejects missing scheduler credentials without making network calls", async
     runBackupFallback({
       env: { ...env, GITHUB_TOKEN: "" },
       scheduledTime,
-      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
       fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
     }),
     /GITHUB_TOKEN is required/,
@@ -212,12 +227,12 @@ test("checks every paginated run-history page before dispatching", async () => {
     historyPages += 1;
     if (historyPages === 1) {
       return jsonResponse({ workflow_runs: [] }, 200, {
-        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&created=2026-12-08T03%3A30%3A00.000Z..2026-12-08T04%3A05%3A00.000Z&per_page=100&page=2>; rel="next"',
+        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&created=2026-12-08T03%3A30%3A00.000Z..2026-12-08T22%3A00%3A00.000Z&per_page=100&page=2>; rel="next"',
       });
     }
     return jsonResponse({ workflow_runs: [{ head_branch: "main", created_at: "2026-12-08T03:30:10Z" }] });
   };
-  const result = await runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T04:05:00.000Z"), fetchImpl });
+  const result = await runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl });
   assert.equal(result.action, "already_started");
   assert.equal(historyPages, 2);
   assert.equal(dispatches, 0);
@@ -226,7 +241,7 @@ test("checks every paginated run-history page before dispatching", async () => {
 test("fails closed when pagination points outside the configured GitHub API origin", async () => {
   let dispatches = 0;
   await assert.rejects(runBackupFallback({
-    env, scheduledTime, now: Date.parse("2026-12-08T04:05:00.000Z"),
+    env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"),
     fetchImpl: async (_url, init = {}) => {
       if (init.method === "POST") { dispatches += 1; return new Response(null, { status: 204 }); }
       return jsonResponse({ workflow_runs: [] }, 200, {
@@ -244,7 +259,7 @@ test("rejects an untrusted GitHub API origin before sending the token", async ()
     runBackupFallback({
       env: { ...env, GITHUB_API_URL: "https://attacker.invalid" },
       scheduledTime,
-      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
       fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
     }),
     /GITHUB_API_URL must use the official GitHub API origin/,
@@ -255,7 +270,7 @@ test("rejects an untrusted GitHub API origin before sending the token", async ()
 test("fails closed when GitHub reports more than 1,000 matching runs", async () => {
   let dispatches = 0;
   await assert.rejects(runBackupFallback({
-    env, scheduledTime, now: Date.parse("2026-12-08T04:05:00.000Z"),
+    env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"),
     fetchImpl: async (_url, init = {}) => {
       if (init.method === "POST") {
         dispatches += 1;
@@ -272,7 +287,7 @@ test("fails closed when GitHub omits pagination despite reporting additional mat
   await assert.rejects(runBackupFallback({
     env,
     scheduledTime,
-    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
     fetchImpl: async (_url, init = {}) => {
       if (init.method === "POST") {
         dispatches += 1;
@@ -289,7 +304,7 @@ test("fails closed at the 1,000-result history ceiling even when GitHub omits a 
   await assert.rejects(runBackupFallback({
     env,
     scheduledTime,
-    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
     fetchImpl: async (_url, init = {}) => {
       if (init.method === "POST") {
         dispatches += 1;
@@ -315,16 +330,22 @@ test("fails closed when paginated run history repeats a run ID and can omit a ma
     historyPages += 1;
     if (historyPages === 1) {
       return jsonResponse({ total_count: 2, workflow_runs: [{ id: 7001, head_branch: "feature", created_at: "2026-12-08T03:31:00Z" }] }, 200, {
-        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&created=2026-12-08T03%3A30%3A00.000Z..2026-12-08T04%3A05%3A00.000Z&per_page=100&page=2>; rel="next"',
+        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&created=2026-12-08T03%3A30%3A00.000Z..2026-12-08T22%3A00%3A00.000Z&per_page=100&page=2>; rel="next"',
       });
     }
     return jsonResponse({ total_count: 2, workflow_runs: [{ id: 7001, head_branch: "feature", created_at: "2026-12-08T03:31:00Z" }] });
   };
 
   await assert.rejects(
-    runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T04:05:00.000Z"), fetchImpl }),
+    runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl }),
     /GitHub workflow run history contains duplicate run IDs/,
   );
   assert.equal(historyPages, 2);
   assert.equal(dispatches, 0);
+});
+
+
+test("scheduler cron rechecks the delayed fallback grace deadline every 15 minutes", () => {
+  const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  assert.match(config, /crons\s*=\s*\["\*\/15 \* \* \* \*"\]/);
 });
