@@ -318,3 +318,10 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 - Read-only inspection of scheduled watchdog run `48203420067` shows the GitHub Actions environment supplied masked `ALERT_SMTP_USERNAME`, `ALERT_SMTP_PASSWORD`, and `ALERT_EMAIL_TO` values. Their values were not read.
 - That run reported the backup watchdog itself healthy and did not send an alert, so it does **not** prove SMTP delivery. It also does not identify the recipient as the accountable Render recovery operator or establish an acknowledgement path.
 - PR #57 reuses the existing watchdog email sender for Render API failures and monitoring-skipped conditions. Blocker #18 remains OPEN until the owner identifies the accountable operator, confirms the intended destination, and authorizes a test delivery plus acknowledgement.
+
+
+## Additional code-review deltas — 9 Dec
+
+- PR #58 `docs/postgres-role-matrix-validation-grants-2026-12-09` corrects the role matrix: validation-result tables require `SELECT, INSERT`, matching both `REQUIRED_TABLE_PRIVILEGES` and migration 0014. A regression test enforces the documentation contract. Its four hosted workflows passed; mocked suite 1,992 PASS / 105 skipped, isolated PostgreSQL 226 PASS.
+- A later PR #57 documentation-only head `cf7a47247e5b669208ab7bc79bf2608c549a857c` had one Module 9 Safe Validation failure in `test_bucket_is_shared_between_independent_store_instances`: after consuming 100 CU, the test expected a 1-CU request to be denied, but SQLite's 10-CU/s refill can grant 1 CU if runner scheduling pauses for 100ms. The exact code head `b98d51c13547f7cbf6d902f9f26fe7f8fbbc20be` had all four workflows PASS; this later failure is a timing-dependent test, not evidence of a production quota defect.
+- PR #59 `test/fix-provider-quota-clock-flake-2026-12-09` freezes the SQLite clock on both independent test connections so the sharing assertion is deterministic. It is test-only and awaits hosted CI/review. No provider quota behavior changed.
