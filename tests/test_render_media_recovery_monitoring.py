@@ -105,3 +105,52 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
+    def test_watchdog_wires_render_api_key_and_exact_cron_service_id(self):
+        from pathlib import Path
+
+        workflow = Path(".github/workflows/backup-workflow-health-alert.yml").read_text()
+        self.assertIn("RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}", workflow)
+        self.assertIn("RENDER_MEDIA_RECOVERY_SERVICE_ID: crn-dc67756c6qcc73bao9gg", workflow)
+        self.assertIn("actions: read", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertNotIn("actions: write", workflow)
+
+    def test_render_monitor_api_failure_becomes_alert_without_exposing_error_text(self):
+        import os
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import main
+
+        env = {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "github-token",
+            "RENDER_API_KEY": "render-token",
+            "RENDER_MEDIA_RECOVERY_SERVICE_ID": "crn-example",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("scripts.check_backup_workflow_health.collect_health", return_value=[]), \
+             patch("scripts.check_backup_workflow_health.collect_render_media_health", side_effect=RuntimeError("secret-bearing provider detail")), \
+             patch("scripts.check_backup_workflow_health.send_alert") as send_alert:
+            self.assertEqual(main(), 0)
+        alert = send_alert.call_args.args[0][0]
+        self.assertEqual(alert["workflow"], "Render media recovery Cron")
+        self.assertIn("RuntimeError", alert["reason"])
+        self.assertNotIn("secret-bearing", alert["reason"])
+
+    def test_missing_render_api_key_is_reported_as_not_configured(self):
+        import contextlib
+        import io
+        import os
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import main
+
+        output = io.StringIO()
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "github-token"}, clear=True), \
+             patch("scripts.check_backup_workflow_health.collect_health", return_value=[]), \
+             patch("scripts.check_backup_workflow_health.send_alert"), \
+             contextlib.redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertIn("RENDER_MEDIA_MONITOR=NOT_CONFIGURED", output.getvalue())
