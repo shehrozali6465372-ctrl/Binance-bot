@@ -126,6 +126,11 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
       throw new Error("GitHub workflow run history response is inconsistent");
     }
     if (hasRunForExpectedWindow(history.workflow_runs, branch, window, currentTime)) {
+      const lockNamespace = env.BACKUP_DISPATCH_LOCK;
+      if (lockNamespace) {
+        const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
+        await lock.fetch("https://backup-dispatch-lock/complete", { method: "POST" });
+      }
       return { action: "already_started", expected_backup_at: window.start.toISOString() };
     }
     const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
@@ -142,9 +147,44 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
     pageUrl = next;
   }
 
+  const lockNamespace = env.BACKUP_DISPATCH_LOCK;
+  if (!lockNamespace || typeof lockNamespace.idFromName !== "function" || typeof lockNamespace.get !== "function") {
+    throw new Error("BACKUP_DISPATCH_LOCK durable binding is required before dispatch");
+  }
+  const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
+  const claim = await lock.fetch("https://backup-dispatch-lock/claim", { method: "POST" });
+  if (claim.status === 409) {
+    return { action: "dispatch_pending", expected_backup_at: window.start.toISOString() };
+  }
+  if (!claim.ok) throw new Error("Could not durably claim backup dispatch slot");
+
   const dispatchUrl = base + "/actions/workflows/" + workflow + "/dispatches";
   await githubRequest(dispatchUrl, token, fetchImpl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: branch }) });
   return { action: "dispatched", expected_backup_at: window.start.toISOString(), branch };
+}
+
+export class BackupDispatchLock {
+  constructor(state) {
+    this.state = state;
+  }
+
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (request.method !== "POST" || (path !== "/claim" && path !== "/complete")) {
+      return new Response("Not found", { status: 404 });
+    }
+    if (path === "/complete") {
+      await this.state.storage.put("dispatch", { status: "observed", observed_at: Date.now() });
+      return new Response(null, { status: 204 });
+    }
+    const claimed = await this.state.storage.transaction(async (txn) => {
+      const existing = await txn.get("dispatch");
+      if (existing) return false;
+      await txn.put("dispatch", { status: "pending", claimed_at: Date.now() });
+      return true;
+    });
+    return new Response(null, { status: claimed ? 204 : 409 });
+  }
 }
 
 export default {
