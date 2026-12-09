@@ -293,3 +293,18 @@ Read-only GitHub Actions history query (event=schedule, latest 100 of 1,736 retu
 - These are workflow execution outcomes only. They do not prove a fresh B2 object, successful independent restore, RPO/RTO compliance, email delivery, or operator acknowledgement. PB-2 remains OPEN.
 
 No workflow was dispatched or rerun, no production database/B2 object was modified, and no deployment or publisher activation occurred.
+
+## 2026-12-10 — Blocker #21 full GitHub protection readback
+
+The previous checkpoint correctly recorded that the GitHub integration could not read the branch-protection detail endpoint. This was subsequently verified through the repository's authorized GitHub CLI session on the Remote Desktop Commander device, without exposing credentials.
+
+For `shehrozali6465372-ctrl/Binance-bot` branch `main`, GitHub returned:
+
+- `required_approving_review_count=1`.
+- `dismiss_stale_reviews=true`.
+- `require_code_owner_reviews=false` and `require_last_push_approval=false`.
+- Strict required status checks enabled: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`.
+- `enforce_admins.enabled=true`.
+- `main` branch metadata and protection endpoint both confirm protection is enabled.
+
+**Disposition: Blocker #21 VERIFIED CLOSED.** The configured review gate, required checks, strict mode and administrator enforcement are present. This does not itself certify production readiness; PB-2/PB-5 and live operational acceptance remain independent hard gates.
