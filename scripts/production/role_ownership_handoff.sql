@@ -94,8 +94,8 @@ GRANT SELECT, INSERT ON TABLE public."layer1_event_transitions" TO binance_publi
 GRANT SELECT, INSERT ON TABLE public."layer1_research_package_versions" TO binance_publisher_app;
 GRANT SELECT, INSERT ON TABLE public."editorial_brief_versions" TO binance_publisher_app;
 GRANT SELECT, INSERT ON TABLE public."content_draft_versions" TO binance_publisher_app;
-GRANT INSERT ON TABLE public."content_draft_validation_results" TO binance_publisher_app;
-GRANT INSERT ON TABLE public."visual_validation_results" TO binance_publisher_app;
+GRANT SELECT, INSERT ON TABLE public."content_draft_validation_results" TO binance_publisher_app;
+GRANT SELECT, INSERT ON TABLE public."visual_validation_results" TO binance_publisher_app;
 GRANT SELECT, INSERT ON TABLE public."image_generation_artifacts" TO binance_publisher_app;
 GRANT SELECT, INSERT ON TABLE public."opportunity_decisions" TO binance_publisher_app;
 GRANT SELECT, INSERT ON TABLE public."layer1_claim_verification_runs" TO binance_publisher_app;
