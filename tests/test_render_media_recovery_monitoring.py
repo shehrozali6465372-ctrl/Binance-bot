@@ -166,14 +166,14 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
             calls.append(url)
             if "/events?" in url:
                 return {"events": []}
-            if "/logs?" in url and "nextStartTime" not in url:
+            if "/logs?" in url and "startTime=2026-12-09T15%3A00%3A00Z" not in url:
                 return {
                     "logs": [{"message": "media recovery: poll_errors=1 failed=0"}],
                     "hasMore": True,
                     "nextStartTime": "2026-12-09T15:00:00Z",
                     "nextEndTime": "2026-12-09T15:30:00Z",
                 }
-            if "/logs?" in url and "nextStartTime" in url:
+            if "/logs?" in url and "startTime=2026-12-09T15%3A00%3A00Z" in url:
                 return {
                     "logs": [{"message": "media recovery: poll_errors=2 failed=0"}],
                     "hasMore": False,
