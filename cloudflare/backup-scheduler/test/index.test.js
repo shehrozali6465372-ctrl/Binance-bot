@@ -242,3 +242,18 @@ test("rejects an untrusted GitHub API origin before sending the token", async ()
   );
   assert.equal(calls, 0);
 });
+
+test("fails closed when GitHub reports more than 1,000 matching runs", async () => {
+  let dispatches = 0;
+  await assert.rejects(runBackupFallback({
+    env, scheduledTime, now: Date.parse("2026-12-08T04:05:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ total_count: 1001, workflow_runs: [] });
+    },
+  }), /GitHub workflow run history exceeds the 1,000-result API limit/);
+  assert.equal(dispatches, 0);
+});
