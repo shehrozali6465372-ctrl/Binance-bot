@@ -9,10 +9,10 @@ PostgreSQL read-only, age-encryption, and private Backblaze B2 upload controls.
 - Cron runs daily at 04:05 UTC.
 - The expected primary GitHub scheduled backup slot is 03:30 UTC.
 - The Worker waits until the 30-minute grace deadline.
-- It reads GitHub Actions run history for the existing backup workflow on the default branch.
+- It queries GitHub Actions run history for the exact expected-slot-to-current-time window on the default branch and follows validated pagination links (maximum 10 pages).
 - If any run for that branch started at or after the expected slot, it does not dispatch another run. This includes queued, in-progress, successful, and failed runs: a failed backup is an alert/recovery event, not permission for an automatic second production database export.
 - If no run exists, it dispatches the existing workflow on the default branch.
-- If GitHub history cannot be verified, it fails closed and does not dispatch.
+- If GitHub history cannot be verified, pagination leaves the configured workflow-runs endpoint, or the bounded page limit is exceeded, it fails closed and does not dispatch.
 - The Worker has no database, B2, encryption, or publication credentials.
 
 ## Required secret
