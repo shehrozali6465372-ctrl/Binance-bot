@@ -113,6 +113,9 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
     }
     const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
     if (!next) {
+      if (observedRunCount >= MAX_HISTORY_PAGES * 100) {
+        throw new Error("GitHub workflow run history reached the safe pagination cap");
+      }
       if (observedRunCount !== history.total_count) {
         throw new Error("GitHub workflow run history pagination is incomplete");
       }
