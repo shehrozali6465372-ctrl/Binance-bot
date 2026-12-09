@@ -345,3 +345,12 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
   - Total: **7 executable jobs PASS, 1 intentionally skipped**.
 - The missing-`RENDER_API_KEY` regression now verifies the watchdog sends an alert rather than returning a silent green result. This is still code/CI evidence only; no live alert was sent.
 - PR #57 remains OPEN / unmerged; latest documentation head `2394b90373c932f4c5c681b512e4eb6ce32100bd` contains documentation-only updates after the exact tested code head above.
+
+
+## Blocker #23 — deployed SHA reconciliation (read-only Render recheck, 9 Dec)
+
+- Canonical GitHub `main` is `5fd02674dedcbb4ab3fdcdcc133adac5253a20a1`; current PR code changes are still unmerged.
+- Render recovery Cron `binance-media-upload-recovery` remains on `work/module9-continuation-local`, auto-deploy OFF. Its only live deployment is `dep-dc6cm4t6e07s73dhup30`, commit `c8760021508dd3881158bc72a2f0d43aa04b9a59` (30 Nov 2026). No PR #57 code is deployed.
+- Render CMS worker remains on `feature/binance-cms-announcement-worker`, auto-deploy ON. Its live deployment is `dep-dc71t66c6qcc73apni4g`, commit `672853f6818c14754c9b7948e9eb355a420ddaaa` (1 Dec 2026). This is also older than current main.
+- CMS worker configuration remains Free plan, public IP allowlist `0.0.0.0/0`, and empty health-check path. These are unaccepted production-readiness settings; no change was made.
+- Disposition: **Blocker #23 OPEN / deployed SHA does not match current main or latest reviewed PR heads**. Do not manually deploy or change service branch/auto-deploy. Reconcile release candidate, approval, deployment, smoke and rollback evidence first.
