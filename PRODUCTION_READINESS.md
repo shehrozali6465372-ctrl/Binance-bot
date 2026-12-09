@@ -298,3 +298,9 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 - Runtime monitoring is not yet active: the GitHub Actions secret `RENDER_API_KEY` has not been verified as present, and the workflow must execute on default branch after merge to demonstrate API access. The GitHub connector cannot inspect secret names/values.
 - Missed-run detection remains `NOT_EVALUATED_NO_APPROVED_GRACE`; no grace threshold was invented. Blocker #19 is **PARTIAL — code and hosted CI pass; live scheduled watchdog/runtime and missed-run policy remain open**. Blocker #18 operator identity/acknowledgement remains OPEN.
 - No Render config, GitHub secret, deployment, Cron trigger, recovery flag, database, ticket, or provider state was changed.
+
+
+## Render Cron cadence observation (read-only, 9 Dec)
+
+- The latest 100 completed Cron events were all successful. Across 99 observed inter-completion gaps: minimum **13.29 min**, median **14.96 min**, p95 **15.69 min**, maximum **16.49 min**. This is an observed sample only, not an alert grace policy.
+- The sample spans 8 Dec 14:30:50Z to 9 Dec 15:15:28Z. A future missed-run grace must be owner-approved and account for Render's documented behavior of delaying the next run while a prior Cron execution is active.
