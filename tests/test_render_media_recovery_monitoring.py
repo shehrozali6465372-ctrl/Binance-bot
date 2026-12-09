@@ -11,7 +11,7 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
 
         events = [
             {"timestamp": "2026-12-09T15:45:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}},
-            {"timestamp": "2026-12-09T15:30:00Z", "type": "cron_job_run_ended", "details": {"status": "failed"}},
+            {"timestamp": "2026-12-09T15:30:00Z", "type": "cron_job_run_ended", "details": {"status": "unsuccessful"}},
             {"timestamp": "2026-12-09T15:15:00Z", "type": "cron_job_run_ended", "details": {"status": "canceled"}},
             {"timestamp": "2026-12-09T15:00:00Z", "type": "cron_job_run_started", "details": {}},
         ]
@@ -101,6 +101,7 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(url.startswith("https://api.render.com/v1/") for url in calls))
         self.assertTrue(all("POST" not in url and "trigger" not in url for url in calls))
+        self.assertTrue(any("text=media+recovery" in url for url in calls))
 
 
 if __name__ == "__main__":
