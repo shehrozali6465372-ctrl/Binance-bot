@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from psycopg import connect
+from psycopg.rows import dict_row
 from psycopg.conninfo import conninfo_to_dict
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -45,13 +46,14 @@ def connect_read_only_media_recovery_target(
     conn = connect(
         dsn, connect_timeout=15,
         options="-c default_transaction_read_only=on",
-        application_name=application_name,
+        application_name=application_name, row_factory=dict_row,
     )
     try:
         if not conn.pgconn.ssl_in_use:
             raise RuntimeError("media recovery client TLS is not active")
-        row = conn.execute("SELECT current_database()").fetchone()
-        if not row or row[0] != allowed_database:
+        row = conn.execute("SELECT current_database() AS current_database").fetchone()
+        database = row.get("current_database") if isinstance(row, dict) else (row[0] if row else None)
+        if database != allowed_database:
             raise RuntimeError("connected database identity does not match the configured allowlist")
     except Exception:
         conn.close()
