@@ -9632,3 +9632,11 @@ The final strict required-check set is the three contexts present on documentati
 - PB-2 remains OPEN for direct B2 object metadata/freshness, newest-backup independent restore, measured RTO, PITR/WAL continuity/RPO, real retention expiry, confirmed email delivery/acknowledgement, and scheduled-run reliability. Do not treat workflow SUCCESS as full backup acceptance.
 - PR #54 latest docs head is `3379dc47cfeae475c8e9f0a84deeecc11ff83d6b`; PR #56 latest code head is `6c44a1b835c7ca4994411292eefcfc1a058a8afb`; PR #57 latest code head is `65d528e3d37c85353b6aafde7d582d655dd49cae`. All six active PRs #54, #56–#60 remain OPEN / UNMERGED pending one eligible independent approval despite green required checks.
 - Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No migration, deployment, recovery activation, live media upload, provider call, or Square publication occurred.
+
+
+# 2026-12-10 03:51 PKT — Render Cron read-only confirmation
+
+- In workspace `3rd render 3500`, `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) remains a 15-minute Starter Cron, not suspended, auto-deploy OFF, branch `work/module9-continuation-local`.
+- Read-only event history: runs ended successfully at 9-Dec 22:30:34 UTC and 22:45:50 UTC. Both app log records say `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`.
+- Direct env-name inventory contains only `MEDIA_RECOVERY_ENABLED`; linked environment-group variables are not shown by this endpoint. No values read.
+- This is disabled-path smoke evidence only. The new PR #57 monitor is not deployed to this service; no live ticket recovery, DB connection, or media upload was tested. Keep recovery disabled and do not deploy until independent review, key custody, DB allowlist and live acceptance gates are satisfied.

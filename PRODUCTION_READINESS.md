@@ -353,3 +353,14 @@ Repository Actions secret-name inventory (names only; no values read) includes `
 A read-only query against the production Neon database reconfirmed the exact membership: `binance_publisher_owner` → `binance_publisher_migrator`, grantor `cloud_admin`, `ADMIN OPTION=true`, `INHERIT=false`, `SET=false`. PB-5 remains provider-admin/support required; no REVOKE or production role mutation was attempted.
 
 **PB-2 remains OPEN:** workflow success is not proof of an independently inspected B2 object, newest-backup restore, measured RTO, PITR/WAL continuity, RPO compliance, actual aged-object expiry, alert delivery, or operator acknowledgement. The 21:11 watchdog schedule miss also needs follow-up. Overall production remains **NO-GO**.
+
+## 2026-12-10 03:51 PKT — Render recovery Cron live read-only recheck
+
+In the confirmed `3rd render 3500` workspace, service `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) remains:
+
+- Cron schedule `*/15 * * * *`, not suspended, Starter plan.
+- Auto-deploy `no` / trigger `off`; configured branch remains `work/module9-continuation-local`, not the latest PR head.
+- Direct service environment-name readback returns only `MEDIA_RECOVERY_ENABLED`; no values were read. Linked environment groups are not represented by this endpoint.
+- Latest two inspected runs ended successful at 22:30:34Z and 22:45:50Z on 9-Dec. Their corresponding application log lines both state `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`.
+
+This verifies the recurring disabled-path guard only. It does not verify live ticket recovery, read-only database target configuration, or the new PR #57 monitoring code in Render. Do not enable recovery or deploy this service before PR review, key custody, DB allowlist and live acceptance gates are satisfied. No Render configuration, environment, deployment or run trigger was changed.
