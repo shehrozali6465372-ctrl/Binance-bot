@@ -9581,3 +9581,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - GitHub branch metadata now confirms `main.protected=false`; repository rulesets list is empty. Blocker #21 is OPEN and needs an authorized repository administrator to configure required checks and safe review/release rules. The connected GitHub integration cannot write branch-protection settings.
 - Blocker #14 remains VERIFIED CLOSED for the disabled Render guard smoke only; #15 recovery remains intentionally disabled.
 - Production migrations, role/grant handoff, Render deployment, recovery activation, live provider/media calls, Square credential activation and publishing remain NOT PERFORMED. Overall production verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+# 2026-12-09 — branch protection enabled and verified
+
+- Blocker #21 is now **VERIFIED CLOSED**: GitHub reports `main.protected=true`.
+- Required strict checks: isolated PostgreSQL integration acceptance; mocked Module 9 validation; mocked announcement tests; mocked safety tests; PostgreSQL security integration; pull-request safety; Python Layer 1 tests; and run-agent.
+- One approving review is required; stale approvals are dismissed; conversation resolution is required; admin enforcement is enabled; force pushes and branch deletion are disabled.
+- Future merges require an independent reviewer. This documentation-only checkpoint is being submitted through a PR because direct main pushes are now blocked.
+- Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO** for the independent Neon, backup/restore, key custody, and live provider/publication gates.
