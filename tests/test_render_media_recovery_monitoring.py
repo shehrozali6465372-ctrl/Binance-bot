@@ -155,3 +155,53 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
              contextlib.redirect_stdout(output):
             self.assertEqual(main(), 0)
         self.assertIn("RENDER_MEDIA_MONITOR=NOT_CONFIGURED", output.getvalue())
+
+
+    def test_render_health_collection_follows_log_pagination_without_dropping_errors(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        calls = []
+        def fake_get(url, token):
+            calls.append(url)
+            if "/events?" in url:
+                return {"events": []}
+            if "/logs?" in url and "nextStartTime" not in url:
+                return {
+                    "logs": [{"message": "media recovery: poll_errors=1 failed=0"}],
+                    "hasMore": True,
+                    "nextStartTime": "2026-12-09T15:00:00Z",
+                    "nextEndTime": "2026-12-09T15:30:00Z",
+                }
+            if "/logs?" in url and "nextStartTime" in url:
+                return {
+                    "logs": [{"message": "media recovery: poll_errors=2 failed=0"}],
+                    "hasMore": False,
+                }
+            raise AssertionError(f"unexpected Render URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
+            result = collect_render_media_health(
+                "crn-example", "render-token", "https://api.render.com/v1",
+                now=self.now, window_hours=24,
+            )
+
+        self.assertEqual(result["log_summary"]["poll_error_run_count"], 2)
+        self.assertEqual(result["log_summary"]["poll_error_total"], 3)
+        self.assertEqual(len([url for url in calls if "/logs?" in url]), 2)
+
+    def test_render_health_collection_fails_closed_when_log_pagination_cursor_is_missing(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        def fake_get(url, token):
+            if "/events?" in url:
+                return {"events": []}
+            return {"logs": [], "hasMore": True}
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
+            with self.assertRaisesRegex(ValueError, "pagination cursor"):
+                collect_render_media_health(
+                    "crn-example", "render-token", "https://api.render.com/v1",
+                    now=self.now, window_hours=24,
+                )
