@@ -33,3 +33,10 @@ This is an incremental continuation record; it does not replace earlier project 
 3. After a separately approved deployment, confirm aggregate metrics in Render logs while `MEDIA_RECOVERY_ENABLED` remains false.
 4. Resolve Blocker #18's alert destination/operator and thresholds through explicit owner policy.
 5. Obtain an explicit owner decision on deletion/retention of the 398 historical GitHub artifacts. Do not delete them autonomously.
+
+## GitHub release-gate recheck — 9 Dec 2026
+
+- PR #27 is MERGED (7 Dec 2026 07:17:05 UTC) at merge commit `9121b1b6eb0cc65fbbdd0ad4dbf16ec1ffa1aaab`. The old Blocker #22 OPEN status from the 5-Dec register is stale and must be reassessed against the current release-promotion criteria; do not automatically declare all of #22 closed from this one merge.
+- PR #56 remains OPEN / unmerged at head `e51e42ad31a878755848de2317ab285cf3fe1b42`. Its latest hosted CI includes five successful workflows: Cloudflare backup scheduler tests, CMS worker tests, Auto Poster, Phase 1 Safety Tests and Module 9 Safe Validation. The workflows contain eight jobs: seven successful and one intentionally skipped PR-event live-agent job. Phase 1 mocked suite: **1,993 tests, 0 failures, 105 skipped**; isolated PostgreSQL integration: **226 tests, 0 failures**. The five PR workflow runs produced zero artifacts.
+- PR #57 remains OPEN / unmerged at latest documentation head `171d44a3a99d6c9dfa55dde7bf7fd39603164c6d`; exact tested code head `9554651eb3bfbb12db23d1aa613da954525aba88` passed its own hosted CI as recorded above.
+- GitHub branch metadata confirms `main.protected=true` at SHA `5fd02674dedcbb4ab3fdcdcc133adac5253a20a1`. The detailed branch-protection endpoint returns 403 `Resource not accessible by integration`; therefore the exact required-check names, review requirements and bypass rules remain **NOT FULLY VERIFIED**. Blocker #21 is PARTIAL, not closed. This supersedes older notes in this context that reported `main.protected=false`.
