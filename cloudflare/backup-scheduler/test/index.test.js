@@ -11,10 +11,10 @@ const env = {
   GITHUB_DEFAULT_BRANCH: "main",
 };
 
-function jsonResponse(payload, status = 200) {
+function jsonResponse(payload, status = 200, headers = {}) {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
 
@@ -190,4 +190,40 @@ test("rejects missing scheduler credentials without making network calls", async
     /GITHUB_TOKEN is required/,
   );
   assert.equal(calls, 0);
+});
+
+test("checks every paginated run-history page before dispatching", async () => {
+  let dispatches = 0;
+  let historyPages = 0;
+  const fetchImpl = async (_url, init = {}) => {
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    historyPages += 1;
+    if (historyPages === 1) {
+      return jsonResponse({ workflow_runs: [] }, 200, {
+        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&per_page=100&page=2>; rel="next"',
+      });
+    }
+    return jsonResponse({ workflow_runs: [{ head_branch: "main", created_at: "2026-12-08T03:30:10Z" }] });
+  };
+  const result = await runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T04:05:00.000Z"), fetchImpl });
+  assert.equal(result.action, "already_started");
+  assert.equal(historyPages, 2);
+  assert.equal(dispatches, 0);
+});
+
+test("fails closed when pagination points outside the configured GitHub API origin", async () => {
+  let dispatches = 0;
+  await assert.rejects(runBackupFallback({
+    env, scheduledTime, now: Date.parse("2026-12-08T04:05:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") { dispatches += 1; return new Response(null, { status: 204 }); }
+      return jsonResponse({ workflow_runs: [] }, 200, {
+        link: '<https://attacker.invalid/steal-token>; rel="next"',
+      });
+    },
+  }), /pagination URL is outside the configured GitHub workflow-runs endpoint/);
+  assert.equal(dispatches, 0);
 });
