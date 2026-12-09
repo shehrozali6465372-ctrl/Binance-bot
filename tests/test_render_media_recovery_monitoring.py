@@ -94,7 +94,7 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
         with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
             result = collect_render_media_health(
                 "crn-example", "render-token", "https://api.render.com/v1",
-                now=self.now, window_hours=24,
+                now=datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc), window_hours=24,
             )
 
         self.assertTrue(result["healthy"])
@@ -183,7 +183,7 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
         with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
             result = collect_render_media_health(
                 "crn-example", "render-token", "https://api.render.com/v1",
-                now=self.now, window_hours=24,
+                now=datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc), window_hours=24,
             )
 
         self.assertEqual(result["log_summary"]["poll_error_run_count"], 2)
@@ -203,5 +203,5 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "pagination cursor"):
                 collect_render_media_health(
                     "crn-example", "render-token", "https://api.render.com/v1",
-                    now=self.now, window_hours=24,
+                    now=datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc), window_hours=24,
                 )
