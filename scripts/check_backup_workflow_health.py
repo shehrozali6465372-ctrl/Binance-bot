@@ -349,9 +349,33 @@ def collect_render_media_health(
         ])
     )
     event_payload = _render_get(event_url, token)
-    log_payload = _render_get(logs_url, token)
     events = _unwrap_render_items(event_payload, "events")
-    logs = _unwrap_render_items(log_payload, "logs")
+    logs = []
+    page_url = logs_url
+    for page_number in range(10):
+        log_payload = _render_get(page_url, token)
+        logs.extend(_unwrap_render_items(log_payload, "logs"))
+        if not log_payload.get("hasMore", False):
+            break
+        next_start = log_payload.get("nextStartTime")
+        next_end = log_payload.get("nextEndTime")
+        if not next_start or not next_end:
+            raise ValueError("Render log pagination cursor is missing")
+        page_url = (
+            f"{root}/logs?"
+            + urllib.parse.urlencode([
+                ("resource", service_id),
+                ("startTime", next_start),
+                ("endTime", next_end),
+                ("type", "app"),
+                ("limit", "100"),
+                ("direction", "backward"),
+                ("text", "media recovery"),
+            ])
+        )
+    else:
+        raise ValueError("Render log pagination exceeded the safe page limit")
+
     event_summary = summarize_render_cron_events(events, now=current)
     log_summary = summarize_render_media_logs(logs)
     return {
