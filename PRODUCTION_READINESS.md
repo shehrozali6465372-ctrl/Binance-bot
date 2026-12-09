@@ -245,3 +245,12 @@ GitHub main-branch protection was enabled and read back successfully after the p
 - This documentation update is on a separate PR because direct pushes to protected `main` are now blocked by design.
 
 Overall production verdict remains **NO-GO**; branch protection does not close Neon provider membership, backup recovery, production migration, key custody, or live acceptance gates.
+
+
+### Additional blocker closure reconciliation — 9 December 2026
+
+- **#7 VERIFIED CLOSED for isolated PostgreSQL integration acceptance:** the final PR #41 hosted Phase 1 Safety Tests included the isolated PostgreSQL integration acceptance and PostgreSQL security integration jobs; both were part of the four successful hosted workflows. This closes the isolated test-acceptance requirement only, not production database acceptance or production migration.
+- **#20 VERIFIED CLOSED:** hosted PR CI is active and enforced for changes targeting canonical `main`. All eight required check contexts are configured as strict required status checks and the four PR #41 workflows completed successfully.
+- **#21 VERIFIED CLOSED:** main branch protection is enabled as recorded above.
+- **#22 PARTIAL:** PR #41 and PR #53 are merged to main, and future promotion is protected by PR/CI/review rules. The new docs checkpoint PR #54 remains Draft pending independent review; do not claim the full release process complete until the reviewed promotion is merged.
+- **#23 OPEN:** final release SHA/deployment reconciliation and rollback readiness remain unaccepted.
