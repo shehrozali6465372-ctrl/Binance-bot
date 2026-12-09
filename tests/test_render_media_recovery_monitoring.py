@@ -151,10 +151,13 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
         output = io.StringIO()
         with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "github-token"}, clear=True), \
              patch("scripts.check_backup_workflow_health.collect_health", return_value=[]), \
-             patch("scripts.check_backup_workflow_health.send_alert"), \
+             patch("scripts.check_backup_workflow_health.send_alert") as send_alert, \
              contextlib.redirect_stdout(output):
             self.assertEqual(main(), 0)
         self.assertIn("RENDER_MEDIA_MONITOR=NOT_CONFIGURED", output.getvalue())
+        send_alert.assert_called_once()
+        self.assertEqual(send_alert.call_args.args[0][0]["workflow"], "Render media recovery Cron")
+        self.assertIn("configuration missing", send_alert.call_args.args[0][0]["reason"])
 
 
     def test_render_health_collection_follows_log_pagination_without_dropping_errors(self):
