@@ -93,7 +93,16 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
     const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
     const history = await historyResponse.json();
-    if (!Array.isArray(history?.workflow_runs)) throw new Error("GitHub workflow run history response is invalid");
+    if (
+      !Array.isArray(history?.workflow_runs) ||
+      !Number.isSafeInteger(history?.total_count) ||
+      history.total_count < 0
+    ) {
+      throw new Error("GitHub workflow run history response is invalid");
+    }
+    if (history.total_count > MAX_HISTORY_PAGES * 100) {
+      throw new Error("GitHub workflow run history exceeds the 1,000-result API limit");
+    }
     if (hasRunForExpectedWindow(history.workflow_runs, branch, window, currentTime)) {
       return { action: "already_started", expected_backup_at: window.start.toISOString() };
     }
