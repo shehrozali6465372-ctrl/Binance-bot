@@ -131,6 +131,18 @@ class MediaUploadBacklogMonitoringTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "aggregate count"):
             monitor_media_upload_backlog(connection, now=self.now)
 
+    def test_upload_in_flight_age_prefers_upload_start_over_ticket_issue_time(self):
+        from layer1.media_ticket_monitoring import monitor_media_upload_backlog
+
+        connection = _Connection([])
+        monitor_media_upload_backlog(connection, now=self.now)
+        sql = " ".join(connection.statements[0][0].upper().split())
+
+        self.assertIn(
+            "COALESCE(PUT_ACKNOWLEDGED_AT, UPLOAD_STARTED_AT, TICKET_ISSUED_AT, UPDATED_AT)",
+            sql,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
