@@ -15,12 +15,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from image_engine import ImageUploader
 from layer1.media_ticket_crypto import media_ticket_cipher_from_env
 from layer1.media_ticket_recovery import reconcile_in_flight_media_uploads
+from layer1.media_ticket_monitoring import monitor_media_upload_backlog
 from layer1.publication_postgres import PostgresPublicationStore
 from layer1.publication_postgres_production import verify_production_publication_migrations
 
 
-def validate_media_recovery_target(dsn: str, allowed_host: str, allowed_database: str) -> None:
-    """Fail closed unless the recovery DSN matches the explicitly configured publication database and host allowlists."""
+def connect_read_only_media_recovery_target(
+    dsn: str, allowed_host: str, allowed_database: str,
+    *, application_name: str = "binance_media_ticket_recovery_target_guard",
+):
+    """Open an allowlisted PostgreSQL connection with server-enforced read-only defaults."""
     try:
         info = conninfo_to_dict(dsn)
     except Exception:
@@ -41,7 +45,7 @@ def validate_media_recovery_target(dsn: str, allowed_host: str, allowed_database
     conn = connect(
         dsn, connect_timeout=15,
         options="-c default_transaction_read_only=on",
-        application_name="binance_media_ticket_recovery_target_guard",
+        application_name=application_name,
     )
     try:
         if not conn.pgconn.ssl_in_use:
@@ -49,6 +53,26 @@ def validate_media_recovery_target(dsn: str, allowed_host: str, allowed_database
         row = conn.execute("SELECT current_database()").fetchone()
         if not row or row[0] != allowed_database:
             raise RuntimeError("connected database identity does not match the configured allowlist")
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def validate_media_recovery_target(dsn: str, allowed_host: str, allowed_database: str) -> None:
+    """Validate the allowlisted production target without permitting database writes."""
+    conn = connect_read_only_media_recovery_target(dsn, allowed_host, allowed_database)
+    conn.close()
+
+
+def collect_media_recovery_monitoring(dsn: str, allowed_host: str, allowed_database: str) -> dict:
+    """Collect aggregate media backlog metrics without ticket secrets or provider access."""
+    conn = connect_read_only_media_recovery_target(
+        dsn, allowed_host, allowed_database,
+        application_name="binance_media_ticket_backlog_monitor",
+    )
+    try:
+        return monitor_media_upload_backlog(conn)
     finally:
         conn.close()
 
@@ -69,16 +93,50 @@ def recovery_result_exit_code(result: dict) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=5)
+    parser.add_argument(
+        "--monitor-only", action="store_true",
+        help="report read-only aggregate media-upload backlog metrics; never poll providers or mutate tickets",
+    )
     args = parser.parse_args(argv)
     if not 1 <= args.limit <= 25:
         parser.error("--limit must be between 1 and 25")
-    if os.environ.get("MEDIA_RECOVERY_ENABLED", "").strip().lower() != "true":
-        print("media recovery disabled: MEDIA_RECOVERY_ENABLED is not true", file=sys.stderr)
-        return 0
+
     dsn = os.environ.get("POSTGRES_DSN", "")
-    api_key = os.environ.get("SQUARE_API_KEY", "")
     allowed_host = os.environ.get("POSTGRES_ALLOWED_HOST", "")
     allowed_database = os.environ.get("POSTGRES_ALLOWED_DATABASE", "")
+
+    if args.monitor_only:
+        if not dsn.strip() or not allowed_host.strip() or not allowed_database.strip():
+            print(
+                "media monitoring blocked: POSTGRES_DSN, POSTGRES_ALLOWED_HOST and POSTGRES_ALLOWED_DATABASE are required",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            metrics = collect_media_recovery_monitoring(dsn, allowed_host, allowed_database)
+        except Exception as exc:
+            print(f"media monitoring failed closed: {type(exc).__name__}", file=sys.stderr)
+            return 1
+        print("media recovery monitoring: " + ", ".join(f"{key}={value}" for key, value in metrics.items()))
+        return 0
+
+    if os.environ.get("MEDIA_RECOVERY_ENABLED", "").strip().lower() != "true":
+        if dsn.strip() and allowed_host.strip() and allowed_database.strip():
+            try:
+                metrics = collect_media_recovery_monitoring(dsn, allowed_host, allowed_database)
+            except Exception as exc:
+                print(f"media monitoring failed closed: {type(exc).__name__}", file=sys.stderr)
+                return 1
+            print("media recovery monitoring: " + ", ".join(f"{key}={value}" for key, value in metrics.items()))
+        else:
+            print(
+                "media recovery monitoring skipped: read-only database target settings are not configured",
+                file=sys.stderr,
+            )
+        print("media recovery disabled: MEDIA_RECOVERY_ENABLED is not true", file=sys.stderr)
+        return 0
+
+    api_key = os.environ.get("SQUARE_API_KEY", "")
     if not dsn.strip() or not api_key.strip() or not allowed_host.strip() or not allowed_database.strip():
         print("media recovery blocked: POSTGRES_DSN, POSTGRES_ALLOWED_HOST, POSTGRES_ALLOWED_DATABASE and SQUARE_API_KEY are required", file=sys.stderr)
         return 2
