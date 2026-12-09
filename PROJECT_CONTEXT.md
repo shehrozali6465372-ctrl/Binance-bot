@@ -9598,3 +9598,52 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - These watchdog code improvements do not establish backup object existence, retention, restore/RPO/RTO/PITR acceptance, alert delivery to an accountable operator, or production recovery. PB-2 and recovery-related blocker gates remain OPEN. PB-5 Neon `cloud_admin`-granted role membership remains an external administrator action.
 - No production database, migration, role/grant, secret, Render service, provider, backup dispatch, recovery activation, publisher activation or Square publication was changed.
 - Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+# 2026-12-10 continuation — backup scheduler, duplicate-export guard and release gates
+
+## Exact current code checkpoint
+
+- Repository: `shehrozali6465372-ctrl/Binance-bot`.
+- PR #56 head: `0877ff1e6bed60e20559ab7c9e1b373c91468b47` (`fix/backup-fallback-scheduler-hardened-2026-12-09`), OPEN / UNMERGED / REVIEW_REQUIRED.
+- PR #57 head: `2695aada931f74efc4dc5c7b3a08abefd8aeb885`, OPEN / UNMERGED / REVIEW_REQUIRED.
+- PR #58 head: `4016bffef7f9abea0bd94233d53fcc3d9095dcc9`, OPEN / UNMERGED / REVIEW_REQUIRED.
+- PR #59 head: `7e7c2133403ef5555af939da0491282914e9859f`, OPEN / UNMERGED / REVIEW_REQUIRED.
+- PR #54 branch-protection documentation head: `3fda73c40ad12003d70666753b1a4007f101a05c`, OPEN / UNMERGED / REVIEW_REQUIRED.
+
+## PR #56 — implemented and verified in code/CI
+
+- Added fail-closed validation for GitHub workflow-run records and bounded workflow-history pagination. Incomplete or truncated history cannot be treated as proof that a scheduled run is absent.
+- Added a per-UTC-slot Durable Object dispatch claim so overlapping Cron invocations cannot dispatch the same fallback twice while GitHub has accepted the dispatch but has not exposed its run.
+- Added a durable singleton active-slot pointer. An overdue previous-day slot is retained across UTC midnight while GitHub history is unavailable; once a matching run is observed, the slot is completed and is not reactivated.
+- Added B2 daily idempotency marker `backup-complete-YYYYMMDD.txt`. The backup runner checks the marker and referenced encrypted object before `pg_dump`; it writes the marker only after encrypted upload and `rclone check` succeed. Later scheduled/manual/fallback workflow runs for the same UTC date skip a duplicate database export. Marker listing/read failure, malformed marker, or missing referenced object fails closed before `pg_dump`.
+- GitHub workflow concurrency serializes scheduled/manual/fallback executions; the B2 marker also protects against a delayed primary scheduled run that starts after a fallback run.
+- Latest local verification: **1,997 Python tests PASS, 105 skipped, 0 failures**; Cloudflare scheduler **23/23 PASS**; backup runner **11/11 PASS**; backup health **24/24 PASS**; `compileall` and `git diff --check` PASS.
+- Exact-head hosted checks for `0877ff1`: `mocked-announcement-tests`, `pull-request-safety`, `Cloudflare scheduler unit tests`, `Mocked Module 9 validation (no live providers)`, `mocked-safety-tests`, `python-layer1-tests`, `Isolated PostgreSQL integration acceptance`, and `postgres-security-integration` all SUCCESS. `run-agent` intentionally SKIPPED.
+- Wrangler `deploy --dry-run` validated the Durable Object binding and `v1` SQLite class migration. No Worker deployment, Durable Object migration application, Cron activation, manual backup dispatch, or production backup run was performed.
+
+## PR #57 — Render monitoring code/CI
+
+- Latest head `2695aada931f74efc4dc5c7b3a08abefd8aeb885` adds cursor-based pagination for Render Cron events, bounded to ten pages and failing closed on missing/repeated cursors. The current code already passes the required Render `ownerId` to both initial and subsequent log requests.
+- Focused Render monitoring suite: **15/15 PASS**; related media recovery/monitoring/PostgreSQL tests: **91 PASS, 32 skipped** (TEST_POSTGRES_DSN absent in this isolated environment).
+- Exact-head hosted checks: eight executable checks SUCCESS; `run-agent` intentionally SKIPPED. No Render deployment, setting change, recovery activation, or live media upload was performed.
+
+## PR #58 and #59
+
+- PR #58 PostgreSQL role-matrix documentation/tests: hosted required checks SUCCESS; focused role-audit test run was performed in the isolated review environment.
+- PR #59 provider quota sharing test determinism: hosted required checks SUCCESS; focused suite **11/11 PASS**.
+- Both PRs remain open and require independent review before merge.
+
+## Verified main branch protection — Blocker #21
+
+- Authenticated GitHub API readback: `main.protected=true`; required approving reviews = **1**; dismiss stale reviews enabled; admin enforcement enabled.
+- Strict required contexts: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`.
+- No code-owner review or last-push approval requirement was observed.
+- PRs remain blocked until one eligible independent approving review is submitted. Codex `COMMENTED` reviews are not approvals. Do not self-approve or bypass branch protection.
+
+## Production stop gates — unchanged
+
+- Neon production membership `binance_publisher_owner` → `binance_publisher_migrator` remains granted by `cloud_admin` with ADMIN OPTION; Neon administrator/support must remove and verify this exact provider-granted membership.
+- Production migrations, grants/roles, backup/RPO/RTO/PITR acceptance, 14-day B2 expiry, alert delivery/acknowledgement, key custody, live provider/media acceptance, Render recovery activation, and Square publishing remain open or intentionally disabled.
+- No production database mutation, role/grant change, secret change, Render deployment, provider activation, media upload, backup dispatch, publisher activation or Square post occurred in this continuation.
+- Overall production status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.

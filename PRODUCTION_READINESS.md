@@ -230,3 +230,33 @@ PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness,
 ### Hard stop — production remains NO-GO
 
 The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership (grantor `cloud_admin`, ADMIN OPTION true) remains unresolved. Neon administrator intervention is required. Production migrations, privilege handoff, Render recovery enablement, live media upload, live Binance provider activity and Square publishing remain blocked until their individual acceptance evidence and approvals are complete.
+
+
+## 2026-12-10 — exact continuation code/CI checkpoint
+
+### Backup fallback and duplicate-export guard — PR #56
+
+- Current PR head: `0877ff1e6bed60e20559ab7c9e1b373c91468b47`; PR remains OPEN / UNMERGED / REVIEW_REQUIRED.
+- The scheduler now validates workflow-run records and fails closed on incomplete/truncated GitHub run history. A per-slot Durable Object claim prevents duplicate fallback dispatches; a singleton active-slot pointer retains overdue previous-day work across UTC midnight while GitHub history is unavailable.
+- The backup runner now checks a per-UTC-day B2 completion marker and verifies that the referenced encrypted backup object still exists before skipping. It writes the marker only after encrypted upload and `rclone check` succeed. B2 listing/read errors, malformed markers, and missing marker targets fail closed before `pg_dump`.
+- The existing workflow concurrency group serializes scheduled/manual/fallback executions. The marker makes a late primary schedule run idempotent after a fallback backup has already been verified.
+- Local validation: **1,997 Python tests PASS, 105 skipped, 0 failures**; Cloudflare scheduler **23/23 PASS**; backup runner **11/11 PASS**; backup health **24/24 PASS**; compileall and `git diff --check` PASS.
+- Exact-head hosted checks: eight executable checks SUCCESS; `run-agent` intentionally SKIPPED. Wrangler `deploy --dry-run` validated the Worker bundle, Durable Object binding and SQLite class migration.
+- No Worker deployment, Durable Object migration application, Cron activation, manual workflow dispatch, or production backup was performed. Code/CI acceptance does not close PB-2 operational recovery gates.
+
+### Render recovery monitoring — PR #57
+
+- Current head `2695aada931f74efc4dc5c7b3a08abefd8aeb885`; Render Cron event monitoring follows the official cursor pagination contract and fails closed on missing/repeated cursors or bounded-page exhaustion.
+- Focused Render monitoring tests: 15/15 PASS; related media/recovery tests: 91 PASS, 32 skipped because `TEST_POSTGRES_DSN` was not configured in the isolated environment. Exact-head hosted checks: eight executable checks SUCCESS; `run-agent` intentionally SKIPPED.
+- No Render deployment, recovery enablement, or live media upload occurred. Blocker #15 remains intentionally disabled; #16/#17 live acceptance remain open.
+
+### Remaining PR review and merge gate
+
+- PR #56/#57/#58/#59 are OPEN / UNMERGED. Their hosted required checks are green, but GitHub `main` requires one approving review, stale-review dismissal, and admin enforcement. Codex `COMMENTED` reviews do not satisfy the required approval. No self-approval or branch-protection bypass is permitted.
+- PR #54 now records the exact protection readback: `main.protected=true`, one required approving review, stale-review dismissal enabled, admin enforcement enabled, and the three strict required contexts listed above.
+
+### Production disposition
+
+- PB-2 remains OPEN for approved RPO/RTO, PITR/WAL continuity, actual 14-day B2 expiry, newest-object restore, schedule reliability and alert delivery/acknowledgement.
+- PB-5 remains OPEN: the production owner-to-migrator membership was granted by `cloud_admin`; Neon administrator/support action is required. Do not retry ordinary REVOKE or mutate production roles.
+- Production migrations, role/grant changes, Render recovery activation, live Binance/provider/media operations, and Square publication remain NOT AUTHORIZED / NOT PERFORMED. Overall remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
