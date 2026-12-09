@@ -120,3 +120,17 @@ This is an incremental continuation record; it does not replace earlier project 
 
 - PR #59 `test/fix-provider-quota-clock-flake-2026-12-09` has all four hosted workflows PASS after a rerun of the initially failed Module 9 job. The original failure was a transient Ubuntu package-index issue (`apt-get` could not locate `age`); the rerun passed. Final code is test-only deterministic clock control for the SQLite cross-instance quota test.
 - PR #57 now also treats a missing `RENDER_API_KEY` / Render service ID as an unhealthy monitor configuration and sends the existing watchdog email alert, instead of only printing `NOT_CONFIGURED`. This prevents a silent green watchdog when the Render monitor cannot run. Final hosted CI for this last adjustment is pending.
+
+
+## Final verification for missing-Render-credential alert — 9 Dec
+
+- Exact code head `a9b80a6b3292853fa52f56e8c9ca6da51a82e0f4` passed all four hosted PR workflows:
+  - Phase 1 Safety Tests: **2,013 tests, 0 failures, 106 skipped**.
+  - CMS Announcement Worker Tests: **2,013 tests, 0 failures, 106 skipped**.
+  - Isolated PostgreSQL integration acceptance: **227 tests, 0 failures**.
+  - PostgreSQL security integration: PASS.
+  - Module 9 Safe Validation: PASS.
+  - Binance Square Auto Poster safety job: PASS; live-agent job intentionally skipped on PR event.
+  - Total: **7 executable jobs PASS, 1 intentionally skipped**.
+- The missing-`RENDER_API_KEY` regression now verifies the watchdog sends an alert rather than returning a silent green result. This is still code/CI evidence only; no live alert was sent.
+- PR #57 remains OPEN / unmerged; latest documentation head `2394b90373c932f4c5c681b512e4eb6ce32100bd` contains documentation-only updates after the exact tested code head above.
