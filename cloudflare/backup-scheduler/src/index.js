@@ -31,7 +31,11 @@ async function githubRequest(url, token, fetchImpl, init = {}) {
       ...(init.headers || {}),
     },
   });
-  if (!response.ok) throw new Error("GitHub API request failed with status " + response.status);
+  if (!response.ok) {
+    const error = new Error("GitHub API request failed with status " + response.status);
+    error.status = response.status;
+    throw error;
+  }
   return response;
 }
 
@@ -193,7 +197,20 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   if (!claim.ok) throw new Error("Could not durably claim backup dispatch slot");
 
   const dispatchUrl = base + "/actions/workflows/" + workflow + "/dispatches";
-  await githubRequest(dispatchUrl, token, fetchImpl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: branch }) });
+  try {
+    await githubRequest(dispatchUrl, token, fetchImpl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: branch }) });
+  } catch (error) {
+    // A 4xx response is a definitive rejection: the dispatch was not accepted,
+    // so release only the pending claim and allow a later scheduled check to retry.
+    // Network errors and 5xx responses remain uncertain and keep the claim locked.
+    if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 500) {
+      const released = await lock.fetch(new Request("https://backup-dispatch-lock/release", { method: "POST" }));
+      if (!released.ok && released.status !== 409) {
+        throw new Error("GitHub rejected workflow dispatch and the durable claim could not be released");
+      }
+    }
+    throw error;
+  }
   return { action: "dispatched", expected_backup_at: window.start.toISOString(), branch };
 }
 
@@ -240,6 +257,15 @@ export class BackupDispatchLock {
     if (path === "/complete" && request.method === "POST") {
       await this.state.storage.put("dispatch", { status: "observed", observed_at: Date.now() });
       return new Response(null, { status: 204 });
+    }
+    if (path === "/release" && request.method === "POST") {
+      const released = await this.state.storage.transaction(async (txn) => {
+        const existing = await txn.get("dispatch");
+        if (!existing || existing.status !== "pending") return false;
+        await txn.delete("dispatch");
+        return true;
+      });
+      return new Response(null, { status: released ? 204 : 409 });
     }
     if (path !== "/claim" || request.method !== "POST") return new Response("Not found", { status: 404 });
     const claimed = await this.state.storage.transaction(async (txn) => {

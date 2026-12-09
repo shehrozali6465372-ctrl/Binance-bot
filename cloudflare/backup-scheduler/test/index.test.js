@@ -342,6 +342,109 @@ test("fails closed when GitHub returns malformed run history", async () => {
   assert.equal(dispatches, 0);
 });
 
+test("durable dispatch lock releases only a pending rejected dispatch claim", async () => {
+  const values = new Map();
+  const state = { storage: {
+    get: async (key) => values.get(key),
+    put: async (key, value) => values.set(key, value),
+    transaction: async (callback) => callback({
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      delete: async (key) => values.delete(key),
+    }),
+  } };
+  const lock = new BackupDispatchLock(state);
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 204);
+  assert.equal((await lock.fetch(new Request("https://lock/release", { method: "POST" }))).status, 204);
+  assert.equal(values.has("dispatch"), false);
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 204);
+  assert.equal((await lock.fetch(new Request("https://lock/complete", { method: "POST" }))).status, 204);
+  assert.equal((await lock.fetch(new Request("https://lock/release", { method: "POST" }))).status, 409);
+  assert.equal(values.get("dispatch").status, "observed");
+});
+
+test("releases a durable dispatch claim after definitive 4xx rejection so a later check can retry", async () => {
+  const makeState = () => {
+    const values = new Map();
+    return { values, state: { storage: {
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      transaction: async (callback) => callback({
+        get: async (key) => values.get(key),
+        put: async (key, value) => values.set(key, value),
+        delete: async (key) => values.delete(key),
+      }),
+    } } };
+  };
+  const active = makeState();
+  const slot = makeState();
+  const activeObject = new BackupDispatchLock(active.state);
+  const slotObject = new BackupDispatchLock(slot.state);
+  const durable = {
+    idFromName: (name) => name,
+    get: (id) => id === "active-backup-slot" ? activeObject : slotObject,
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: durable };
+  let dispatchAttempts = 0;
+  const fetchImpl = async (_url, init = {}) => {
+    if (init.method === "POST") {
+      dispatchAttempts += 1;
+      return new Response(null, { status: dispatchAttempts === 1 ? 403 : 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  await assert.rejects(runBackupFallback({
+    env: guardedEnv, scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl,
+  }), /GitHub API request failed with status 403/);
+  assert.equal(slot.values.has("dispatch"), false);
+
+  const retried = await runBackupFallback({
+    env: guardedEnv, scheduledTime,
+    now: Date.parse("2026-12-08T22:15:00.000Z"), fetchImpl,
+  });
+  assert.equal(retried.action, "dispatched");
+  assert.equal(dispatchAttempts, 2);
+  assert.equal(slot.values.get("dispatch").status, "pending");
+});
+
+test("keeps a dispatch claim after an uncertain GitHub 5xx response", async () => {
+  const values = new Map();
+  const state = { storage: {
+    get: async (key) => values.get(key),
+    put: async (key, value) => values.set(key, value),
+    transaction: async (callback) => callback({
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      delete: async (key) => values.delete(key),
+    }),
+  } };
+  const activeState = { storage: {
+    get: async (key) => values.get("active:" + key),
+    put: async (key, value) => values.set("active:" + key, value),
+    transaction: async (callback) => callback({
+      get: async (key) => values.get("active:" + key),
+      put: async (key, value) => values.set("active:" + key, value),
+      delete: async (key) => values.delete("active:" + key),
+    }),
+  } };
+  const activeObject = new BackupDispatchLock(activeState);
+  const slotObject = new BackupDispatchLock(state);
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: {
+    idFromName: (name) => name,
+    get: (id) => id === "active-backup-slot" ? activeObject : slotObject,
+  } };
+  await assert.rejects(runBackupFallback({
+    env: guardedEnv, scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => init.method === "POST"
+      ? new Response(null, { status: 503 })
+      : jsonResponse({ workflow_runs: [] }),
+  }), /GitHub API request failed with status 503/);
+  assert.equal(values.get("dispatch").status, "pending");
+});
+
 test("does not report dispatch success when GitHub rejects workflow dispatch", async () => {
   let calls = 0;
   await assert.rejects(
