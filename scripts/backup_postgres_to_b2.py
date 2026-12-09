@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from datetime import timedelta
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse, parse_qs
@@ -21,6 +22,13 @@ class BackupConfig:
     age_recipient: str
     b2_account: str
     b2_key: str
+
+
+@dataclass(frozen=True)
+class BackupRunResult:
+    filename: str
+    slot_date: str
+    uploaded: bool
 
 
 def config_from_env(env: dict[str, str] | None = None) -> BackupConfig:
@@ -98,8 +106,11 @@ def build_backup_filename(now: datetime | None = None) -> str:
     return f"binance_publisher_production-{timestamp}.dump.age"
 
 
-def run_backup(cfg: BackupConfig) -> str:
+def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunResult:
     validate_config(cfg)
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    slot_date = current.strftime("%Y%m%d")
+    marker_name = f"backup-complete-{slot_date}.txt"
     env = os.environ.copy()
     env.update({
         "RCLONE_CONFIG_B2_TYPE": "b2",
@@ -109,8 +120,23 @@ def run_backup(cfg: BackupConfig) -> str:
         # objects after 14 days rather than hiding them and retaining them again.
         "RCLONE_B2_HARD_DELETE": "true",
     })
-    filename = build_backup_filename()
-    remote = f"b2:{cfg.bucket}/{cfg.prefix.strip('/')}/{filename}"
+    remote_dir = f"b2:{cfg.bucket}/{cfg.prefix.strip('/')}"
+    marker_remote = f"{remote_dir}/{marker_name}"
+    marker_listing = subprocess.run(
+        ["rclone", "lsf", remote_dir, "--files-only", "--include", marker_name],
+        check=True, env=env, capture_output=True, text=True,
+    ).stdout.splitlines()
+    if marker_name in {line.strip() for line in marker_listing}:
+        existing_filename = subprocess.run(
+            ["rclone", "cat", marker_remote], check=True, env=env,
+            capture_output=True, text=True,
+        ).stdout.strip()
+        if not existing_filename or not existing_filename.startswith("binance_publisher_production-") or not existing_filename.endswith(".dump.age"):
+            raise ValueError("verified backup slot marker contains an invalid filename")
+        return BackupRunResult(filename=existing_filename, slot_date=slot_date, uploaded=False)
+
+    filename = build_backup_filename(current)
+    remote = f"{remote_dir}/{filename}"
     with tempfile.TemporaryDirectory(prefix="binance-db-backup-") as tmp:
         tmp_path = Path(tmp)
         dump_path = tmp_path / "database.dump"
@@ -128,19 +154,24 @@ def run_backup(cfg: BackupConfig) -> str:
         dump_path.unlink(missing_ok=True)
         pgpass_path.unlink(missing_ok=True)
         subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=env)
-        remote_dir = f"b2:{cfg.bucket}/{cfg.prefix.strip('/')}"
         subprocess.run(["rclone", "check", str(tmp_path), remote_dir, "--include", filename, "--one-way"], check=True, env=env)
+        marker_path = tmp_path / marker_name
+        marker_path.write_text(filename + "\n", encoding="utf-8")
+        subprocess.run(["rclone", "copyto", str(marker_path), marker_remote], check=True, env=env)
         subprocess.run([
-            "rclone", "delete", f"b2:{cfg.bucket}/{cfg.prefix.strip('/')}",
+            "rclone", "delete", remote_dir,
             "--min-age", "14d",
         ], check=True, env=env)
-    return filename
+    return BackupRunResult(filename=filename, slot_date=slot_date, uploaded=True)
 
 
 def main() -> int:
     cfg = config_from_env()
-    filename = run_backup(cfg)
-    print(f"Encrypted PostgreSQL backup uploaded: {filename}")
+    result = run_backup(cfg)
+    if result.uploaded:
+        print(f"Encrypted PostgreSQL backup uploaded and verified: {result.filename}")
+    else:
+        print(f"Verified backup already exists for UTC slot {result.slot_date}; duplicate export skipped: {result.filename}")
     return 0
 
 

@@ -72,11 +72,14 @@ class BackupCredentialHandlingTests(unittest.TestCase):
             b2_account='account-id',
             b2_key='key-secret',
         )
+        from types import SimpleNamespace
         calls = []
-        def fake_run(command, check, env):
+        def fake_run(command, check, env, **kwargs):
             calls.append((command, env.copy()))
             if command[0] == 'rclone':
                 self.assertEqual(env.get('RCLONE_B2_HARD_DELETE'), 'true')
+                if command[1] == 'lsf':
+                    return SimpleNamespace(stdout='')
             if command[0] == 'pg_dump':
                 self.assertNotIn(cfg.dsn, command)
                 self.assertNotIn('p@ss:word', str(command))
@@ -87,12 +90,70 @@ class BackupCredentialHandlingTests(unittest.TestCase):
                 self.assertEqual(env['PGCHANNELBINDING'], 'require')
         with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
             run_backup(cfg)
-        self.assertEqual([call[0][0] for call in calls], ['pg_dump', 'age', 'rclone', 'rclone', 'rclone'])
-        self.assertEqual(calls[3][0][1], 'check')
-        self.assertIn('--one-way', calls[3][0])
-        self.assertIn('--include', calls[3][0])
-        self.assertTrue(Path(calls[3][0][2]).name.startswith('binance-db-backup-'))
-        self.assertNotIn(cfg.dsn, str(calls[0][0]))
+        self.assertEqual([call[0][0] for call in calls], ['rclone', 'pg_dump', 'age', 'rclone', 'rclone', 'rclone', 'rclone'])
+        self.assertEqual(calls[0][0][1], 'lsf')
+        self.assertEqual(calls[4][0][1], 'check')
+        self.assertIn('--one-way', calls[4][0])
+        self.assertIn('--include', calls[4][0])
+        self.assertTrue(Path(calls[4][0][2]).name.startswith('binance-db-backup-'))
+        self.assertEqual(calls[5][0][1], 'copyto')
+        self.assertIn('backup-complete-', calls[5][0][-1])
+        self.assertNotIn(cfg.dsn, str(calls[1][0]))
+
+
+class BackupSlotIdempotencyTests(unittest.TestCase):
+    def test_verified_daily_slot_marker_skips_a_duplicate_database_export(self):
+        from types import SimpleNamespace
+        from datetime import datetime, timezone
+        from scripts.backup_postgres_to_b2 import run_backup
+
+        cfg = BackupConfig(
+            dsn='postgresql://binance_backup_reader:secret@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='key-secret',
+        )
+        calls = []
+        def fake_run(command, check, env, **kwargs):
+            calls.append(command)
+            if command[0] == "rclone" and command[1] == "lsf":
+                return SimpleNamespace(stdout="backup-complete-20261208.txt\n")
+            if command[0] == "rclone" and command[1] == "cat":
+                return SimpleNamespace(stdout="binance_publisher_production-20261208T214500Z.dump.age\n")
+            raise AssertionError("a verified daily marker must prevent pg_dump and upload")
+
+        with patch("scripts.backup_postgres_to_b2.subprocess.run", side_effect=fake_run):
+            result = run_backup(cfg, now=datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc))
+
+        self.assertFalse(result.uploaded)
+        self.assertEqual(result.slot_date, "20261208")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][1], "lsf")
+        self.assertIn("backup-complete-20261208.txt", calls[0])
+
+    def test_b2_marker_listing_failure_fails_closed_before_database_export(self):
+        from datetime import datetime, timezone
+        from scripts.backup_postgres_to_b2 import run_backup
+
+        cfg = BackupConfig(
+            dsn='postgresql://binance_backup_reader:secret@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='key-secret',
+        )
+        calls = []
+        def fake_run(command, check, env, **kwargs):
+            calls.append(command)
+            raise RuntimeError("B2 listing unavailable")
+
+        with patch("scripts.backup_postgres_to_b2.subprocess.run", side_effect=fake_run):
+            with self.assertRaisesRegex(RuntimeError, "B2 listing unavailable"):
+                run_backup(cfg, now=datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc))
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], "lsf")
 
 
 if __name__ == '__main__':
