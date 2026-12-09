@@ -214,16 +214,13 @@ PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness,
 
 ### Branch protection — Blocker #21
 
-- GitHub branch metadata for `main` reports `protected=false`.
-- Repository rulesets endpoint returned an empty list.
-- The connected GitHub integration cannot read the branch-protection detail endpoint (403 Resource not accessible by integration), but the branch metadata is sufficient to establish that the main branch is currently not protected.
-- No branch-protection write action is available through the connected GitHub integration. An authorized repository administrator must configure required CI checks and appropriate review/release rules without making a single-maintainer repository impossible to merge.
+The earlier `protected=false` / integration-403 observation below has been superseded. The 10 Dec 2026 full authenticated GitHub CLI readback at the end of this document confirms `main.protected=true`, one required approval, stale-review dismissal, strict required checks, and admin enforcement. Blocker #21 is **VERIFIED CLOSED** for branch-protection configuration. Do not treat this as production readiness or as proof that any open PR has been independently approved or merged.
 
 ### Current blocker disposition
 
 - **#14:** VERIFIED CLOSED — disabled-guard scheduled Render smoke evidence already recorded. Recovery remains disabled.
-- **#20:** PARTIAL — hosted PR CI passed 4/4 on PR #41; canonical-main CI acceptance and release governance still need verification.
-- **#21:** OPEN — `main.protected=false`; no repository rulesets found. Requires repository administrator action.
+- **#20:** VERIFIED CLOSED for baseline required CI enforcement — the three strict required contexts are configured on canonical `main`; path-specific workflow checks remain required when their code paths change. See the 10 Dec readback below.
+- **#21:** VERIFIED CLOSED — full 10 Dec 2026 branch-protection readback confirms one required approval, stale-review dismissal, strict required checks, and admin enforcement. See the 10 Dec readback below.
 - **#22:** PARTIAL — PR #41 and PR #53 are merged, but the complete release promotion/reconciliation is not yet complete.
 - **#1–#13, #15–#19, #23–#30:** retain their existing blocker-register statuses unless fresh evidence above explicitly updates them. Do not infer closure from code merges or unit tests.
 
