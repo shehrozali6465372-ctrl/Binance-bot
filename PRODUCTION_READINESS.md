@@ -325,3 +325,9 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 - PR #58 `docs/postgres-role-matrix-validation-grants-2026-12-09` corrects the role matrix: validation-result tables require `SELECT, INSERT`, matching both `REQUIRED_TABLE_PRIVILEGES` and migration 0014. A regression test enforces the documentation contract. Its four hosted workflows passed; mocked suite 1,992 PASS / 105 skipped, isolated PostgreSQL 226 PASS.
 - A later PR #57 documentation-only head `cf7a47247e5b669208ab7bc79bf2608c549a857c` had one Module 9 Safe Validation failure in `test_bucket_is_shared_between_independent_store_instances`: after consuming 100 CU, the test expected a 1-CU request to be denied, but SQLite's 10-CU/s refill can grant 1 CU if runner scheduling pauses for 100ms. The exact code head `b98d51c13547f7cbf6d902f9f26fe7f8fbbc20be` had all four workflows PASS; this later failure is a timing-dependent test, not evidence of a production quota defect.
 - PR #59 `test/fix-provider-quota-clock-flake-2026-12-09` freezes the SQLite clock on both independent test connections so the sharing assertion is deterministic. It is test-only and awaits hosted CI/review. No provider quota behavior changed.
+
+
+## Follow-up CI hardening — 9 Dec
+
+- PR #59 `test/fix-provider-quota-clock-flake-2026-12-09` has all four hosted workflows PASS after a rerun of the initially failed Module 9 job. The original failure was a transient Ubuntu package-index issue (`apt-get` could not locate `age`); the rerun passed. Final code is test-only deterministic clock control for the SQLite cross-instance quota test.
+- PR #57 now also treats a missing `RENDER_API_KEY` / Render service ID as an unhealthy monitor configuration and sends the existing watchdog email alert, instead of only printing `NOT_CONFIGURED`. This prevents a silent green watchdog when the Render monitor cannot run. Final hosted CI for this last adjustment is pending.
