@@ -153,6 +153,10 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
         }
         self.assertTrue(required.issubset(set(role_audit.AUDIT_TABLES)))
 
+    def test_validation_result_privileges_match_append_only_runtime_path(self):
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["content_draft_validation_results"], {"SELECT", "INSERT"})
+        self.assertEqual(role_audit.REQUIRED_TABLE_PRIVILEGES["visual_validation_results"], {"SELECT", "INSERT"})
+
     def test_identity_proof_cache_has_scoped_delete_privilege(self):
         self.assertIn("layer1_identity_proofs", role_audit.AUDIT_TABLES)
         self.assertIn("layer1_identity_proofs", role_audit.DELETE_ALLOWED_TABLES)

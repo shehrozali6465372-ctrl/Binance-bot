@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from image_engine import ImageUploader
 from layer1.media_ticket_crypto import media_ticket_cipher_from_env
 from layer1.media_ticket_recovery import reconcile_in_flight_media_uploads
-from layer1.publication_postgres import PostgresPublicationStore, verify_publication_postgres_migrations
+from layer1.publication_postgres import PostgresPublicationStore
+from layer1.publication_postgres_production import verify_production_publication_migrations
 
 
 def validate_media_recovery_target(dsn: str, allowed_host: str, allowed_database: str) -> None:
@@ -84,7 +85,7 @@ def main(argv=None) -> int:
     try:
         validate_media_recovery_target(dsn, allowed_host, allowed_database)
         cipher = media_ticket_cipher_from_env()
-        verify_publication_postgres_migrations(dsn)
+        verify_production_publication_migrations(dsn, expected_database=allowed_database, allowed_host=allowed_host)
         store = PostgresPublicationStore(dsn)
         try:
             result = reconcile_in_flight_media_uploads(

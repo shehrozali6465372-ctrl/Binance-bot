@@ -2,7 +2,7 @@
 
 **Current verdict: NO-GO.** This addendum supersedes the older assessment below. No production database migration, production privilege handoff, deployment, or Square publishing activation was performed in this verification cycle.
 
-**Repository:** `shehrozali6465372-ctrl/Binance-bot`  
+**Repository:** `shehrozali6465372-ctrl/Binance-bot`
 **Verified main commit:** `ec30d6c1ba7c5c13aa44e988656804e4f8401419`
 
 ## Changes merged and verified
@@ -89,9 +89,9 @@ This is a stop-list item, not a completed remediation. The guarded SQL remediati
 ## Historical assessment (2026-11-10; superseded)
 
 
-**Assessment date:** 2026-11-10 UTC  
-**Repository:** `shehrozali6465372-ctrl/Binance-bot`  
-**Branch:** `feature/binance-cms-announcement-worker`  
+**Assessment date:** 2026-11-10 UTC
+**Repository:** `shehrozali6465372-ctrl/Binance-bot`
+**Branch:** `feature/binance-cms-announcement-worker`
 **Current code commit:** `8c864932f250233434d3e100b4dfd0f933eced5b`
 
 **PR:** [#2 — Draft, open, unmerged](https://github.com/shehrozali6465372-ctrl/Binance-bot/pull/2)

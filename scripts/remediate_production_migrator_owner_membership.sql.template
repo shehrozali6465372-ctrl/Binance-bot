@@ -1,0 +1,46 @@
+-- PROVIDER-EXECUTED REMEDIATION TEMPLATE ONLY.
+-- Production audit found cloud_admin as the grantor of the owner-to-migrator membership.
+-- Run only by the actual membership grantor (or a Neon administrator with authority)
+-- in an approved change window. Running as binance_publisher_owner must fail closed.
+-- Do not run the production migration profile until the postcondition passes.
+BEGIN;
+
+DO $preflight$
+DECLARE
+    v_grantor text;
+BEGIN
+    SELECT pg_get_userbyid(grantor)
+      INTO v_grantor
+      FROM pg_auth_members
+     WHERE roleid = 'binance_publisher_migrator'::regrole
+       AND member = 'binance_publisher_owner'::regrole;
+
+    IF v_grantor IS NULL THEN
+        RAISE EXCEPTION
+            'expected owner-to-migrator membership was not found; stop and re-audit';
+    END IF;
+
+    IF v_grantor <> current_user THEN
+        RAISE EXCEPTION
+            'membership grantor is %, current user is %; Neon administrator intervention required',
+            v_grantor, current_user;
+    END IF;
+END
+$preflight$;
+
+REVOKE binance_publisher_migrator FROM binance_publisher_owner;
+
+DO $verify$
+BEGIN
+    IF pg_has_role(
+        'binance_publisher_owner',
+        'binance_publisher_migrator',
+        'MEMBER'
+    ) THEN
+        RAISE EXCEPTION
+            'production owner still has membership in the dedicated migrator role';
+    END IF;
+END
+$verify$;
+
+COMMIT;

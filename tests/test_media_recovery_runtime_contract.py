@@ -7,6 +7,9 @@ class MediaRecoveryRuntimeContractTests(unittest.TestCase):
         script = Path('scripts/recover_media_upload_tickets.py').read_text()
         self.assertIn('poll_fn=ImageUploader().poll_media_upload_ticket_for_recovery', script)
         self.assertIn('reconcile_in_flight_media_uploads', script)
+        self.assertIn('verify_production_publication_migrations', script)
+        self.assertIn('allowed_host=allowed_host', script)
+        self.assertNotIn('verify_publication_postgres_migrations(dsn)', script)
 
     def test_runtime_dependencies_cover_psycopg_crypto_and_image_engine(self):
         requirements = Path('requirements-onchain-postgres.txt').read_text()
