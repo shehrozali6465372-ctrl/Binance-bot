@@ -2,6 +2,7 @@ const API_VERSION = "2022-11-28";
 const FALLBACK_GRACE_MS = 30 * 60 * 1000;
 const EXPECTED_BACKUP_HOUR_UTC = 3;
 const EXPECTED_BACKUP_MINUTE_UTC = 30;
+const MAX_HISTORY_PAGES = 10;
 
 function requiredEnv(env, name) {
   const value = env && env[name];
@@ -38,6 +39,25 @@ function hasRunForExpectedWindow(runs, branch, window, now) {
   });
 }
 
+function nextHistoryPage(response, expectedUrl, branch, createdRange) {
+  const link = response.headers.get("link") || "";
+  const match = link.match(/<([^>]+)>;\s*rel="next"/i);
+  if (!match) return null;
+
+  const next = new URL(match[1]);
+  if (
+    next.origin !== expectedUrl.origin ||
+    next.pathname !== expectedUrl.pathname ||
+    next.searchParams.get("branch") !== branch ||
+    next.searchParams.get("created") !== createdRange ||
+    next.searchParams.get("per_page") !== "100" ||
+    !/^\\d+$/.test(next.searchParams.get("page") || "")
+  ) {
+    throw new Error("pagination URL is outside the configured GitHub workflow-runs endpoint");
+  }
+  return next;
+}
+
 export async function runBackupFallback({ env, scheduledTime, now = Date.now(), fetchImpl = fetch }) {
   const token = requiredEnv(env, "GITHUB_TOKEN");
   const owner = requiredEnv(env, "GITHUB_OWNER");
@@ -55,14 +75,25 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   const base = apiRoot + "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo);
   const workflow = encodeURIComponent(workflowId);
   const runsUrl = new URL(base + "/actions/workflows/" + workflow + "/runs");
+  const createdRange = window.start.toISOString() + ".." + new Date(currentTime).toISOString();
   runsUrl.searchParams.set("branch", branch);
+  runsUrl.searchParams.set("created", createdRange);
   runsUrl.searchParams.set("per_page", "100");
-  const historyResponse = await githubRequest(runsUrl, token, fetchImpl);
-  const history = await historyResponse.json();
-  if (!Array.isArray(history?.workflow_runs)) throw new Error("GitHub workflow run history response is invalid");
-  if (hasRunForExpectedWindow(history.workflow_runs, branch, window, currentTime)) {
-    return { action: "already_started", expected_backup_at: window.start.toISOString() };
+
+  let pageUrl = runsUrl;
+  for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
+    const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
+    const history = await historyResponse.json();
+    if (!Array.isArray(history?.workflow_runs)) throw new Error("GitHub workflow run history response is invalid");
+    if (hasRunForExpectedWindow(history.workflow_runs, branch, window, currentTime)) {
+      return { action: "already_started", expected_backup_at: window.start.toISOString() };
+    }
+    const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
+    if (!next) break;
+    if (page === MAX_HISTORY_PAGES) throw new Error("GitHub workflow run history exceeded the safe pagination limit");
+    pageUrl = next;
   }
+
   const dispatchUrl = base + "/actions/workflows/" + workflow + "/dispatches";
   await githubRequest(dispatchUrl, token, fetchImpl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: branch }) });
   return { action: "dispatched", expected_backup_at: window.start.toISOString(), branch };
