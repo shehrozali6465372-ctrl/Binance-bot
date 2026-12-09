@@ -289,8 +289,8 @@ def summarize_render_media_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
         if "media recovery:" not in message:
             continue
         import re
-        poll_match = re.search(r"\\bpoll_errors=(\\d+)\\b", message)
-        failed_match = re.search(r"\\bfailed=(\\d+)\\b", message)
+        poll_match = re.search(r"\bpoll_errors=(\d+)\b", message)
+        failed_match = re.search(r"\bfailed=(\d+)\b", message)
         if not poll_match or not failed_match:
             malformed_metric_log_count += 1
             continue
