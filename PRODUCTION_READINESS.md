@@ -189,3 +189,45 @@ The first real PostgreSQL CI run exposed a missing worker `SELECT(content_hash)`
 - PB-5 Neon provider-granted membership remains on the stop list: `binance_publisher_owner` is a member of `binance_publisher_migrator`, grantor `cloud_admin`, ADMIN OPTION true. Neon Support must remove only this membership and verify the postcondition. Do not repeat ordinary REVOKE or try `SET ROLE neon_superuser`.
 - PR #41 remains OPEN / DRAFT / UNMERGED / mergeable=false against stale base `dbf446f62e9763145ad2b1322df1e319b7fe9f9f`; current `main` advanced with PR #53. Do not merge until safely reconciled and all checks rerun.
 - Production migrations, role/grant changes, deployment, worker/recovery activation, and Square publishing remain NOT AUTHORIZED / NOT PERFORMED. Overall production verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## 2026-12-09 continuation — verified code merges and remaining gates
+
+### Merged code changes (code-only; no production activation)
+
+- **PR #53** delayed backup-monitor schedule handling is merged to main at `7757c084ca734072a382e0643dd982708d9bd612`. The four hosted PR checks passed. The change replaces brittle cron-slot matching with bounded latest-run age checks; it does not prove actual backup freshness, restore success, RPO/RTO or alert delivery.
+- **PR #41** production-safe publication migration profile is merged to main at `7283250f143fb9a4fac30a20438a097b93bd056d` (head `8f9dcdc8e38bba0594e25626fa5af10edd17873e`). Its four hosted workflows passed: Module 9 Safe Validation, Phase 1 Safety Tests, Binance CMS Announcement Worker Tests, and Binance Square Auto Poster.
+- Local full repository suite on the reconciled migration branch: 1,991 passed, 105 skipped, 0 failures. After the final grantor-guard refinement, the focused production-profile, ownership-handoff and PostgreSQL role-audit suites passed 55/55; compileall and git diff checks passed.
+- The ownership handoff SQL's validation-result table grants were aligned to the role-audit contract (SELECT, INSERT only).
+- The Neon membership remediation template now reads `pg_auth_members.grantor` and aborts before REVOKE unless `current_user` is the actual grantor. This is necessary because the production membership grantor is `cloud_admin`; running the template as `binance_publisher_owner` must stop. Neon administrator intervention is still required.
+- Both merges are code-only. No production migration, DDL/DML, privilege change, secret change, deployment, worker activation, recovery activation or Square publication was performed.
+
+### Current scheduled backup evidence — 9 December 2026
+
+Latest schedule-triggered workflow runs found on the default branch:
+
+- Daily encrypted PostgreSQL backup: **8 Dec 2026 14:49:45 UTC**, success (run `48086060550`). No 9 Dec schedule-triggered daily backup was present in the latest inspected run history.
+- Freshness monitor: **8 Dec 2026 23:28:04 UTC**, success (run `48186949678`). No 9 Dec schedule-triggered freshness-monitor run was present in the latest inspected history.
+- Missed-run/failure watchdog: **9 Dec 2026 01:16:36 UTC**, success (run `48203420067`). The job's workflow steps completed successfully; actual alert delivery/acknowledgement for an actionable incident is not established by this run alone.
+
+PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness, the next due scheduled daily backup and freshness-monitor runs, confirmed email delivery and operator acknowledgement, independent restore of the newest backup, measured RTO, PITR/WAL continuity against RPO, and observed aged-object lifecycle expiry. The historical 6 Dec restore does not close these gates.
+
+### Branch protection — Blocker #21
+
+- GitHub branch metadata for `main` reports `protected=false`.
+- Repository rulesets endpoint returned an empty list.
+- The connected GitHub integration cannot read the branch-protection detail endpoint (403 Resource not accessible by integration), but the branch metadata is sufficient to establish that the main branch is currently not protected.
+- No branch-protection write action is available through the connected GitHub integration. An authorized repository administrator must configure required CI checks and appropriate review/release rules without making a single-maintainer repository impossible to merge.
+
+### Current blocker disposition
+
+- **#14:** VERIFIED CLOSED — disabled-guard scheduled Render smoke evidence already recorded. Recovery remains disabled.
+- **#20:** PARTIAL — hosted PR CI passed 4/4 on PR #41; canonical-main CI acceptance and release governance still need verification.
+- **#21:** OPEN — `main.protected=false`; no repository rulesets found. Requires repository administrator action.
+- **#22:** PARTIAL — PR #41 and PR #53 are merged, but the complete release promotion/reconciliation is not yet complete.
+- **#1–#13, #15–#19, #23–#30:** retain their existing blocker-register statuses unless fresh evidence above explicitly updates them. Do not infer closure from code merges or unit tests.
+
+### Hard stop — production remains NO-GO
+
+The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership (grantor `cloud_admin`, ADMIN OPTION true) remains unresolved. Neon administrator intervention is required. Production migrations, privilege handoff, Render recovery enablement, live media upload, live Binance provider activity and Square publishing remain blocked until their individual acceptance evidence and approvals are complete.
+
