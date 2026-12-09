@@ -111,6 +111,15 @@ class BackupWorkflowHealthTests(unittest.TestCase):
         result = evaluate_latest_run([self.run_record()], now=self.now, max_age_hours=30)
         self.assertTrue(result["healthy"])
 
+    def test_unknown_workflow_run_status_fails_closed(self):
+        result = evaluate_latest_run(
+            [self.run_record(status="unexpected_status", conclusion=None)],
+            now=self.now,
+            max_age_hours=30,
+        )
+        self.assertFalse(result["healthy"])
+        self.assertIn("unknown workflow run status", result["reason"])
+
     def test_recent_in_progress_run_is_not_reported_as_failed(self):
         result = evaluate_latest_run(
             [self.run_record(status="in_progress", conclusion=None)],

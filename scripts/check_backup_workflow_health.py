@@ -69,7 +69,15 @@ def evaluate_latest_run(
             "url": url,
             "age_seconds": age_seconds,
         }
-    if latest.get("status") == "completed" and latest.get("conclusion") != "success":
+    status = latest.get("status")
+    if status not in {"completed", "queued", "in_progress"}:
+        return {
+            "healthy": False,
+            "reason": f"latest scheduled run has unknown workflow run status {status!r}",
+            "url": url,
+            "age_seconds": age_seconds,
+        }
+    if status == "completed" and latest.get("conclusion") != "success":
         return {
             "healthy": False,
             "reason": f"latest scheduled run concluded {latest.get('conclusion') or 'without a conclusion'}",
@@ -78,7 +86,7 @@ def evaluate_latest_run(
         }
     return {
         "healthy": True,
-        "reason": "recent scheduled run is healthy or still in progress",
+        "reason": "recent scheduled run is successful, queued, or in progress",
         "url": url,
         "age_seconds": age_seconds,
     }
