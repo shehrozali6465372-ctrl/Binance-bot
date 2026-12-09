@@ -71,7 +71,16 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
     return { action: "not_due", expected_backup_at: window.start.toISOString(), grace_deadline: window.graceDeadline.toISOString() };
   }
   const configuredApiRoot = env.GITHUB_API_URL || "https://api.github.com";
-  const apiRoot = configuredApiRoot.endsWith("/") ? configuredApiRoot.slice(0, -1) : configuredApiRoot;
+  let parsedApiRoot;
+  try {
+    parsedApiRoot = new URL(configuredApiRoot);
+  } catch {
+    throw new Error("GITHUB_API_URL must use the official GitHub API origin");
+  }
+  if (parsedApiRoot.origin !== "https://api.github.com" || parsedApiRoot.pathname !== "/" || parsedApiRoot.search || parsedApiRoot.hash) {
+    throw new Error("GITHUB_API_URL must use the official GitHub API origin");
+  }
+  const apiRoot = "https://api.github.com";
   const base = apiRoot + "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo);
   const workflow = encodeURIComponent(workflowId);
   const runsUrl = new URL(base + "/actions/workflows/" + workflow + "/runs");
