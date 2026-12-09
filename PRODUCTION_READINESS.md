@@ -364,3 +364,15 @@ In the confirmed `3rd render 3500` workspace, service `binance-media-upload-reco
 - Latest two inspected runs ended successful at 22:30:34Z and 22:45:50Z on 9-Dec. Their corresponding application log lines both state `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`.
 
 This verifies the recurring disabled-path guard only. It does not verify live ticket recovery, read-only database target configuration, or the new PR #57 monitoring code in Render. Do not enable recovery or deploy this service before PR review, key custody, DB allowlist and live acceptance gates are satisfied. No Render configuration, environment, deployment or run trigger was changed.
+
+## 2026-12-10 03:52 PKT — CMS worker Render service recheck
+
+The `binance-cms-announcement-worker` service (`srv-dbrr6ctg1s2s73dbi0cg`) in the same `3rd render 3500` workspace still has these production blockers:
+
+- Plan `free`, one instance, Singapore region; service is not suspended.
+- Auto-deploy is ON for commits to `feature/binance-cms-announcement-worker`.
+- Public IP allowlist remains `0.0.0.0/0` and `healthCheckPath` is empty.
+- Direct environment-name inventory includes Binance API key/secret names, CMS receipt HMAC keyring/trust names, `DATABASE_URL`, and `PUBLIC_SERVICE_URL`; values were not read. Linked environment-group variables are not shown by this endpoint.
+- No recent service events were returned in the default seven-day event window.
+
+This service is not accepted for production: Free plan reliability, unrestricted ingress, and missing health-check configuration remain unresolved. Because auto-deploy is enabled on its configured branch, do not push to that branch or change Render settings without an approved deployment plan. No service setting, secret, plan, IP allowlist, health check, or deployment was changed.

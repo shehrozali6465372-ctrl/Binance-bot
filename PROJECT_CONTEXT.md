@@ -9640,3 +9640,11 @@ The final strict required-check set is the three contexts present on documentati
 - Read-only event history: runs ended successfully at 9-Dec 22:30:34 UTC and 22:45:50 UTC. Both app log records say `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`.
 - Direct env-name inventory contains only `MEDIA_RECOVERY_ENABLED`; linked environment-group variables are not shown by this endpoint. No values read.
 - This is disabled-path smoke evidence only. The new PR #57 monitor is not deployed to this service; no live ticket recovery, DB connection, or media upload was tested. Keep recovery disabled and do not deploy until independent review, key custody, DB allowlist and live acceptance gates are satisfied.
+
+
+# 2026-12-10 03:52 PKT — CMS worker Render service recheck
+
+- `binance-cms-announcement-worker` (`srv-dbrr6ctg1s2s73dbi0cg`) in `3rd render 3500` is not suspended but remains on the Free plan, one instance, Singapore.
+- Auto-deploy is ON for `feature/binance-cms-announcement-worker`; public IP allowlist remains `0.0.0.0/0`; health-check path is empty.
+- Direct env-name inventory includes Binance API key/secret names, CMS receipt HMAC keyring/trust names, `DATABASE_URL`, and `PUBLIC_SERVICE_URL`. No values read; linked environment groups are not included by this endpoint. No events returned in the default seven-day event query.
+- This is not production-accepted. Do not push to the configured branch or change plan/allowlist/health-check without explicit deployment approval and an agreed network/health design. No Render change or deployment was made.
