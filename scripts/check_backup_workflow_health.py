@@ -279,13 +279,15 @@ def summarize_render_cron_events(
 def summarize_render_media_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
     """Count recovery errors from log metrics while never returning raw log messages."""
     poll_error_run_count = poll_error_total = 0
-    terminal_failure_run_count = disabled_guard_log_count = malformed_metric_log_count = 0
+    terminal_failure_run_count = disabled_guard_log_count = monitoring_skipped_count = malformed_metric_log_count = 0
     for entry in logs:
         if not isinstance(entry, dict):
             raise ValueError("Render application log entry is invalid")
         message = str(entry.get("message") or entry.get("text") or "")
         if "media recovery disabled:" in message:
             disabled_guard_log_count += 1
+        if "media recovery monitoring skipped:" in message:
+            monitoring_skipped_count += 1
         if "media recovery:" not in message:
             continue
         import re
@@ -302,11 +304,12 @@ def summarize_render_media_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
         if failures:
             terminal_failure_run_count += 1
     return {
-        "healthy": poll_error_run_count == 0 and terminal_failure_run_count == 0 and malformed_metric_log_count == 0,
+        "healthy": poll_error_run_count == 0 and terminal_failure_run_count == 0 and monitoring_skipped_count == 0 and malformed_metric_log_count == 0,
         "poll_error_run_count": poll_error_run_count,
         "poll_error_total": poll_error_total,
         "terminal_failure_run_count": terminal_failure_run_count,
         "disabled_guard_log_count": disabled_guard_log_count,
+        "monitoring_skipped_count": monitoring_skipped_count,
         "malformed_metric_log_count": malformed_metric_log_count,
     }
 
@@ -457,6 +460,7 @@ def main() -> int:
                 f"poll_error_runs={log_metrics['poll_error_run_count']} "
                 f"poll_error_total={log_metrics['poll_error_total']} "
                 f"terminal_failure_runs={log_metrics['terminal_failure_run_count']} "
+                f"monitoring_skipped={log_metrics['monitoring_skipped_count']} "
                 f"missed_run_status={event_metrics['missed_run_status']}"
             )
             if not render_health["healthy"]:
@@ -470,6 +474,7 @@ def main() -> int:
                         f"poll_error_runs={log_metrics['poll_error_run_count']}; "
                         f"poll_error_total={log_metrics['poll_error_total']}; "
                         f"terminal_failure_runs={log_metrics['terminal_failure_run_count']}; "
+                        f"monitoring_skipped={log_metrics['monitoring_skipped_count']}; "
                         f"malformed_metric_logs={log_metrics['malformed_metric_log_count']}"
                     ),
                     "url": "",
