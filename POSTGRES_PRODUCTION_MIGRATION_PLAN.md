@@ -100,7 +100,7 @@ Read-only audit target: Neon project `Binance-bot-production`, non-default branc
 5. Confirm Neon PITR retention and select a named restore point. Create a production-derived disposable branch from that point and rehearse the complete migration set there.
 6. Perform a restore drill from the selected restore point and verify application-level reads, publication receipts, media intent/receipt invariants, event lifecycle and on-chain checkpoints.
 7. Measure lock duration and migration runtime on the production-derived clone. Confirm maintenance window, `lock_timeout`, `statement_timeout`, application quiescence and rollback/forward-fix operator.
-8. Verify the proxy-to-PostgreSQL backend TLS boundary independently; client-to-proxy `verify-full` is not proof of backend encryption.
+8. Accept Neon's published platform-level TLS attestation only as vendor assurance for network traffic; do not infer a separately observable TLS session from PostgreSQL `pg_stat_ssl`. For a per-hop proxy-to-compute claim, retain a written Neon Support / Trust Center confirmation identifying the proxy-to-compute transport protection and its TLS version (or explicitly document that Neon does not expose this boundary to customers).
 9. Capture a before-state snapshot: migration ledger/checksums, schema inventory, table/sequence owners and grants, key encrypted-ticket inventory, and relevant row counts.
 
 ## 5. Execution sequence (only after approvals)
@@ -124,7 +124,7 @@ Read-only audit target: Neon project `Binance-bot-production`, non-default branc
 
 ## 7. Go/no-go gates
 
-**NO-GO until all are evidenced:** exact production target approval; migration and runtime role separation; complete privilege matrix; clean migration ledger reconciliation or accepted historical baseline; PITR/restore drill; lock/downtime plan; rollback/forward-fix plan; migration operator; independent backend-TLS evidence; postflight integration acceptance.
+**NO-GO until all are evidenced:** exact production target approval; migration and runtime role separation; complete privilege matrix; clean migration ledger reconciliation or accepted historical baseline; PITR/restore drill; lock/downtime plan; rollback/forward-fix plan; migration operator; Neon vendor-attested in-transit encryption evidence and documented proxy-termination boundary; postflight integration acceptance.
 
 The existing disposable PostgreSQL acceptance (16 publication/media tests under `sslmode=verify-full` and `channel_binding=require`) is useful evidence but does not close production approval, production migration, live media upload or Square publication gates.
 

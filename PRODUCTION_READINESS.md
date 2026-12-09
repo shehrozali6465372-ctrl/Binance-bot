@@ -231,3 +231,26 @@ PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness,
 
 The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership (grantor `cloud_admin`, ADMIN OPTION true) remains unresolved. Neon administrator intervention is required. Production migrations, privilege handoff, Render recovery enablement, live media upload, live Binance provider activity and Square publishing remain blocked until their individual acceptance evidence and approvals are complete.
 
+
+
+## 2026-12-10 — Blocker #6 Neon transport-encryption evidence reconciliation
+
+**Disposition: PARTIAL — application/client transport controls PASS; Neon platform-level in-transit encryption is vendor-attested; per-hop proxy-to-compute details still require written provider confirmation.** Do not claim independent packet-level verification of the proxy-to-compute hop.
+
+### Verified application-side controls
+
+- Repository connection guards require `sslmode=verify-full` and, for production migration, media recovery and backup targets, `channel_binding=require`; they reject weaker SSL modes and verify the actual libpq client connection has TLS active. Relevant guards: `scripts/audit_onchain_postgres_roles.py`, `layer1/publication_postgres_production.py`, `scripts/recover_media_upload_tickets.py`, and `scripts/backup_postgres_to_b2.py`.
+- Existing tests cover rejection of weaker TLS modes, missing channel binding, host/database mismatches and inactive client TLS. This proves the application-to-Neon-proxy boundary when the guarded connection path is used; it does not instrument Neon internal network hops.
+
+### Neon-published provider evidence
+
+- Neon Security & Compliance states that TLS 1.2+ is enforced for data transmitted over public and private networks, and that stored data is encrypted using AES-256: https://neon.com/security (checked 2026-12-10). This is a provider-level security attestation, not a customer-run packet capture or a project-specific configuration readback.
+- Neon’s HIPAA architecture guide states that all network communications to the database require TLS 1.2 or higher: https://neon.com/guides/hipaa-compliant-applications (last updated 2026-11-24). It is corroborating platform documentation; this Binance project is not being represented as HIPAA-enabled or HIPAA-compliant.
+- Neon’s secure-connection documentation (last updated 2026-12-09) explicitly says its proxy terminates SSL/TLS for direct and pooled connections. PostgreSQL on the compute sees a connection from the proxy, so `pg_stat_ssl` can report `ssl=false`; Neon says this does not mean the client connection was unencrypted. It directs customers to verify TLS at the client using `\conninfo` and `sslmode=verify-full`: https://neon.com/docs/connect/connect-securely.
+- A fresh read-only query on 2026-12-10 against project `withered-cherry-74978567`, production branch `br-dry-sun-azrjwevu`, database `binance_publisher_production`, returned `pg_stat_ssl.ssl=false` for the current backend session. This matches Neon’s documented proxy-termination behavior and is not evidence of a plaintext client connection. The query did not and cannot reveal the encryption state of Neon’s internal proxy-to-compute network hop.
+
+### Exact remaining evidence needed
+
+Request written confirmation from Neon Support / Trust Center for the production project’s proxy-to-compute transport boundary: whether that hop is encrypted in transit, the minimum protocol/version, and whether the published TLS 1.2+ statement explicitly covers that internal hop. If Neon confirms the platform-level control, attach the response and close the provider-attestation portion. If Neon does not expose per-hop details, record that limitation as a vendor-managed control and obtain the project owner’s risk acceptance; do not manufacture a direct TLS test or interpret `pg_stat_ssl.ssl=false` as proof either way.
+
+**No production database settings, role grants, migrations, secrets, Render services or deployments were changed.** The current client-side TLS guards remain strict; no weakening of `verify-full` or channel binding is permitted.
