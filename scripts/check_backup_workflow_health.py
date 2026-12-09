@@ -255,7 +255,7 @@ def summarize_render_cron_events(
         completed.append(timestamp)
         if status == "successful":
             successful += 1
-        elif status == "failed":
+        elif status in {"failed", "unsuccessful"}:
             failed += 1
         elif status == "canceled":
             canceled += 1
@@ -331,7 +331,7 @@ def collect_render_media_health(
     event_url = (
         f"{root}/services/{encoded_id}/events?"
         + urllib.parse.urlencode([
-            ("type", "cron_job_run_ended,cron_job_run_started"),
+            ("type", "cron_job_run_ended"),
             ("limit", "100"),
             ("startTime", start),
         ])
@@ -345,6 +345,7 @@ def collect_render_media_health(
             ("type", "app"),
             ("limit", "100"),
             ("direction", "backward"),
+            ("text", "media recovery"),
         ])
     )
     event_payload = _render_get(event_url, token)
