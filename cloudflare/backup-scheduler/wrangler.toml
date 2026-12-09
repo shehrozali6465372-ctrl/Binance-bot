@@ -11,3 +11,11 @@ GITHUB_DEFAULT_BRANCH = "main"
 
 [triggers]
 crons = ["*/15 * * * *"]
+
+[[durable_objects.bindings]]
+name = "BACKUP_DISPATCH_LOCK"
+class_name = "BackupDispatchLock"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BackupDispatchLock"]
