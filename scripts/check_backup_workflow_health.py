@@ -253,7 +253,7 @@ def summarize_render_cron_events(
             raise ValueError("Render Cron event details are invalid")
         status = details.get("status")
         completed.append(timestamp)
-        if status == "successful":
+        if status in {"successful", "succeeded"}:
             successful += 1
         elif status in {"failed", "unsuccessful"}:
             failed += 1
