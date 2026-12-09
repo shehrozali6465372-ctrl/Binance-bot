@@ -238,9 +238,8 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 GitHub main-branch protection was enabled and read back successfully after the preceding unprotected-branch observation.
 
 - `main.protected=true`.
-- Strict required status checks: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, `mocked-announcement-tests`, `mocked-safety-tests`, `postgres-security-integration`, `pull-request-safety`, `python-layer1-tests`, and `run-agent`.
-- One approving PR review required; stale approvals dismissed; conversation resolution required.
-- Admin enforcement enabled; force pushes and branch deletion disabled.
+- Strict required status checks verified from the current `main` branch metadata: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`.
+- The connected GitHub readback used for this checkpoint does not expose the full review, admin-enforcement, force-push, or deletion settings; those settings are not claimed as independently verified here.
 - This closes Blocker #21's branch-protection configuration evidence. Future PRs require an independent reviewer; arrange an eligible reviewer before the next merge.
 - This documentation update is on a separate PR because direct pushes to protected `main` are now blocked by design.
 
@@ -250,7 +249,7 @@ Overall production verdict remains **NO-GO**; branch protection does not close N
 ### Additional blocker closure reconciliation — 9 December 2026
 
 - **#7 VERIFIED CLOSED for isolated PostgreSQL integration acceptance:** the final PR #41 hosted Phase 1 Safety Tests included the isolated PostgreSQL integration acceptance and PostgreSQL security integration jobs; both were part of the four successful hosted workflows. This closes the isolated test-acceptance requirement only, not production database acceptance or production migration.
-- **#20 VERIFIED CLOSED:** hosted PR CI is active and enforced for changes targeting canonical `main`. All eight required check contexts are configured as strict required status checks and the four PR #41 workflows completed successfully.
+- **#20 VERIFIED CLOSED for baseline required CI enforcement:** hosted PR CI is active and the three currently configured required contexts are strict on canonical `main`. Code-path-specific workflows must still be checked when their paths change; this does not mean all specialized workflows are required for documentation-only changes.
 - **#21 VERIFIED CLOSED:** main branch protection is enabled as recorded above.
 - **#22 PARTIAL:** PR #41 and PR #53 are merged to main, and future promotion is protected by PR/CI/review rules. The new docs checkpoint PR #54 remains Draft pending independent review; do not claim the full release process complete until the reviewed promotion is merged.
 - **#23 OPEN:** final release SHA/deployment reconciliation and rollback readiness remain unaccepted.
