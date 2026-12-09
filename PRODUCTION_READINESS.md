@@ -189,3 +189,34 @@ The first real PostgreSQL CI run exposed a missing worker `SELECT(content_hash)`
 - PB-5 Neon provider-granted membership remains on the stop list: `binance_publisher_owner` is a member of `binance_publisher_migrator`, grantor `cloud_admin`, ADMIN OPTION true. Neon Support must remove only this membership and verify the postcondition. Do not repeat ordinary REVOKE or try `SET ROLE neon_superuser`.
 - PR #41 remains OPEN / DRAFT / UNMERGED / mergeable=false against stale base `dbf446f62e9763145ad2b1322df1e319b7fe9f9f`; current `main` advanced with PR #53. Do not merge until safely reconciled and all checks rerun.
 - Production migrations, role/grant changes, deployment, worker/recovery activation, and Square publishing remain NOT AUTHORIZED / NOT PERFORMED. Overall production verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+## 2026-12-09 continuation — verified repository and test reconciliation
+
+This addendum supersedes earlier PR-state and local-test statements above where they conflict with the evidence below. Overall production verdict remains **NO-GO**.
+
+### Repository integration
+
+- PR #41 (`fix/blocker3-prod-migration-gate`) is **MERGED** into `main` at `7283250f143fb9a4fac30a20438a097b93bd056d` (2026-12-09 07:05:47 UTC). Its head was `8f9dcdc8e38bba0594e25626fa5af10edd17873e`.
+- PR #53 (`fix/backup-monitor-schedule-delay-tdd`) is **MERGED** into `main` at `7757c084ca734072a382e0643dd982708d9bd612` (2026-12-09 00:30:31 UTC).
+- PR #56 (`fix/backup-fallback-scheduler-hardened-2026-12-09`) remains OPEN / DRAFT at head `2a7cd90ba738ac30da44e7f517aa044358ab90b9`. Four hosted workflows at that head were observed successful. It remains unmerged pending independent review; CI success is not operational backup acceptance.
+- Current GitHub branch metadata reports `main.protected=true`. The GitHub branch-protection detail endpoint returned 403 to the available integration, and the repository rulesets endpoint returned an empty list. Therefore the branch is reported protected by branch metadata, but the exact required-review/check configuration could not be independently read through this integration. Do not claim that a ruleset exists.
+- The repository's earlier statements that PR #41 and PR #53 are open/unmerged are stale and superseded by this addendum.
+
+### Local test evidence on merged PR #41 head
+
+On the exact PR #41 head `8f9dcdc8e38bba0594e25626fa5af10edd17873e`, the complete repository suite was rerun in the existing isolated Python environment:
+
+- **1,991 tests ran; 1,991 passed; 105 skipped; 0 failures/errors** (185.813 seconds).
+- Skips requiring `TEST_POSTGRES_DSN` remain unexecuted; this run is not disposable-PostgreSQL integration acceptance and is not a production database test.
+- Focused production migration-profile tests: 29/29 passed.
+- Focused PostgreSQL role-audit tests: 20/20 passed.
+- Media-recovery runtime contract tests: 2/2 passed.
+- `compileall` and `git diff --check`: passed.
+
+### Production gates unchanged
+
+- PB-5 remains OPEN. A fresh read-only Neon query still shows `binance_publisher_owner` as a member of `binance_publisher_migrator`, granted by `cloud_admin`, with `ADMIN OPTION=true`, `INHERIT=false`, and `SET=false`. The provider administrator must remove this exact provider-granted membership and confirm the postcondition. Do not retry the ineffective customer-role REVOKE or assume `neon_superuser`.
+- PB-2 remains OPEN. A full isolated restore of the 2026-12-06 backup is documented as successful, but it does not prove restoration of a newer backup, ≤1-hour RPO, ≤4-hour end-to-end RTO, PITR/WAL continuity, actual aged-object expiry, or scheduled alert email delivery/acknowledgement. Earlier backup scheduler and watchdog run records must not be treated as proof of those separate acceptance criteria.
+- No production migration, privilege change, credential update, Render deployment/configuration change, recovery activation, live provider acceptance, or Square publication was performed in this continuation.
+
+**Stop rule:** keep production migration, deployment, worker/recovery activation, and Square publishing disabled until PB-2/PB-5 and the remaining live operational acceptance gates are closed with fresh evidence.
