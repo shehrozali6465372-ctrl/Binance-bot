@@ -131,8 +131,14 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
             ["rclone", "cat", marker_remote], check=True, env=env,
             capture_output=True, text=True,
         ).stdout.strip()
-        if not existing_filename or not existing_filename.startswith("binance_publisher_production-") or not existing_filename.endswith(".dump.age"):
+        if not existing_filename or not existing_filename.startswith(f"binance_publisher_production-{slot_date}T") or not existing_filename.endswith(".dump.age"):
             raise ValueError("verified backup slot marker contains an invalid filename")
+        existing_objects = subprocess.run(
+            ["rclone", "lsf", remote_dir, "--files-only", "--include", existing_filename],
+            check=True, env=env, capture_output=True, text=True,
+        ).stdout.splitlines()
+        if existing_filename not in {line.strip() for line in existing_objects}:
+            raise ValueError("verified backup slot marker references a missing B2 object")
         return BackupRunResult(filename=existing_filename, slot_date=slot_date, uploaded=False)
 
     filename = build_backup_filename(current)
