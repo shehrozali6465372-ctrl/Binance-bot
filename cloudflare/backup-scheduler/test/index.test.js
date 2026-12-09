@@ -227,3 +227,18 @@ test("fails closed when pagination points outside the configured GitHub API orig
   }), /pagination URL is outside the configured GitHub workflow-runs endpoint/);
   assert.equal(dispatches, 0);
 });
+
+
+test("rejects an untrusted GitHub API origin before sending the token", async () => {
+  let calls = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env: { ...env, GITHUB_API_URL: "https://attacker.invalid" },
+      scheduledTime,
+      now: Date.parse("2026-12-08T04:05:00.000Z"),
+      fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
+    }),
+    /GITHUB_API_URL must use the official GitHub API origin/,
+  );
+  assert.equal(calls, 0);
+});
