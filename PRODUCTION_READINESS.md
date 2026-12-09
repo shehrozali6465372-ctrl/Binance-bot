@@ -59,6 +59,31 @@ The rehearsal mirrored the repository's directory-scoped transaction/advisory-lo
 
 **No production GO has been granted.** A successful code merge or disposable rehearsal is not production activation.
 
+
+## 2026-12-09 continuation — explicit stop-list reconciliation
+
+### PB-5 — Neon owner-to-migrator membership (OPEN; provider support required)
+
+Production target remains project `withered-cherry-74978567`, branch `production` (`br-dry-sun-azrjwevu`), database `binance_publisher_production`.
+
+Read-only role-membership audit found this exact provider-granted membership:
+
+- Member: `binance_publisher_owner`
+- Granted role: `binance_publisher_migrator`
+- Grantor: `cloud_admin`
+- `ADMIN OPTION=true`, `INHERIT=false`, `SET=false`
+
+This is a stop-list item, not a completed remediation. The guarded SQL remediation attempt rolled back with SQLSTATE `P0001`; ordinary customer-role REVOKE did not remove the provider-granted membership. Do not repeat that ineffective REVOKE or attempt to assume `neon_superuser`. Neon Support must remove only this exact membership and confirm the postcondition. Preserve all other role memberships, ownership, grants, schema and data. No production mutation was performed.
+
+### PR / code integration status at this checkpoint
+
+- PR #53 (`fix/backup-monitor-schedule-delay-tdd`) remains OPEN / DRAFT / UNMERGED; mergeable=true. The delayed-schedule code and tests are present on the PR branch. Keep it unmerged until the required independent Phase 1 safety/review gate is satisfied and post-merge scheduled evidence can be collected.
+- PR #41 (`fix/blocker3-prod-migration-gate`) remains OPEN / DRAFT / UNMERGED; mergeable=false and based on a stale main SHA. Its migration/preflight work is not production-applied. Reconcile it against current main before review; do not merge a conflicted branch.
+- PB-2 remains OPEN: restore the newest backup independently, prove PITR/WAL continuity and RPO/RTO, observe actual aged-object lifecycle expiry, and verify scheduled monitoring/alert delivery after the monitoring fix reaches main.
+- PB-5 remains OPEN: production migration/ACL/role handoff is not authorized or complete. Any production migration requires an explicit maintenance/change window and a fresh target/backup preflight after the provider-granted membership is resolved.
+
+**Stop rule:** do not perform production role changes, production migrations, deployment, worker activation or Square publishing while any required PB-2/PB-5 gate remains open. Overall verdict remains **NO-GO**.
+
 ---
 
 ## Historical assessment (2026-11-10; superseded)
@@ -149,3 +174,11 @@ The first real PostgreSQL CI run exposed a missing worker `SELECT(content_hash)`
 - Verification after adding the workflow: YAML parse passed; `npm ci --omit=dev` installed 48 packages with 0 vulnerabilities; full Node suite passed 42 tests with 1 expected PostgreSQL integration skip locally; Python Layer 1 suite passed 65/65 and compileall passed; `git diff --check` passed. GitHub Actions push run `42834842465` and PR run `42834856446` both completed SUCCESS on this commit; all three jobs passed in each run, including the disposable PostgreSQL 16 migration/role/TLS integration. The new schedule itself was not dispatched; an actual manual CMS run remains pending.
 - **Operational limitation:** this is a bounded WebSocket push-stream window, not REST polling. A one-minute target gap remains between four-minute sessions, in addition to GitHub schedule delay/drop risk. The CMS stream has no verified historical replay guarantee, so announcements can be missed during gaps or missed runs. This is not certified continuous production ingestion.
 - **Activation blocker:** repository default branch is `main`; GitHub scheduled workflows run only from the default branch. PR #2 currently targets `layer-1/completion-hardening`, not `main`; merging that PR into its current base alone will NOT activate the schedule. The workflow must separately reach `main` through an explicitly approved integration path. PR #2 remains Draft/open/unmerged. No PR-base change, merge, deployment, manual dispatch, secret configuration, live CMS connection, or Square post occurred.
+
+
+### 2026-12-09 — Render recovery/CMS service recheck
+
+- In the confirmed `3rd render 3500` workspace, `binance-media-upload-recovery` remains on `work/module9-continuation-local`, auto-deploy OFF, scheduled `*/15 * * * *`, not suspended. The 9-Dec 00:15:17 UTC run completed successfully at 00:15:41 UTC; application log explicitly reported `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. This confirms the disabled-path smoke only; recovery remains disabled and Blocker #15 is not closed.
+- `binance-cms-announcement-worker` remains on `feature/binance-cms-announcement-worker`, auto-deploy ON, Free plan, public IP allowlist `0.0.0.0/0`, and no configured health-check path. This is not a production-suitable/accepted worker deployment. No service configuration was changed.
+- Direct Render env-name inspection showed only `MEDIA_RECOVERY_ENABLED` on the recovery Cron; CMS worker direct names included the Binance API key/secret names, CMS receipt keyring/trust names, `DATABASE_URL`, and `PUBLIC_SERVICE_URL`. Values were not read. Linked environment-group variables are not included in that API response, so absence from all effective config is not established. Blocker #11 remains NOT VERIFIED pending full effective-config and custody verification.
+- PR #53 latest head `c10b949af4a49c7a1a5e19b36b9406b03ffc157d` has all four PR workflows successful: Auto Poster, Phase 1 Safety Tests (mocked safety + isolated PostgreSQL), CMS worker tests (PostgreSQL security + Python Layer 1 + mocked announcement), and Module 9 Safe Validation. This is hosted CI only, not production recovery or backup-RPO acceptance. PR remains Draft/unmerged pending review and remaining PB-2 gates.

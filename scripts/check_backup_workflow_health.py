@@ -166,7 +166,12 @@ def collect_health(
     *,
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Check expected schedule slots for backup, freshness and watchdog workflows."""
+    """Check recent scheduled executions, tolerating scheduler dispatch delays.
+
+    GitHub Actions cron dispatch is best-effort rather than an exact-time SLA.
+    Evaluate successful completion and maximum run age instead of requiring a
+    run to fall inside an arbitrary two-hour wall-clock slot.
+    """
     root = api_url.rstrip("/")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     workflows = _github_get(
@@ -185,16 +190,7 @@ def collect_health(
                 f"?event=schedule&per_page=100",
                 token,
             ).get("workflow_runs", [])
-            schedule = SCHEDULES[filename]
-            health = evaluate_expected_slots(
-                runs,
-                now=current,
-                slots=schedule["slots"],
-                grace_hours=schedule["grace_hours"],
-                enforcement_start_utc=schedule["enforcement_start_utc"],
-            )
-            if health["healthy"] and health["checked_slots"] > 0:
-                health = evaluate_latest_run(runs, now=current, max_age_hours=max_age)
+            health = evaluate_latest_run(runs, now=current, max_age_hours=max_age)
         results.append({"workflow": filename, **health})
     return results
 
