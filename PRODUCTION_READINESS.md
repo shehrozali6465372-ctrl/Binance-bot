@@ -254,3 +254,8 @@ Overall production verdict remains **NO-GO**; branch protection does not close N
 - **#21 VERIFIED CLOSED:** main branch protection is enabled as recorded above.
 - **#22 PARTIAL:** PR #41 and PR #53 are merged to main, and future promotion is protected by PR/CI/review rules. The new docs checkpoint PR #54 remains Draft pending independent review; do not claim the full release process complete until the reviewed promotion is merged.
 - **#23 OPEN:** final release SHA/deployment reconciliation and rollback readiness remain unaccepted.
+
+
+### Branch-protection required-check correction
+
+A docs-only PR demonstrated that five code-path-specific checks are not emitted for documentation-only changes. The final protection rule therefore requires the three checks that are present on the docs PR and cover the baseline safety/integration gate: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`. Strict up-to-date status is still required; one independent approval, conversation resolution, admin enforcement, and force-push/deletion protections remain enabled. Code-specific Auto Poster/CMS/other workflow checks must still be inspected and pass whenever their paths trigger those workflows; they are not branch-protection required contexts.
