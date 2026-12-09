@@ -338,3 +338,18 @@ Exact observed settings:
 - `require_code_owner_reviews=false` and `require_last_push_approval=false`.
 
 This closes the previously unverified conversation-resolution, force-push and deletion evidence gaps for Blocker #21. It does not grant any PR an approval, does not bypass branch protection, and does not close independent production gates. Blocker #21 remains **VERIFIED CLOSED** for the configured branch-protection controls; PRs still require their own eligible independent approval and required CI.
+
+## 2026-12-10 03:45 PKT — backup, secret-name and Neon stop-list recheck
+
+Read-only GitHub Actions history at 2026-12-09 22:45 UTC / 2026-12-10 03:45 PKT:
+
+- Daily encrypted backup workflow `441503108`: latest scheduled run `48359264059`, created 2026-12-09 17:14:58 UTC, completed SUCCESS. Its `Read-only encrypted off-site backup` job and `Create encrypted backup and upload to private B2 bucket` step succeeded. The trusted script runs `pg_dump`, Age encryption, `rclone copyto`, then `rclone check`; it writes the per-day completion marker only after the object check succeeds. This is workflow-step evidence, not an independent B2 metadata readback or restore.
+- Freshness monitor `442927671`: latest scheduled run `48399850263`, created 2026-12-09 20:37:44 UTC, completed SUCCESS.
+- Backup watchdog `443455756`: latest scheduled run `48348915357`, created 2026-12-09 16:25:50 UTC, completed SUCCESS. No 21:11 UTC scheduled watchdog run was present in the readback at 22:45 UTC. This is a missing scheduled invocation; its cause is not established. The next configured watchdog slot is 10-Dec 03:11 UTC.
+- At readback time, the next freshness-monitor slot (23:07 UTC) and next daily-backup slot (10-Dec 03:30 UTC) had not yet become due.
+
+Repository Actions secret-name inventory (names only; no values read) includes `B2_APPLICATION_KEY`, `B2_APPLICATION_KEY_ID`, `BACKUP_POSTGRES_DSN`, `ALERT_EMAIL_TO`, `ALERT_SMTP_USERNAME`, and `ALERT_SMTP_PASSWORD`. **`RENDER_API_KEY` is absent** from repository-level Actions secrets. PR #57's live Render watchdog therefore cannot authenticate in GitHub Actions until an owner provisions a read-only Render API key and adds that secret. No key was created, read, or changed.
+
+A read-only query against the production Neon database reconfirmed the exact membership: `binance_publisher_owner` → `binance_publisher_migrator`, grantor `cloud_admin`, `ADMIN OPTION=true`, `INHERIT=false`, `SET=false`. PB-5 remains provider-admin/support required; no REVOKE or production role mutation was attempted.
+
+**PB-2 remains OPEN:** workflow success is not proof of an independently inspected B2 object, newest-backup restore, measured RTO, PITR/WAL continuity, RPO compliance, actual aged-object expiry, alert delivery, or operator acknowledgement. The 21:11 watchdog schedule miss also needs follow-up. Overall production remains **NO-GO**.

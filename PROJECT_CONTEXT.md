@@ -9620,3 +9620,15 @@ The final strict required-check set is the three contexts present on documentati
 - Blocker #21 is **VERIFIED CLOSED** for the branch-protection control set. This does not approve or merge PRs and does not close production-readiness gates.
 - Current PRs remain subject to one eligible independent approval, required checks, and resolved review conversations. No bypass, force push, branch deletion, production migration, deployment, recovery activation, or publishing was performed.
 - Overall production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**; PB-2 backup/restore/alert acceptance and PB-5 Neon provider-granted role membership remain open.
+
+
+# 2026-12-10 03:45 PKT — operational continuation recheck
+
+- Daily encrypted backup: scheduled workflow run `48359264059`, 9-Dec 17:14:58 UTC, SUCCESS; the backup step completed. The code performs `pg_dump` → Age encryption → B2 `rclone copyto` → `rclone check`, then writes the completion marker. This is successful workflow-step evidence, not a separate B2 object metadata readback or restore proof.
+- Freshness monitor: scheduled run `48399850263`, 9-Dec 20:37:44 UTC, SUCCESS.
+- Backup watchdog: scheduled run `48348915357`, 9-Dec 16:25:50 UTC, SUCCESS. The expected 9-Dec 21:11 UTC scheduled invocation was absent from run history as of 22:45 UTC. Cause not established; next scheduled slot is 10-Dec 03:11 UTC. The next freshness slot 23:07 UTC and next daily backup 10-Dec 03:30 UTC were not yet due at readback time.
+- GitHub Actions repository secret-name inventory was read without retrieving values. B2 credentials, backup DSN, and SMTP secret names are present. **`RENDER_API_KEY` is absent**, so PR #57's live Render API monitor cannot authenticate after merge until a read-only Render key is added to Actions secrets. No secret values were read or modified.
+- Read-only Neon production query reconfirmed `binance_publisher_owner` membership in `binance_publisher_migrator`, grantor `cloud_admin`, `ADMIN OPTION=true`, `INHERIT=false`, `SET=false`. PB-5 remains support/admin required; no production role changes.
+- PB-2 remains OPEN for direct B2 object metadata/freshness, newest-backup independent restore, measured RTO, PITR/WAL continuity/RPO, real retention expiry, confirmed email delivery/acknowledgement, and scheduled-run reliability. Do not treat workflow SUCCESS as full backup acceptance.
+- PR #54 latest docs head is `3379dc47cfeae475c8e9f0a84deeecc11ff83d6b`; PR #56 latest code head is `6c44a1b835c7ca4994411292eefcfc1a058a8afb`; PR #57 latest code head is `65d528e3d37c85353b6aafde7d582d655dd49cae`. All six active PRs #54, #56–#60 remain OPEN / UNMERGED pending one eligible independent approval despite green required checks.
+- Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No migration, deployment, recovery activation, live media upload, provider call, or Square publication occurred.
