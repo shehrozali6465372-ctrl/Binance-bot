@@ -311,3 +311,10 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 - **Blocker #20 — hosted CI acceptance: PASS for canonical-main CI evidence.** Current default branch `main` is at `5fd02674dedcbb4ab3fdcdcc133adac5253a20a1`. GitHub Actions push run `48249208065` on that exact SHA completed successfully: mocked safety suite **1,991 tests, 0 failures, 105 skipped**; isolated PostgreSQL integration **226 tests, 0 failures**. This verifies hosted CI on canonical main; it does not close live production DB/provider acceptance.
 - **Blocker #21 — branch protection/rulesets: PARTIAL / NOT FULLY VERIFIED.** GitHub branch metadata says `main.protected=true`, but the detailed protection endpoint returns 403 `Resource not accessible by integration`. Required-check names, review requirements, and bypass rules are still unverified.
 - **Blocker #22 — release promotion: PARTIAL.** PR #27 was merged to main on 7 Dec 2026 at `9121b1b6eb0cc65fbbdd0ad4dbf16ec1ffa1aaab`. The GitHub review list returned no submitted reviews for PR #27, so a PR merge is verified but independent review evidence is not. Do not mark the complete reviewed-promotion requirement PASS without review-policy evidence.
+
+
+## Blocker #18 — existing email configuration observation (9 Dec)
+
+- Read-only inspection of scheduled watchdog run `48203420067` shows the GitHub Actions environment supplied masked `ALERT_SMTP_USERNAME`, `ALERT_SMTP_PASSWORD`, and `ALERT_EMAIL_TO` values. Their values were not read.
+- That run reported the backup watchdog itself healthy and did not send an alert, so it does **not** prove SMTP delivery. It also does not identify the recipient as the accountable Render recovery operator or establish an acknowledgement path.
+- PR #57 reuses the existing watchdog email sender for Render API failures and monitoring-skipped conditions. Blocker #18 remains OPEN until the owner identifies the accountable operator, confirms the intended destination, and authorizes a test delivery plus acknowledgement.
