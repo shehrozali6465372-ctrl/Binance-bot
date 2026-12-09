@@ -278,3 +278,23 @@ test("fails closed when GitHub omits pagination despite reporting additional mat
   }), /GitHub workflow run history pagination is incomplete/);
   assert.equal(dispatches, 0);
 });
+
+test("fails closed at the 1,000-result history ceiling even when GitHub omits a next link", async () => {
+  let dispatches = 0;
+  await assert.rejects(runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T04:05:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({
+        total_count: 1000,
+        workflow_runs: Array.from({ length: 1000 }, () => ({ head_branch: "other", created_at: "2026-12-08T03:31:00Z" })),
+      });
+    },
+  }), /GitHub workflow run history reached the safe pagination cap/);
+  assert.equal(dispatches, 0);
+});
