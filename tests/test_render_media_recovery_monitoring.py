@@ -93,7 +93,7 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
 
         with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
             result = collect_render_media_health(
-                "crn-example", "render-token", "https://api.render.com/v1",
+                "crn-example", "render-token", "https://api.render.com/v1", owner_id="tea-db8u854s728c73b3pr60",
                 now=datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc), window_hours=24,
             )
 
@@ -102,6 +102,7 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
         self.assertTrue(all(url.startswith("https://api.render.com/v1/") for url in calls))
         self.assertTrue(all("POST" not in url and "trigger" not in url for url in calls))
         self.assertTrue(any("text=media+recovery" in url for url in calls))
+        self.assertTrue(all("ownerId=tea-db8u854s728c73b3pr60" in url for url in calls if "/logs?" in url))
 
 
 if __name__ == "__main__":
@@ -114,6 +115,7 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
 
         workflow = Path(".github/workflows/backup-workflow-health-alert.yml").read_text()
         self.assertIn("RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}", workflow)
+        self.assertIn("RENDER_OWNER_ID: tea-db8u854s728c73b3pr60", workflow)
         self.assertIn("RENDER_MEDIA_RECOVERY_SERVICE_ID: crn-dc67756c6qcc73bao9gg", workflow)
         self.assertIn("actions: read", workflow)
         self.assertIn("contents: read", workflow)
@@ -129,6 +131,7 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
             "GITHUB_REPOSITORY": "owner/repo",
             "GITHUB_TOKEN": "github-token",
             "RENDER_API_KEY": "render-token",
+            "RENDER_OWNER_ID": "tea-db8u854s728c73b3pr60",
             "RENDER_MEDIA_RECOVERY_SERVICE_ID": "crn-example",
         }
         with patch.dict(os.environ, env, clear=True), \
@@ -185,13 +188,14 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
 
         with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
             result = collect_render_media_health(
-                "crn-example", "render-token", "https://api.render.com/v1",
+                "crn-example", "render-token", "https://api.render.com/v1", owner_id="tea-db8u854s728c73b3pr60",
                 now=datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc), window_hours=24,
             )
 
         self.assertEqual(result["log_summary"]["poll_error_run_count"], 2)
         self.assertEqual(result["log_summary"]["poll_error_total"], 3)
         self.assertEqual(len([url for url in calls if "/logs?" in url]), 2)
+        self.assertTrue(all("ownerId=tea-db8u854s728c73b3pr60" in url for url in calls if "/logs?" in url))
 
     def test_render_health_collection_fails_closed_when_log_pagination_cursor_is_missing(self):
         from unittest.mock import patch
@@ -205,7 +209,7 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
         with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
             with self.assertRaisesRegex(ValueError, "pagination cursor"):
                 collect_render_media_health(
-                    "crn-example", "render-token", "https://api.render.com/v1",
+                    "crn-example", "render-token", "https://api.render.com/v1", owner_id="tea-db8u854s728c73b3pr60",
                     now=datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc), window_hours=24,
                 )
 

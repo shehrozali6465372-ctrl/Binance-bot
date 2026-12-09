@@ -319,12 +319,13 @@ def collect_render_media_health(
     token: str,
     api_url: str,
     *,
+    owner_id: str,
     now: datetime | None = None,
     window_hours: int = 24,
 ) -> dict[str, Any]:
     """Read Render Cron events and application logs for one bounded monitoring window."""
-    if not service_id or not token:
-        raise ValueError("Render service ID and API token are required")
+    if not service_id or not token or not owner_id:
+        raise ValueError("Render service ID, API token, and workspace owner ID are required")
     if not 1 <= window_hours <= 168:
         raise ValueError("Render monitoring window must be between 1 and 168 hours")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -342,6 +343,7 @@ def collect_render_media_health(
     logs_url = (
         f"{root}/logs?"
         + urllib.parse.urlencode([
+            ("ownerId", owner_id),
             ("resource", service_id),
             ("startTime", start),
             ("endTime", current.isoformat().replace("+00:00", "Z")),
@@ -367,6 +369,7 @@ def collect_render_media_health(
         page_url = (
             f"{root}/logs?"
             + urllib.parse.urlencode([
+                ("ownerId", owner_id),
                 ("resource", service_id),
                 ("startTime", next_start),
                 ("endTime", next_end),
@@ -434,11 +437,13 @@ def main() -> int:
 
     render_token = os.environ.get("RENDER_API_KEY", "").strip()
     render_service_id = os.environ.get("RENDER_MEDIA_RECOVERY_SERVICE_ID", "").strip()
-    if render_token and render_service_id:
+    render_owner_id = os.environ.get("RENDER_OWNER_ID", "").strip()
+    if render_token and render_service_id and render_owner_id:
         try:
             render_health = collect_render_media_health(
                 render_service_id, render_token,
                 os.environ.get("RENDER_API_URL", "https://api.render.com/v1"),
+                owner_id=render_owner_id,
             )
         except Exception as exc:
             results.append({
@@ -480,11 +485,11 @@ def main() -> int:
                     "url": "",
                 })
     else:
-        print("RENDER_MEDIA_MONITOR=NOT_CONFIGURED required=RENDER_API_KEY,RENDER_MEDIA_RECOVERY_SERVICE_ID")
+        print("RENDER_MEDIA_MONITOR=NOT_CONFIGURED required=RENDER_API_KEY,RENDER_MEDIA_RECOVERY_SERVICE_ID,RENDER_OWNER_ID")
         results.append({
             "workflow": "Render media recovery Cron",
             "healthy": False,
-            "reason": "Render monitoring configuration missing: RENDER_API_KEY or service ID is not configured",
+            "reason": "Render monitoring configuration missing: RENDER_API_KEY, service ID, or workspace owner ID is not configured",
             "url": "",
         })
 
