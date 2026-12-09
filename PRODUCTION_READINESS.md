@@ -231,3 +231,17 @@ PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness,
 
 The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership (grantor `cloud_admin`, ADMIN OPTION true) remains unresolved. Neon administrator intervention is required. Production migrations, privilege handoff, Render recovery enablement, live media upload, live Binance provider activity and Square publishing remain blocked until their individual acceptance evidence and approvals are complete.
 
+
+
+## 2026-12-09 — Blocker #21 branch protection verified CLOSED
+
+GitHub main-branch protection was enabled and read back successfully after the preceding unprotected-branch observation.
+
+- `main.protected=true`.
+- Strict required status checks: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, `mocked-announcement-tests`, `mocked-safety-tests`, `postgres-security-integration`, `pull-request-safety`, `python-layer1-tests`, and `run-agent`.
+- One approving PR review required; stale approvals dismissed; conversation resolution required.
+- Admin enforcement enabled; force pushes and branch deletion disabled.
+- This closes Blocker #21's branch-protection configuration evidence. Future PRs require an independent reviewer; arrange an eligible reviewer before the next merge.
+- This documentation update is on a separate PR because direct pushes to protected `main` are now blocked by design.
+
+Overall production verdict remains **NO-GO**; branch protection does not close Neon provider membership, backup recovery, production migration, key custody, or live acceptance gates.
