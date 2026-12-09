@@ -1,0 +1,107 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+
+
+class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc)
+
+    def test_render_event_summary_counts_failed_cancelled_and_successful_runs(self):
+        from scripts.check_backup_workflow_health import summarize_render_cron_events
+
+        events = [
+            {"timestamp": "2026-12-09T15:45:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}},
+            {"timestamp": "2026-12-09T15:30:00Z", "type": "cron_job_run_ended", "details": {"status": "failed"}},
+            {"timestamp": "2026-12-09T15:15:00Z", "type": "cron_job_run_ended", "details": {"status": "canceled"}},
+            {"timestamp": "2026-12-09T15:00:00Z", "type": "cron_job_run_started", "details": {}},
+        ]
+
+        result = summarize_render_cron_events(events, now=self.now)
+
+        self.assertEqual(result["completed_count"], 3)
+        self.assertEqual(result["successful_count"], 1)
+        self.assertEqual(result["failed_count"], 1)
+        self.assertEqual(result["canceled_count"], 1)
+        self.assertEqual(result["started_count"], 1)
+        self.assertEqual(result["latest_completed_at"], "2026-12-09T15:45:00+00:00")
+        self.assertFalse(result["healthy"])
+
+    def test_render_event_summary_fails_closed_on_unknown_completion_status(self):
+        from scripts.check_backup_workflow_health import summarize_render_cron_events
+
+        result = summarize_render_cron_events(
+            [{"timestamp": "2026-12-09T15:45:00Z", "type": "cron_job_run_ended", "details": {"status": "mystery"}}],
+            now=self.now,
+        )
+
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["unknown_status_count"], 1)
+
+    def test_render_event_summary_does_not_invent_missed_run_threshold(self):
+        from scripts.check_backup_workflow_health import summarize_render_cron_events
+
+        result = summarize_render_cron_events([], now=self.now)
+
+        self.assertTrue(result["healthy"])
+        self.assertIsNone(result["latest_completed_at"])
+        self.assertEqual(result["missed_run_status"], "NOT_EVALUATED_NO_APPROVED_GRACE")
+
+    def test_render_log_summary_counts_repeated_poll_errors_without_exposing_messages(self):
+        from scripts.check_backup_workflow_health import summarize_render_media_logs
+
+        logs = [
+            {"message": "media recovery: poll_errors=1 failed=0"},
+            {"message": "media recovery: poll_errors=2 failed=0"},
+            {"message": "media recovery disabled: MEDIA_RECOVERY_ENABLED is not true"},
+            {"message": "unrelated log"},
+        ]
+
+        result = summarize_render_media_logs(logs)
+
+        self.assertEqual(result["poll_error_run_count"], 2)
+        self.assertEqual(result["poll_error_total"], 3)
+        self.assertEqual(result["terminal_failure_run_count"], 0)
+        self.assertEqual(result["disabled_guard_log_count"], 1)
+        self.assertNotIn("messages", result)
+
+    def test_render_log_summary_counts_terminal_failures_and_malformed_metrics_safely(self):
+        from scripts.check_backup_workflow_health import summarize_render_media_logs
+
+        result = summarize_render_media_logs([
+            {"message": "media recovery: poll_errors=0 failed=1"},
+            {"message": "media recovery: poll_errors=unknown failed=0"},
+        ])
+
+        self.assertEqual(result["terminal_failure_run_count"], 1)
+        self.assertEqual(result["malformed_metric_log_count"], 1)
+        self.assertFalse(result["healthy"])
+
+    def test_render_health_collection_uses_only_read_endpoints_and_bounded_window(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        calls = []
+        def fake_get(url, token):
+            calls.append(url)
+            if "/events?" in url:
+                return {"events": [
+                    {"timestamp": "2026-12-09T15:45:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}}
+                ]}
+            if "/logs?" in url:
+                return {"logs": [{"message": "media recovery: poll_errors=0 failed=0"}]}
+            raise AssertionError(f"unexpected Render URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
+            result = collect_render_media_health(
+                "crn-example", "render-token", "https://api.render.com/v1",
+                now=self.now, window_hours=24,
+            )
+
+        self.assertTrue(result["healthy"])
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(url.startswith("https://api.render.com/v1/") for url in calls))
+        self.assertTrue(all("POST" not in url and "trigger" not in url for url in calls))
+
+
+if __name__ == "__main__":
+    unittest.main()
