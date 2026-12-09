@@ -195,6 +195,172 @@ def collect_health(
     return results
 
 
+
+def _render_get(url: str, token: str) -> dict[str, Any]:
+    """Read-only GET against Render's public API."""
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if isinstance(payload, list):
+        return {"items": payload}
+    if not isinstance(payload, dict):
+        raise ValueError("Render API returned an unexpected response")
+    return payload
+
+
+def _unwrap_render_items(payload: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    items = payload.get(key, payload.get("items", []))
+    if not isinstance(items, list):
+        raise ValueError(f"Render API {key} response is invalid")
+    unwrapped = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError(f"Render API {key} item is invalid")
+        value = item.get("event", item.get("log", item))
+        if not isinstance(value, dict):
+            raise ValueError(f"Render API {key} item payload is invalid")
+        unwrapped.append(value)
+    return unwrapped
+
+
+def summarize_render_cron_events(
+    events: list[dict[str, Any]], *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Summarize observed Render Cron runs without guessing a missed-run grace period."""
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    completed = []
+    started = 0
+    failed = canceled = successful = unknown = 0
+    for event in events:
+        if not isinstance(event, dict):
+            raise ValueError("Render Cron event is invalid")
+        event_type = event.get("type")
+        if event_type == "cron_job_run_started":
+            started += 1
+            continue
+        if event_type != "cron_job_run_ended":
+            continue
+        timestamp = _timestamp(str(event.get("timestamp", "")))
+        details = event.get("details") or {}
+        if not isinstance(details, dict):
+            raise ValueError("Render Cron event details are invalid")
+        status = details.get("status")
+        completed.append(timestamp)
+        if status == "successful":
+            successful += 1
+        elif status == "failed":
+            failed += 1
+        elif status == "canceled":
+            canceled += 1
+        else:
+            unknown += 1
+    latest = max(completed) if completed else None
+    return {
+        "healthy": failed == 0 and canceled == 0 and unknown == 0,
+        "completed_count": len(completed),
+        "successful_count": successful,
+        "failed_count": failed,
+        "canceled_count": canceled,
+        "started_count": started,
+        "unknown_status_count": unknown,
+        "latest_completed_at": latest.isoformat() if latest else None,
+        "latest_completed_age_seconds": max(0, int((current - latest).total_seconds())) if latest else None,
+        "missed_run_status": "NOT_EVALUATED_NO_APPROVED_GRACE",
+    }
+
+
+def summarize_render_media_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count recovery errors from log metrics while never returning raw log messages."""
+    poll_error_run_count = poll_error_total = 0
+    terminal_failure_run_count = disabled_guard_log_count = malformed_metric_log_count = 0
+    for entry in logs:
+        if not isinstance(entry, dict):
+            raise ValueError("Render application log entry is invalid")
+        message = str(entry.get("message") or entry.get("text") or "")
+        if "media recovery disabled:" in message:
+            disabled_guard_log_count += 1
+        if "media recovery:" not in message:
+            continue
+        import re
+        poll_match = re.search(r"\\bpoll_errors=(\\d+)\\b", message)
+        failed_match = re.search(r"\\bfailed=(\\d+)\\b", message)
+        if not poll_match or not failed_match:
+            malformed_metric_log_count += 1
+            continue
+        poll_errors = int(poll_match.group(1))
+        failures = int(failed_match.group(1))
+        if poll_errors:
+            poll_error_run_count += 1
+            poll_error_total += poll_errors
+        if failures:
+            terminal_failure_run_count += 1
+    return {
+        "healthy": terminal_failure_run_count == 0 and malformed_metric_log_count == 0,
+        "poll_error_run_count": poll_error_run_count,
+        "poll_error_total": poll_error_total,
+        "terminal_failure_run_count": terminal_failure_run_count,
+        "disabled_guard_log_count": disabled_guard_log_count,
+        "malformed_metric_log_count": malformed_metric_log_count,
+    }
+
+
+def collect_render_media_health(
+    service_id: str,
+    token: str,
+    api_url: str,
+    *,
+    now: datetime | None = None,
+    window_hours: int = 24,
+) -> dict[str, Any]:
+    """Read Render Cron events and application logs for one bounded monitoring window."""
+    if not service_id or not token:
+        raise ValueError("Render service ID and API token are required")
+    if not 1 <= window_hours <= 168:
+        raise ValueError("Render monitoring window must be between 1 and 168 hours")
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    start = (current - timedelta(hours=window_hours)).isoformat().replace("+00:00", "Z")
+    root = api_url.rstrip("/")
+    encoded_id = urllib.parse.quote(service_id, safe="")
+    event_url = (
+        f"{root}/services/{encoded_id}/events?"
+        + urllib.parse.urlencode([
+            ("type", "cron_job_run_ended"),
+            ("type", "cron_job_run_started"),
+            ("limit", "100"),
+            ("startTime", start),
+        ])
+    )
+    logs_url = (
+        f"{root}/logs?"
+        + urllib.parse.urlencode([
+            ("resource", service_id),
+            ("startTime", start),
+            ("endTime", current.isoformat().replace("+00:00", "Z")),
+            ("type", "app"),
+            ("limit", "100"),
+            ("direction", "backward"),
+        ])
+    )
+    event_payload = _render_get(event_url, token)
+    log_payload = _render_get(logs_url, token)
+    events = _unwrap_render_items(event_payload, "events")
+    logs = _unwrap_render_items(log_payload, "logs")
+    event_summary = summarize_render_cron_events(events, now=current)
+    log_summary = summarize_render_media_logs(logs)
+    return {
+        "healthy": event_summary["healthy"] and log_summary["healthy"],
+        "window_hours": window_hours,
+        "event_summary": event_summary,
+        "log_summary": log_summary,
+    }
+
 def send_alert(results: list[dict[str, Any]]) -> None:
     username = os.environ["ALERT_SMTP_USERNAME"]
     password = os.environ["ALERT_SMTP_PASSWORD"].replace(" ", "")
