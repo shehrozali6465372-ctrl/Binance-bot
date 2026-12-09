@@ -9583,13 +9583,9 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Production migrations, role/grant handoff, Render deployment, recovery activation, live provider/media calls, Square credential activation and publishing remain NOT PERFORMED. Overall production verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
 
 
-# 2026-12-09 — branch protection enabled and verified
+# 2026-12-09 — historical branch-protection checkpoint (superseded)
 
-- Blocker #21 is now **VERIFIED CLOSED**: GitHub reports `main.protected=true`.
-- Required strict checks: isolated PostgreSQL integration acceptance; mocked Module 9 validation; mocked announcement tests; mocked safety tests; PostgreSQL security integration; pull-request safety; Python Layer 1 tests; and run-agent.
-- One approving review is required; stale approvals are dismissed; conversation resolution is required; admin enforcement is enabled; force pushes and branch deletion are disabled.
-- Future merges require an independent reviewer. This documentation-only checkpoint is being submitted through a PR because direct main pushes are now blocked.
-- Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO** for the independent Neon, backup/restore, key custody, and live provider/publication gates.
+The earlier statement that Blocker #21 was VERIFIED CLOSED, including the eight-check and review-setting claims, was not supported by the later authorized readback and is superseded. Current verified state is recorded in the continuation section below: `main.protected=true` and three strict required contexts are observed; independent-review and remaining release-governance enforcement are UNVERIFIED. Blocker #21 remains PARTIAL / OPEN.
 
 
 ## 2026-12-09 — integration/release blocker closure update
