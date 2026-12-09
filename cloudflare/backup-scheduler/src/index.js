@@ -10,11 +10,15 @@ function requiredEnv(env, name) {
   return value.trim();
 }
 
-function expectedBackupWindow(scheduledTime) {
-  const scheduled = new Date(scheduledTime);
+function expectedBackupWindowForDate(date) {
+  const scheduled = new Date(date);
   if (!Number.isFinite(scheduled.getTime())) throw new Error("scheduledTime must be a valid timestamp");
   const start = new Date(Date.UTC(scheduled.getUTCFullYear(), scheduled.getUTCMonth(), scheduled.getUTCDate(), EXPECTED_BACKUP_HOUR_UTC, EXPECTED_BACKUP_MINUTE_UTC));
   return { start, graceDeadline: new Date(start.getTime() + FALLBACK_GRACE_MS) };
+}
+
+function previousBackupWindow(window) {
+  return expectedBackupWindowForDate(window.start.getTime() - 24 * 60 * 60 * 1000);
 }
 
 async function githubRequest(url, token, fetchImpl, init = {}) {
@@ -66,9 +70,40 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   const branch = requiredEnv(env, "GITHUB_DEFAULT_BRANCH");
   const currentTime = typeof now === "number" ? now : new Date(now).getTime();
   if (!Number.isFinite(currentTime)) throw new Error("now must be a valid timestamp");
-  const window = expectedBackupWindow(scheduledTime);
+  const lockNamespace = env.BACKUP_DISPATCH_LOCK;
+  if (!lockNamespace || typeof lockNamespace.idFromName !== "function" || typeof lockNamespace.get !== "function") {
+    throw new Error("BACKUP_DISPATCH_LOCK durable binding is required before dispatch");
+  }
+  const activeCoordinator = lockNamespace.get(lockNamespace.idFromName("active-backup-slot"));
+  const activeResponse = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/active", { method: "GET" }));
+  if (!activeResponse.ok) throw new Error("Could not read durable backup slot state");
+  const activeState = await activeResponse.json();
+  let window;
+  if (typeof activeState.active_slot === "string") {
+    window = expectedBackupWindowForDate(activeState.active_slot);
+  } else {
+    const today = expectedBackupWindowForDate(currentTime);
+    const previous = previousBackupWindow(today);
+    const candidate = currentTime >= today.graceDeadline.getTime()
+      ? today
+      : currentTime < today.start.getTime() && previous.graceDeadline.getTime() <= currentTime ? previous : null;
+    if (!candidate) {
+      return { action: "not_due", expected_backup_at: today.start.toISOString(), grace_deadline: today.graceDeadline.toISOString() };
+    }
+    const activation = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/activate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slot: candidate.start.toISOString() }),
+    }));
+    if (!activation.ok) throw new Error("Could not durably activate overdue backup slot");
+    const activationState = await activation.json();
+    if (activationState.completed) {
+      return { action: "already_started", expected_backup_at: candidate.start.toISOString() };
+    }
+    window = expectedBackupWindowForDate(activationState.active_slot || candidate.start.toISOString());
+  }
   if (currentTime < window.graceDeadline.getTime()) {
-    return { action: "not_due", expected_backup_at: window.start.toISOString(), grace_deadline: window.graceDeadline.toISOString() };
+    throw new Error("durable active backup slot is not yet due");
   }
   const configuredApiRoot = env.GITHUB_API_URL || "https://api.github.com";
   let parsedApiRoot;
@@ -126,11 +161,14 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
       throw new Error("GitHub workflow run history response is inconsistent");
     }
     if (hasRunForExpectedWindow(history.workflow_runs, branch, window, currentTime)) {
-      const lockNamespace = env.BACKUP_DISPATCH_LOCK;
-      if (lockNamespace) {
-        const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
-        await lock.fetch("https://backup-dispatch-lock/complete", { method: "POST" });
-      }
+      const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
+      await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
+      const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slot: window.start.toISOString() }),
+      }));
+      if (!completed.ok) throw new Error("Could not complete durable backup slot");
       return { action: "already_started", expected_backup_at: window.start.toISOString() };
     }
     const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
@@ -147,12 +185,8 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
     pageUrl = next;
   }
 
-  const lockNamespace = env.BACKUP_DISPATCH_LOCK;
-  if (!lockNamespace || typeof lockNamespace.idFromName !== "function" || typeof lockNamespace.get !== "function") {
-    throw new Error("BACKUP_DISPATCH_LOCK durable binding is required before dispatch");
-  }
   const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
-  const claim = await lock.fetch("https://backup-dispatch-lock/claim", { method: "POST" });
+  const claim = await lock.fetch(new Request("https://backup-dispatch-lock/claim", { method: "POST" }));
   if (claim.status === 409) {
     return { action: "dispatch_pending", expected_backup_at: window.start.toISOString() };
   }
@@ -170,13 +204,44 @@ export class BackupDispatchLock {
 
   async fetch(request) {
     const path = new URL(request.url).pathname;
-    if (request.method !== "POST" || (path !== "/claim" && path !== "/complete")) {
-      return new Response("Not found", { status: 404 });
+    if (path === "/active" && request.method === "GET") {
+      return Response.json({
+        active_slot: await this.state.storage.get("active_slot") || null,
+        last_completed_slot: await this.state.storage.get("last_completed_slot") || null,
+      });
     }
-    if (path === "/complete") {
+    if (path === "/activate" && request.method === "POST") {
+      const payload = await request.json();
+      if (typeof payload?.slot !== "string" || !Number.isFinite(Date.parse(payload.slot))) {
+        return new Response("Invalid slot", { status: 400 });
+      }
+      const result = await this.state.storage.transaction(async (txn) => {
+        const active = await txn.get("active_slot");
+        const completed = await txn.get("last_completed_slot");
+        if (active) return { active_slot: active, completed: false };
+        if (completed === payload.slot) return { active_slot: null, completed: true };
+        await txn.put("active_slot", payload.slot);
+        return { active_slot: payload.slot, completed: false };
+      });
+      return Response.json(result);
+    }
+    if (path === "/complete-active" && request.method === "POST") {
+      const payload = await request.json();
+      if (typeof payload?.slot !== "string" || !Number.isFinite(Date.parse(payload.slot))) {
+        return new Response("Invalid slot", { status: 400 });
+      }
+      await this.state.storage.transaction(async (txn) => {
+        const active = await txn.get("active_slot");
+        if (active === payload.slot) await txn.delete("active_slot");
+        await txn.put("last_completed_slot", payload.slot);
+      });
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/complete" && request.method === "POST") {
       await this.state.storage.put("dispatch", { status: "observed", observed_at: Date.now() });
       return new Response(null, { status: 204 });
     }
+    if (path !== "/claim" || request.method !== "POST") return new Response("Not found", { status: 404 });
     const claimed = await this.state.storage.transaction(async (txn) => {
       const existing = await txn.get("dispatch");
       if (existing) return false;

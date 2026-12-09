@@ -11,9 +11,10 @@ PostgreSQL read-only, age-encryption, and private Backblaze B2 upload controls.
 - The Worker waits 18 hours after the expected 03:30 UTC slot before considering fallback dispatch. This deliberately exceeds the observed 11+ hour GitHub scheduled-run delay (03:30 expected versus 14:49 observed); it reduces duplicate-export risk while retaining a bounded fallback window.
 - It queries GitHub Actions run history for the exact expected-slot-to-current-time window on the default branch and follows validated pagination links (maximum 10 pages).
 - If any run for that branch started at or after the expected slot, it does not dispatch another run. This includes requested, waiting, pending, queued, in-progress, successful, and failed runs: a failed backup is an alert/recovery event, not permission for an automatic second production database export.
-- If no run exists, it first atomically claims that UTC slot in a per-slot Cloudflare Durable Object, then dispatches the existing workflow on the default branch.
+- The Worker keeps a durable active-slot pointer in a singleton Cloudflare Durable Object. If the previous UTC day's 18-hour grace deadline passed just before midnight, the first post-midnight invocation activates that overdue slot rather than forgetting it when the date changes. A temporary GitHub API failure leaves the active slot persisted for the next invocation.
+- If no run exists, it atomically claims that UTC slot in a per-slot Durable Object, then dispatches the existing workflow on the default branch.
 - The durable slot claim prevents a second Cron invocation from dispatching again while GitHub has accepted the first dispatch but has not yet exposed its run in workflow history. A claim remains fail-closed until a matching run is observed; an ambiguous dispatch/API failure therefore requires operator reconciliation rather than an automatic duplicate export.
-- When the matching GitHub run becomes visible, the Durable Object records the slot as observed. Claims are permanent per UTC slot and do not interfere with later daily slots.
+- When the matching GitHub run becomes visible, the per-slot Durable Object records it as observed and the singleton coordinator marks the slot complete. A completed previous-day slot is not reactivated during the remainder of the pre-03:30 UTC window.
 - If GitHub history cannot be verified, pagination leaves the configured workflow-runs endpoint, or the bounded page limit is exceeded, it fails closed and does not dispatch.
 - The Worker has no database, B2, encryption, or publication credentials.
 
@@ -35,7 +36,8 @@ Non-secret repository/workflow settings are in `wrangler.toml`.
    Cloudflare Worker secret without printing it.
 4. Confirm the `BACKUP_DISPATCH_LOCK` Durable Object binding and `v1` SQLite
    class migration are included in the dry-run bundle; the first deployment must
-   apply this migration before the Cron Trigger is activated.
+   apply this migration before the Cron Trigger is activated. The same class
+   stores the singleton active-slot pointer and per-slot dispatch claims.
 5. Run `npx wrangler deploy --dry-run` to validate the bundle and configuration;
    this must not upload or deploy the Worker.
 6. Exercise the mocked GitHub history cases in `npm test` and confirm no dispatch
