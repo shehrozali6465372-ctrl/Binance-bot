@@ -19,6 +19,7 @@ WORKFLOWS = {
 }
 FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))
 FRESHNESS_SLOT_GRACE_HOURS = 2
+MAX_RENDER_EVENT_PAGES = 10
 SCHEDULES = {
     "daily-database-backup.yml": {
         "slots": ((3, 30),),
@@ -353,8 +354,34 @@ def collect_render_media_health(
             ("text", "media recovery"),
         ])
     )
-    event_payload = _render_get(event_url, token)
-    events = _unwrap_render_items(event_payload, "events")
+    events = []
+    event_page_url = event_url
+    seen_event_cursors: set[str] = set()
+    for page_number in range(MAX_RENDER_EVENT_PAGES):
+        event_payload = _render_get(event_page_url, token)
+        page_items = event_payload.get("events", event_payload.get("items", []))
+        if not isinstance(page_items, list):
+            raise ValueError("Render API events response is invalid")
+        events.extend(_unwrap_render_items(event_payload, "events"))
+        if len(page_items) < 100:
+            break
+        last_item = page_items[-1]
+        cursor = last_item.get("cursor") if isinstance(last_item, dict) else None
+        if not isinstance(cursor, str) or not cursor.strip() or cursor in seen_event_cursors:
+            raise ValueError("Render Cron event pagination cursor is missing or repeated")
+        seen_event_cursors.add(cursor)
+        if page_number == MAX_RENDER_EVENT_PAGES - 1:
+            raise ValueError("Render Cron event pagination exceeded the safe page limit")
+        parsed_event_url = urllib.parse.urlsplit(event_url)
+        query = urllib.parse.parse_qsl(parsed_event_url.query, keep_blank_values=True)
+        query.append(("cursor", cursor))
+        event_page_url = urllib.parse.urlunsplit((
+            parsed_event_url.scheme,
+            parsed_event_url.netloc,
+            parsed_event_url.path,
+            urllib.parse.urlencode(query),
+            parsed_event_url.fragment,
+        ))
     logs = []
     page_url = logs_url
     for page_number in range(10):
