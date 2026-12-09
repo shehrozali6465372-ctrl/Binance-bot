@@ -203,7 +203,7 @@ test("checks every paginated run-history page before dispatching", async () => {
     historyPages += 1;
     if (historyPages === 1) {
       return jsonResponse({ workflow_runs: [] }, 200, {
-        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&per_page=100&page=2>; rel="next"',
+        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&created=2026-12-08T03%3A30%3A00.000Z..2026-12-08T04%3A05%3A00.000Z&per_page=100&page=2>; rel="next"',
       });
     }
     return jsonResponse({ workflow_runs: [{ head_branch: "main", created_at: "2026-12-08T03:30:10Z" }] });
