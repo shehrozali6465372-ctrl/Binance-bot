@@ -91,15 +91,23 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
 
   let pageUrl = runsUrl;
   let observedRunCount = 0;
+  const observedRunIds = new Set();
   for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
     const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
     const history = await historyResponse.json();
     if (
       !Array.isArray(history?.workflow_runs) ||
       !Number.isSafeInteger(history?.total_count) ||
-      history.total_count < 0
+      history.total_count < 0 ||
+      history.workflow_runs.some((run) => !Number.isSafeInteger(run?.id) || run.id <= 0)
     ) {
       throw new Error("GitHub workflow run history response is invalid");
+    }
+    for (const run of history.workflow_runs) {
+      if (observedRunIds.has(run.id)) {
+        throw new Error("GitHub workflow run history contains duplicate run IDs");
+      }
+      observedRunIds.add(run.id);
     }
     if (history.total_count > MAX_HISTORY_PAGES * 100) {
       throw new Error("GitHub workflow run history exceeds the 1,000-result API limit");

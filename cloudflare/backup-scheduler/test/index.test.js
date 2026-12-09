@@ -11,8 +11,13 @@ const env = {
   GITHUB_DEFAULT_BRANCH: "main",
 };
 
+let syntheticRunId = 10000;
+
 function jsonResponse(payload, status = 200, headers = {}) {
   const body = { ...payload };
+  if (Array.isArray(body.workflow_runs)) {
+    body.workflow_runs = body.workflow_runs.map((run) => ({ id: ++syntheticRunId, ...run }));
+  }
   if (!Object.hasOwn(body, "total_count") && Array.isArray(body.workflow_runs)) {
     body.total_count = body.workflow_runs.length;
   }
@@ -296,5 +301,30 @@ test("fails closed at the 1,000-result history ceiling even when GitHub omits a 
       });
     },
   }), /GitHub workflow run history reached the safe pagination cap/);
+  assert.equal(dispatches, 0);
+});
+
+test("fails closed when paginated run history repeats a run ID and can omit a matching run", async () => {
+  let historyPages = 0;
+  let dispatches = 0;
+  const fetchImpl = async (_url, init = {}) => {
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    historyPages += 1;
+    if (historyPages === 1) {
+      return jsonResponse({ total_count: 2, workflow_runs: [{ id: 7001, head_branch: "feature", created_at: "2026-12-08T03:31:00Z" }] }, 200, {
+        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&created=2026-12-08T03%3A30%3A00.000Z..2026-12-08T04%3A05%3A00.000Z&per_page=100&page=2>; rel="next"',
+      });
+    }
+    return jsonResponse({ total_count: 2, workflow_runs: [{ id: 7001, head_branch: "feature", created_at: "2026-12-08T03:31:00Z" }] });
+  };
+
+  await assert.rejects(
+    runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T04:05:00.000Z"), fetchImpl }),
+    /GitHub workflow run history contains duplicate run IDs/,
+  );
+  assert.equal(historyPages, 2);
   assert.equal(dispatches, 0);
 });
