@@ -481,6 +481,12 @@ def main() -> int:
                 })
     else:
         print("RENDER_MEDIA_MONITOR=NOT_CONFIGURED required=RENDER_API_KEY,RENDER_MEDIA_RECOVERY_SERVICE_ID")
+        results.append({
+            "workflow": "Render media recovery Cron",
+            "healthy": False,
+            "reason": "Render monitoring configuration missing: RENDER_API_KEY or service ID is not configured",
+            "url": "",
+        })
 
     unhealthy = [item for item in results if not item["healthy"]]
     if unhealthy:
