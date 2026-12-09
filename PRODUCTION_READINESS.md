@@ -240,7 +240,8 @@ GitHub main-branch protection was enabled and read back successfully after the p
 - `main.protected=true`.
 - Strict required status checks verified from the current `main` branch metadata: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`.
 - The connected GitHub readback used for this checkpoint does not expose the full review, admin-enforcement, force-push, or deletion settings; those settings are not claimed as independently verified here.
-- This closes Blocker #21's branch-protection configuration evidence. Future PRs require an independent reviewer; arrange an eligible reviewer before the next merge.
+- This closes the observed branch-protection enablement and required-status-check evidence only. The connected readback does not independently expose required-review count, conversation-resolution enforcement, admin enforcement, or force-push/deletion settings; do not treat those controls as verified from this checkpoint.
+- Independent review remains a release-governance requirement for these sensitive changes, but the repository's enforcement of that requirement must be confirmed by an authorized administrator or a sufficiently privileged readback.
 - This documentation update is on a separate PR because direct pushes to protected `main` are now blocked by design.
 
 Overall production verdict remains **NO-GO**; branch protection does not close Neon provider membership, backup recovery, production migration, key custody, or live acceptance gates.
