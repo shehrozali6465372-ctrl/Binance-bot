@@ -9605,3 +9605,10 @@ This entry supersedes earlier statements that the new keyset migration had not y
 ### Branch-protection check-set correction
 
 The final strict required-check set is the three contexts present on documentation-only PRs: isolated PostgreSQL integration acceptance, mocked Module 9 validation, and mocked safety tests. The other code-path-specific workflows still run when relevant paths change and must be checked before merging those changes; they are not required contexts because they are not emitted for docs-only PRs. One independent review and conversation resolution remain required.
+
+## 2026-12-09 — PR #54 and blocker #22 status correction
+
+- PR #54 (`docs/branch-protection-checkpoint-2026-12-09`) is OPEN and is no longer Draft. Its latest documentation commit is under CI and Codex review; do not describe it as Draft.
+- Blocker #21 remains PARTIAL / OPEN: `main.protected=true` and three strict required checks are observed, but required-review enforcement, conversation-resolution enforcement, admin enforcement, and force-push/deletion controls are not independently verified by the available authorized readback.
+- Blocker #22 remains PARTIAL. Do not claim future promotion is protected by verified review rules until an authorized repository-administrator readback confirms those settings. PR #54 must receive the required independent review and pass its checks before any merge.
+- This correction supersedes older historical lines in this context file that claimed Blocker #21 was fully closed or that PR #54 was Draft. Historical entries are retained for audit chronology, not as current status.
