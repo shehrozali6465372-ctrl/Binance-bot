@@ -881,6 +881,34 @@ class PublicationPostgresIntegrationTests(unittest.TestCase):
                 )
         self.store.close()
 
+    def test_media_upload_backlog_monitor_executes_on_migrated_schema_in_read_only_session(self):
+        import psycopg
+        from psycopg.rows import dict_row
+        from layer1.media_ticket_monitoring import monitor_media_upload_backlog
+
+        conn = psycopg.connect(
+            _TEST_PUBLICATION_DSN,
+            connect_timeout=15,
+            options="-c default_transaction_read_only=on",
+            row_factory=dict_row,
+            application_name="binance_media_monitoring_integration_test",
+        )
+        try:
+            mode = conn.execute("SHOW default_transaction_read_only").fetchone()
+            self.assertEqual(mode["default_transaction_read_only"], "on")
+            metrics = monitor_media_upload_backlog(conn)
+        finally:
+            conn.close()
+
+        self.assertEqual(
+            set(metrics["state_counts"]),
+            {"CLAIMED", "TICKET_ISSUED", "UPLOAD_IN_FLIGHT", "COMPLETED", "FAILED"},
+        )
+        self.assertGreaterEqual(metrics["pending_count"], 0)
+        self.assertGreaterEqual(metrics["failed_count"], 0)
+        self.assertGreaterEqual(metrics["expired_lease_count"], 0)
+        self.assertGreaterEqual(metrics["unacknowledged_upload_count"], 0)
+
     def test_closed_connection_fails_closed_and_new_store_recovers_durable_quota(self):
         """A closed DB session cannot be reused; a new store sees committed quota."""
         from datetime import datetime, timezone
