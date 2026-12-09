@@ -321,3 +321,20 @@ A fresh authenticated GitHub API read through the repository CLI now exposes the
 This confirms that PR merges are blocked until one approving review from an eligible independent reviewer and the required checks pass. Codex review comments in state `COMMENTED` do not satisfy the approval requirement. The policy must not be bypassed or weakened to merge the current sensitive PRs. The repository currently has only the owner account in the collaborator inventory, so an eligible independent reviewer must be added or otherwise authorized by the repository owner.
 
 Branch protection is therefore VERIFIED ENABLED; PR #54 remains open for the documentation record and is itself subject to the same independent-review requirement. This does not close production migration, backup/RPO/RTO, Neon role membership, key custody, live provider, Render recovery, or publishing blockers. Overall production status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## 2026-12-10 03:45:12 PKT (2026-12-09 22:45:12 UTC) — complete protection settings readback
+
+The full authenticated `gh api .../branches/main/protection` readback was repeated on the connected repository device. The timestamp is recorded in Pakistan Standard Time and UTC; Git commit timestamps on this device also use PKT, so the 10-Dec section date is not future-dated relative to the commit chronology.
+
+Exact observed settings:
+
+- `main.protected=true`.
+- `required_approving_review_count=1` and `dismiss_stale_reviews=true`.
+- `required_conversation_resolution.enabled=true`.
+- `enforce_admins.enabled=true`.
+- `required_status_checks.strict=true`, with exactly `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`.
+- `allow_force_pushes.enabled=false` and `allow_deletions.enabled=false`.
+- `restrictions=null` (no branch push restriction object returned).
+- `require_code_owner_reviews=false` and `require_last_push_approval=false`.
+
+This closes the previously unverified conversation-resolution, force-push and deletion evidence gaps for Blocker #21. It does not grant any PR an approval, does not bypass branch protection, and does not close independent production gates. Blocker #21 remains **VERIFIED CLOSED** for the configured branch-protection controls; PRs still require their own eligible independent approval and required CI.

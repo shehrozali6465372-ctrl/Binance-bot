@@ -9608,3 +9608,15 @@ The final strict required-check set is the three contexts present on documentati
 - Blocker #21 remains PARTIAL / OPEN: `main.protected=true` and three strict required checks are observed, but required-review enforcement, conversation-resolution enforcement, admin enforcement, and force-push/deletion controls are not independently verified by the available authorized readback.
 - Blocker #22 remains PARTIAL. Do not claim future promotion is protected by verified review rules until an authorized repository-administrator readback confirms those settings. PR #54 must receive the required independent review and pass its checks before any merge.
 - This correction supersedes older historical lines in this context file that claimed Blocker #21 was fully closed or that PR #54 was Draft. Historical entries are retained for audit chronology, not as current status.
+
+
+# 2026-12-10 03:45 PKT — final branch-protection control readback
+
+- Fresh authenticated GitHub CLI readback on the connected remote device returned `main.protected=true`.
+- Required PR review: one approval; stale approvals dismissed. Required conversation resolution is enabled.
+- Strict required contexts are exactly: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`.
+- Administrator enforcement is enabled. Force pushes and branch deletion are disabled. `restrictions=null`; no code-owner-review or last-push-approval requirement is configured.
+- Readback timestamp: **2026-12-10 03:45:12 PKT / 2026-12-09 22:45:12 UTC**. Git commit timestamps in this device's local zone are PKT; older reviewer concern that the 10-Dec date was future-dated arose from comparing the local date with UTC-formatted GitHub timestamps.
+- Blocker #21 is **VERIFIED CLOSED** for the branch-protection control set. This does not approve or merge PRs and does not close production-readiness gates.
+- Current PRs remain subject to one eligible independent approval, required checks, and resolved review conversations. No bypass, force push, branch deletion, production migration, deployment, recovery activation, or publishing was performed.
+- Overall production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**; PB-2 backup/restore/alert acceptance and PB-5 Neon provider-granted role membership remain open.
