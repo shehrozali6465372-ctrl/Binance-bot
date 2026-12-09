@@ -42,7 +42,7 @@ def monitor_media_upload_backlog(connection, *, now: datetime | None = None) -> 
                 CASE
                     WHEN state = 'TICKET_ISSUED' THEN ticket_issued_at
                     WHEN state = 'UPLOAD_IN_FLIGHT'
-                        THEN COALESCE(put_acknowledged_at, ticket_issued_at, upload_started_at, updated_at)
+                        THEN COALESCE(put_acknowledged_at, upload_started_at, ticket_issued_at, updated_at)
                     WHEN state = 'FAILED' THEN failed_at
                     ELSE updated_at
                 END

@@ -163,3 +163,10 @@ This is an incremental continuation record; it does not replace earlier project 
 - Workflow schedule remains 06:07, 12:07, 18:07, 23:07 UTC; watchdog latest-run maximum age is 8 hours. Available evidence confirms a real stale-monitor alert but does not establish why the 9 Dec scheduled monitor runs were absent. No schedule grace/age threshold was widened and no code defect is asserted without run-history evidence.
 - PR description and `PRODUCTION_READINESS.md` have been updated to match this evidence. Blocker #19 remains PARTIAL until the Render API key is available to GitHub Actions and the default-branch watchdog demonstrates live Render metrics; Blocker #18 remains open pending accountable recipient acknowledgement. Recovery remains disabled.
 - Neon provider-granted owner-to-migrator membership remains open/support-required. Production migrations, privilege changes, deployment, recovery activation, provider calls, media upload and Square publishing remain NO-GO.
+
+## 2026-12-10 — in-flight upload age correction (PR #57 follow-up)
+
+- Review found the aggregate monitoring query selected `ticket_issued_at` before `upload_started_at` for `UPLOAD_IN_FLIGHT` rows when no PUT acknowledgement existed. This overstated in-flight age by including time before the upload began.
+- Corrected precedence to `put_acknowledged_at`, then `upload_started_at`, then `ticket_issued_at`, then `updated_at`. Added a regression asserting this SQL contract; confirmed RED before the fix and GREEN after.
+- Local focused validation: media monitoring + Render monitoring + PostgreSQL unit/migration tests: **98 passed, 32 skipped, 0 failures**. The 32 PostgreSQL integration tests were skipped because `TEST_POSTGRES_DSN` is not configured in this local environment. Entrypoint tests could not be run locally because the optional `psycopg` package is not installed; the environment blocks system-wide pip installation, and isolated dependency installation did not complete. No production database was contacted.
+- `git diff --check` passed. PR #57 remains OPEN / unmerged; no Render deployment, recovery activation, or live media upload occurred.
