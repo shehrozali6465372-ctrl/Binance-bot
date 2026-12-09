@@ -70,6 +70,7 @@ def monitor_media_upload_backlog(connection, *, now: datetime | None = None) -> 
     expired_lease_ages: list[int] = []
     expired_lease_count = 0
     unacknowledged_upload_count = 0
+    seen_states: set[str] = set()
 
     for row in rows:
         if not isinstance(row, Mapping):
@@ -77,8 +78,9 @@ def monitor_media_upload_backlog(connection, *, now: datetime | None = None) -> 
         state = row.get("state")
         if state not in state_counts:
             raise ValueError("unknown media upload state in monitoring snapshot")
-        if state_counts[state] != 0:
+        if state in seen_states:
             raise ValueError("duplicate media upload state in monitoring snapshot")
+        seen_states.add(state)
 
         count = _nonnegative_int(row.get("count"), f"{state}.count")
         state_counts[state] = count
