@@ -259,3 +259,27 @@ Overall production verdict remains **NO-GO**; branch protection does not close N
 ### Branch-protection required-check correction
 
 A docs-only PR demonstrated that five code-path-specific checks are not emitted for documentation-only changes. The final protection rule therefore requires the three checks that are present on the docs PR and cover the baseline safety/integration gate: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`. Strict up-to-date status is still required; one independent approval, conversation resolution, admin enforcement, and force-push/deletion protections remain enabled. Code-specific Auto Poster/CMS/other workflow checks must still be inspected and pass whenever their paths trigger those workflows; they are not branch-protection required contexts.
+
+
+## 2026-12-09 continuation — verified scheduler hardening and Render recovery guard
+
+### PR #56 — backup fallback scheduler code acceptance (not operational recovery)
+
+- Latest head: `e44d8afac409f685ddbec1be760c470c58f8e05c` on `fix/backup-fallback-scheduler-hardened-2026-12-09`; PR remains OPEN / DRAFT / UNMERGED.
+- Hosted Cloudflare scheduler workflow run `48291318190` completed successfully. Its log confirms **12 passed, 0 failed, 0 skipped**; Wrangler `deploy --dry-run` also completed successfully.
+- Module 9 Safe Validation run `48291318133`, Phase 1 Safety Tests run `48291318085`, and Binance Square Auto Poster run `48291318113` all completed successfully for the same commit.
+- The latest patch rejects a non-official `GITHUB_API_URL` origin before sending the GitHub bearer token. This is protected by a new regression test.
+- No Cloudflare Worker deployment, secret configuration, Cron activation, database operation, backup dispatch, or Square publication occurred. PR #56 still awaits independent Codex/reviewer review.
+
+### Render recovery service — disabled-path guard remains intact
+
+In the confirmed Render workspace `3rd render 3500`, the `binance-media-upload-recovery` Cron remains on `work/module9-continuation-local`, auto-deploy OFF, schedule `*/15 * * * *`, and not suspended. Render service logs for 9 Dec 2026 at 11:00 and 11:15 UTC explicitly report `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`; both Cron runs ended successfully. This verifies only the disabled guard and schedule execution, not ticket recovery, media upload, or Blocker #15 closure. Do not enable recovery while its authorization and end-to-end acceptance gates remain open.
+
+The `binance-cms-announcement-worker` service remains on the feature branch, Free plan, public IP allowlist `0.0.0.0/0`, and no health-check path. It is not an accepted production deployment. No Render configuration was changed.
+
+### Release / production disposition
+
+- PR #54 remains OPEN / UNMERGED; its branch-protection documentation now explicitly limits claims to the observed `main.protected=true` and three strict required contexts. Required-review count, conversation-resolution enforcement, admin enforcement, and force-push/deletion settings are not independently exposed by the connected readback and are not claimed as verified.
+- PB-2 remains OPEN: scheduler code acceptance is not proof of fresh B2 backup objects, scheduled alert delivery, independent restore, measured RTO, PITR/WAL continuity, RPO compliance, or observed lifecycle expiry.
+- PB-5 remains OPEN: Neon Support must remove the provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership granted by `cloud_admin`, then the exact membership postcondition must be read back. Do not retry the ineffective customer-role REVOKE or attempt `SET ROLE neon_superuser`.
+- Production remains **NO-GO**. No production migration, role change, deployment, recovery activation, live media upload, or Square publishing was performed.
