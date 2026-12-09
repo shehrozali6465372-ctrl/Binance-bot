@@ -308,3 +308,19 @@ For `shehrozali6465372-ctrl/Binance-bot` branch `main`, GitHub returned:
 - `main` branch metadata and protection endpoint both confirm protection is enabled.
 
 **Disposition: Blocker #21 VERIFIED CLOSED.** The configured review gate, required checks, strict mode and administrator enforcement are present. This does not itself certify production readiness; PB-2/PB-5 and live operational acceptance remain independent hard gates.
+
+
+## 2026-12-10 — exact `main` branch-protection detail readback
+
+A fresh authenticated GitHub API read through the repository CLI now exposes the complete branch-protection settings for `main` (supersedes the earlier integration-only 403 limitation):
+
+- `main.protected=true`.
+- Required approving pull-request reviews: **1**.
+- Dismiss stale reviews: enabled (verified in the full protection response).
+- Admin enforcement: **enabled**.
+- Strict required status checks: **enabled**, with exactly these contexts: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`.
+- No code-owner review requirement or last-push approval requirement is configured in the observed settings.
+
+This confirms that PR merges are blocked until one approving review from an eligible independent reviewer and the required checks pass. Codex review comments in state `COMMENTED` do not satisfy the approval requirement. The policy must not be bypassed or weakened to merge the current sensitive PRs. The repository currently has only the owner account in the collaborator inventory, so an eligible independent reviewer must be added or otherwise authorized by the repository owner.
+
+Branch protection is therefore VERIFIED ENABLED; PR #54 remains open for the documentation record and is itself subject to the same independent-review requirement. This does not close production migration, backup/RPO/RTO, Neon role membership, key custody, live provider, Render recovery, or publishing blockers. Overall production status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
