@@ -3,7 +3,7 @@
 **Current verdict: NO-GO.** This addendum supersedes the older assessment below. No production database migration, production privilege handoff, deployment, or Square publishing activation was performed in this verification cycle.
 
 **Repository:** `shehrozali6465372-ctrl/Binance-bot`
-**Verified main commit:** `ec30d6c1ba7c5c13aa44e988656804e4f8401419`
+**Verified main commit:** `8ecbe1430da402437a0f09901c5c45cb45b74683`
 
 ## Changes merged and verified
 
@@ -214,20 +214,19 @@ PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness,
 
 ### Branch protection — Blocker #21
 
-- GitHub branch metadata for `main` reports `protected=false`.
-- Repository rulesets endpoint returned an empty list.
-- The connected GitHub integration cannot read the branch-protection detail endpoint (403 Resource not accessible by integration), but the branch metadata is sufficient to establish that the main branch is currently not protected.
-- No branch-protection write action is available through the connected GitHub integration. An authorized repository administrator must configure required CI checks and appropriate review/release rules without making a single-maintainer repository impossible to merge.
+- The latest authorized GitHub repository metadata read reports `main.protected=true`.
+- The branch-protection detail endpoint returned 403 (Resource not accessible by integration); the repository rulesets endpoint returned an empty list.
+- Therefore branch protection is reported enabled by repository metadata, but the exact required-review, required-check, conversation-resolution and admin-enforcement settings are **not independently verified** through this integration. Do not claim either that the branch is unprotected or that all release controls are enforced.
+- PR #54 records this qualified evidence and remains OPEN / non-Draft pending independent human approval. The administrator should confirm the required review/check policy through GitHub settings; no branch-protection write was performed here.
 
 ### Current blocker disposition
 
 - **#14:** VERIFIED CLOSED — disabled-guard scheduled Render smoke evidence already recorded. Recovery remains disabled.
 - **#20:** PARTIAL — hosted PR CI passed 4/4 on PR #41; canonical-main CI acceptance and release governance still need verification.
-- **#21:** OPEN — `main.protected=false`; no repository rulesets found. Requires repository administrator action.
-- **#22:** PARTIAL — PR #41 and PR #53 are merged, but the complete release promotion/reconciliation is not yet complete.
+- **#21:** PARTIAL / OPEN — `main.protected=true` metadata; exact required-review/check settings remain unverified because the detail endpoint returned 403. PR #54 records the qualified evidence and awaits independent human approval.
+- **#22:** PARTIAL — PR #41 and PR #53 are merged; PR #54 is OPEN / non-Draft and PR #56 is OPEN / non-Draft. Independent human approvals and remaining release gates are outstanding.
 - **#1–#13, #15–#19, #23–#30:** retain their existing blocker-register statuses unless fresh evidence above explicitly updates them. Do not infer closure from code merges or unit tests.
 
 ### Hard stop — production remains NO-GO
 
 The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership (grantor `cloud_admin`, ADMIN OPTION true) remains unresolved. Neon administrator intervention is required. Production migrations, privilege handoff, Render recovery enablement, live media upload, live Binance provider activity and Square publishing remain blocked until their individual acceptance evidence and approvals are complete.
-

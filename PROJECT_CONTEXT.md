@@ -9581,3 +9581,9 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - GitHub branch metadata now confirms `main.protected=false`; repository rulesets list is empty. Blocker #21 is OPEN and needs an authorized repository administrator to configure required checks and safe review/release rules. The connected GitHub integration cannot write branch-protection settings.
 - Blocker #14 remains VERIFIED CLOSED for the disabled Render guard smoke only; #15 recovery remains intentionally disabled.
 - Production migrations, role/grant handoff, Render deployment, recovery activation, live provider/media calls, Square credential activation and publishing remain NOT PERFORMED. Overall production verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+# 2026-12-09 — branch-protection evidence correction and scheduler hardening continuation
+
+- Corrected the earlier unsupported `main.protected=false` statement: current GitHub repository metadata reports `main.protected=true`. The branch-protection detail endpoint returned 403 and the repository rulesets endpoint returned an empty list. Exact required-review/check enforcement is therefore **not independently verified**; Blocker #21 remains PARTIAL / OPEN. PR #54 records this qualified evidence and remains OPEN / non-Draft pending independent human approval.
+- PR #56 backup fallback scheduler now includes fail-closed handling for incomplete GitHub workflow-run pagination and the 1,000-result safety cap. Latest head at this checkpoint: `ef2d5d1e49cc56c647805b5f4e5b39df90bd207b`; local scheduler suite 15/15 and exact-head hosted CI 4/4 passed. PR #56 was marked ready for review; latest-head independent review is still pending.
+- No production database/role/migration changes, Render configuration/deployment, recovery activation, backup dispatch or Square publication occurred. PB-2/PB-5 remain OPEN; overall production verdict remains NO-GO.
