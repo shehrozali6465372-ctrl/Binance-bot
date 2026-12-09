@@ -331,8 +331,7 @@ def collect_render_media_health(
     event_url = (
         f"{root}/services/{encoded_id}/events?"
         + urllib.parse.urlencode([
-            ("type", "cron_job_run_ended"),
-            ("type", "cron_job_run_started"),
+            ("type", "cron_job_run_ended,cron_job_run_started"),
             ("limit", "100"),
             ("startTime", start),
         ])
@@ -408,38 +407,48 @@ def main() -> int:
     render_token = os.environ.get("RENDER_API_KEY", "").strip()
     render_service_id = os.environ.get("RENDER_MEDIA_RECOVERY_SERVICE_ID", "").strip()
     if render_token and render_service_id:
-        render_health = collect_render_media_health(
-            render_service_id, render_token,
-            os.environ.get("RENDER_API_URL", "https://api.render.com/v1"),
-        )
-        event_metrics = render_health["event_summary"]
-        log_metrics = render_health["log_summary"]
-        print(
-            "RENDER_MEDIA_MONITOR "
-            f"healthy={render_health['healthy']} "
-            f"runs_completed={event_metrics['completed_count']} "
-            f"runs_failed={event_metrics['failed_count']} "
-            f"runs_canceled={event_metrics['canceled_count']} "
-            f"poll_error_runs={log_metrics['poll_error_run_count']} "
-            f"poll_error_total={log_metrics['poll_error_total']} "
-            f"terminal_failure_runs={log_metrics['terminal_failure_run_count']} "
-            f"missed_run_status={event_metrics['missed_run_status']}"
-        )
-        if not render_health["healthy"]:
+        try:
+            render_health = collect_render_media_health(
+                render_service_id, render_token,
+                os.environ.get("RENDER_API_URL", "https://api.render.com/v1"),
+            )
+        except Exception as exc:
             results.append({
                 "workflow": "Render media recovery Cron",
                 "healthy": False,
-                "reason": (
-                    f"failed_runs={event_metrics['failed_count']}; "
-                    f"canceled_runs={event_metrics['canceled_count']}; "
-                    f"unknown_status_runs={event_metrics['unknown_status_count']}; "
-                    f"poll_error_runs={log_metrics['poll_error_run_count']}; "
-                    f"poll_error_total={log_metrics['poll_error_total']}; "
-                    f"terminal_failure_runs={log_metrics['terminal_failure_run_count']}; "
-                    f"malformed_metric_logs={log_metrics['malformed_metric_log_count']}"
-                ),
+                "reason": f"Render read-only monitoring request failed: {type(exc).__name__}",
                 "url": "",
             })
+            print(f"RENDER_MEDIA_MONITOR=ERROR error_type={type(exc).__name__}")
+        else:
+            event_metrics = render_health["event_summary"]
+            log_metrics = render_health["log_summary"]
+            print(
+                "RENDER_MEDIA_MONITOR "
+                f"healthy={render_health['healthy']} "
+                f"runs_completed={event_metrics['completed_count']} "
+                f"runs_failed={event_metrics['failed_count']} "
+                f"runs_canceled={event_metrics['canceled_count']} "
+                f"poll_error_runs={log_metrics['poll_error_run_count']} "
+                f"poll_error_total={log_metrics['poll_error_total']} "
+                f"terminal_failure_runs={log_metrics['terminal_failure_run_count']} "
+                f"missed_run_status={event_metrics['missed_run_status']}"
+            )
+            if not render_health["healthy"]:
+                results.append({
+                    "workflow": "Render media recovery Cron",
+                    "healthy": False,
+                    "reason": (
+                        f"failed_runs={event_metrics['failed_count']}; "
+                        f"canceled_runs={event_metrics['canceled_count']}; "
+                        f"unknown_status_runs={event_metrics['unknown_status_count']}; "
+                        f"poll_error_runs={log_metrics['poll_error_run_count']}; "
+                        f"poll_error_total={log_metrics['poll_error_total']}; "
+                        f"terminal_failure_runs={log_metrics['terminal_failure_run_count']}; "
+                        f"malformed_metric_logs={log_metrics['malformed_metric_log_count']}"
+                    ),
+                    "url": "",
+                })
     else:
         print("RENDER_MEDIA_MONITOR=NOT_CONFIGURED required=RENDER_API_KEY,RENDER_MEDIA_RECOVERY_SERVICE_ID")
 
