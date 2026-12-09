@@ -59,6 +59,31 @@ The rehearsal mirrored the repository's directory-scoped transaction/advisory-lo
 
 **No production GO has been granted.** A successful code merge or disposable rehearsal is not production activation.
 
+
+## 2026-12-09 continuation — explicit stop-list reconciliation
+
+### PB-5 — Neon owner-to-migrator membership (OPEN; provider support required)
+
+Production target remains project `withered-cherry-74978567`, branch `production` (`br-dry-sun-azrjwevu`), database `binance_publisher_production`.
+
+Read-only role-membership audit found this exact provider-granted membership:
+
+- Member: `binance_publisher_owner`
+- Granted role: `binance_publisher_migrator`
+- Grantor: `cloud_admin`
+- `ADMIN OPTION=true`, `INHERIT=false`, `SET=false`
+
+This is a stop-list item, not a completed remediation. The guarded SQL remediation attempt rolled back with SQLSTATE `P0001`; ordinary customer-role REVOKE did not remove the provider-granted membership. Do not repeat that ineffective REVOKE or attempt to assume `neon_superuser`. Neon Support must remove only this exact membership and confirm the postcondition. Preserve all other role memberships, ownership, grants, schema and data. No production mutation was performed.
+
+### PR / code integration status at this checkpoint
+
+- PR #53 (`fix/backup-monitor-schedule-delay-tdd`) remains OPEN / DRAFT / UNMERGED; mergeable=true. The delayed-schedule code and tests are present on the PR branch. Keep it unmerged until the required independent Phase 1 safety/review gate is satisfied and post-merge scheduled evidence can be collected.
+- PR #41 (`fix/blocker3-prod-migration-gate`) remains OPEN / DRAFT / UNMERGED; mergeable=false and based on a stale main SHA. Its migration/preflight work is not production-applied. Reconcile it against current main before review; do not merge a conflicted branch.
+- PB-2 remains OPEN: restore the newest backup independently, prove PITR/WAL continuity and RPO/RTO, observe actual aged-object lifecycle expiry, and verify scheduled monitoring/alert delivery after the monitoring fix reaches main.
+- PB-5 remains OPEN: production migration/ACL/role handoff is not authorized or complete. Any production migration requires an explicit maintenance/change window and a fresh target/backup preflight after the provider-granted membership is resolved.
+
+**Stop rule:** do not perform production role changes, production migrations, deployment, worker activation or Square publishing while any required PB-2/PB-5 gate remains open. Overall verdict remains **NO-GO**.
+
 ---
 
 ## Historical assessment (2026-11-10; superseded)
