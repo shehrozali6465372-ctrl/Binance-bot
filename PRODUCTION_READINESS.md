@@ -283,3 +283,13 @@ The `binance-cms-announcement-worker` service remains on the feature branch, Fre
 - PB-2 remains OPEN: scheduler code acceptance is not proof of fresh B2 backup objects, scheduled alert delivery, independent restore, measured RTO, PITR/WAL continuity, RPO compliance, or observed lifecycle expiry.
 - PB-5 remains OPEN: Neon Support must remove the provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership granted by `cloud_admin`, then the exact membership postcondition must be read back. Do not retry the ineffective customer-role REVOKE or attempt `SET ROLE neon_superuser`.
 - Production remains **NO-GO**. No production migration, role change, deployment, recovery activation, live media upload, or Square publishing was performed.
+
+## 2026-12-09 — fresh scheduled-run history readback (12:12 UTC)
+
+Read-only GitHub Actions history query (event=schedule, latest 100 of 1,736 returned runs) reconfirmed:
+- Daily encrypted PostgreSQL backup: latest scheduled run remains 2026-12-08 14:49:45 UTC, SUCCESS (run 48086060550). No 9-Dec scheduled daily backup appears in the returned history.
+- Freshness monitor: latest scheduled run remains 2026-12-08 23:28:04 UTC, SUCCESS (run 48186949678). The 8-Dec 08:07:26 UTC run (48016618672) and 7-Dec 19:03:29 UTC run (47897876148) also succeeded. No 9-Dec scheduled freshness-monitor run appears in the returned history.
+- Missed-run/failure watchdog: latest scheduled run remains 2026-12-09 01:16:36 UTC, SUCCESS (run 48203420067). The 8-Dec 14:13:32 UTC run (48078890673) succeeded; the 7-Dec 22:45:52 UTC run (47937484753) failed.
+- These are workflow execution outcomes only. They do not prove a fresh B2 object, successful independent restore, RPO/RTO compliance, email delivery, or operator acknowledgement. PB-2 remains OPEN.
+
+No workflow was dispatched or rerun, no production database/B2 object was modified, and no deployment or publisher activation occurred.
