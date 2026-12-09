@@ -263,3 +263,20 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 - TDD RED was confirmed on test-only commit `78b35b9e6a8c3d6634141e4088776758f8bb64bf`: six new tests failed with expected ImportError for the not-yet-implemented functions. Green/full CI for the final code and pagination tests is pending at this addendum's current state.
 - Code remains PR #57, OPEN / unmerged. No Render configuration, secret, deployment, Cron run, recovery flag, provider API, production database or ticket state was changed.
 - Runtime API integration is still pending the owner-provisioned `RENDER_API_KEY` secret and hosted default-branch execution. Render events/logs are available to the connected Render account for read-only verification, but that connector access is not automatically available inside GitHub Actions.
+
+
+## Final hosted verification — exact code head 025aa258971723b44486652def52f2f83efeab1a
+
+- TDD RED was confirmed on the test-only commit: six new Render monitor tests failed with expected missing-function ImportErrors before implementation.
+- A subsequent test run caught two test-fixture clock errors in the new pagination tests; those tests were corrected to use an explicit UTC timestamp. No production code change was needed for that test-fixture correction.
+- Exact final code head `025aa258971723b44486652def52f2f83efeab1a` now passes:
+  - Phase 1 Safety Tests: **2,011 tests, 0 failures, 106 skipped**.
+  - Isolated PostgreSQL integration acceptance: **227 tests, 0 failures**.
+  - CMS Announcement Worker Tests: **2,011 tests, 0 failures, 106 skipped**.
+  - PostgreSQL security integration: PASS.
+  - Module 9 Safe Validation: PASS.
+  - Binance Square Auto Poster: safety job PASS; live-agent job skipped for PR event.
+  - Total: **7 executable jobs PASS, 1 intentionally skipped** across four hosted workflows.
+- This verifies the code and pagination tests in CI. It does not prove the live Render API key is configured or the GitHub scheduled watchdog has run against the live Render API.
+- PR #57 remains OPEN / unmerged. Latest PR head is documentation-only commit `025aa258971723b44486652def52f2f83efeab1a`; exact same head was CI-tested.
+- Remaining human/configuration gate: ensure GitHub Actions secret `RENDER_API_KEY` exists and is a read-only Render API key. The connector cannot inspect secret presence or values. Until default-branch execution emits `RENDER_MEDIA_MONITOR healthy=...`, live monitoring remains unverified.
