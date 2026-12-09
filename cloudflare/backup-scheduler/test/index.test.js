@@ -349,3 +349,20 @@ test("scheduler cron rechecks the delayed fallback grace deadline every 15 minut
   const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
   assert.match(config, /crons\s*=\s*\["\*\/15 \* \* \* \*"\]/);
 });
+
+test("fails closed when a workflow run lacks the fields needed to prove its slot", async () => {
+  let dispatches = 0;
+  await assert.rejects(runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ workflow_runs: [{ head_branch: "main" }] });
+    },
+  }), /GitHub workflow run history contains an invalid run record/);
+  assert.equal(dispatches, 0);
+});

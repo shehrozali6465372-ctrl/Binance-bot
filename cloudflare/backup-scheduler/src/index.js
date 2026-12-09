@@ -98,10 +98,19 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
     if (
       !Array.isArray(history?.workflow_runs) ||
       !Number.isSafeInteger(history?.total_count) ||
-      history.total_count < 0 ||
-      history.workflow_runs.some((run) => !Number.isSafeInteger(run?.id) || run.id <= 0)
+      history.total_count < 0
     ) {
       throw new Error("GitHub workflow run history response is invalid");
+    }
+    if (history.workflow_runs.some((run) =>
+      !Number.isSafeInteger(run?.id) ||
+      run.id <= 0 ||
+      typeof run?.head_branch !== "string" ||
+      run.head_branch.trim() === "" ||
+      typeof run?.created_at !== "string" ||
+      !Number.isFinite(Date.parse(run.created_at))
+    )) {
+      throw new Error("GitHub workflow run history contains an invalid run record");
     }
     for (const run of history.workflow_runs) {
       if (observedRunIds.has(run.id)) {
