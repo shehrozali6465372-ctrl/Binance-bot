@@ -354,3 +354,12 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 - Render CMS worker remains on `feature/binance-cms-announcement-worker`, auto-deploy ON. Its live deployment is `dep-dc71t66c6qcc73apni4g`, commit `672853f6818c14754c9b7948e9eb355a420ddaaa` (1 Dec 2026). This is also older than current main.
 - CMS worker configuration remains Free plan, public IP allowlist `0.0.0.0/0`, and empty health-check path. These are unaccepted production-readiness settings; no change was made.
 - Disposition: **Blocker #23 OPEN / deployed SHA does not match current main or latest reviewed PR heads**. Do not manually deploy or change service branch/auto-deploy. Reconcile release candidate, approval, deployment, smoke and rollback evidence first.
+
+
+## Scheduled watchdog evidence — 9 Dec 2026 16:26 UTC (supersedes earlier no-live-alert note)
+
+- Canonical-main scheduled watchdog run `48348915357` completed SUCCESS. Its job `148463662125` executed the trusted default-branch source at 16:26:00–16:26:02 UTC.
+- Log outcome: `daily-database-backup.yml` = PASS (latest scheduled run considered healthy/recent or in progress); `monitor-database-backup-freshness.yml` = ALERT (latest scheduled run older than 8 hours; referenced run `48186949678`); `backup-workflow-health-alert.yml` = PASS (the current watchdog run).
+- The watchdog log explicitly reported `BACKUP_ALERT_EMAIL_SENT count=1`. This is evidence that the workflow's email-sender path reported one alert sent for this run. The log does not disclose the recipient identity or prove delivery acknowledgement by the accountable Render/database operator.
+- Masked SMTP environment values were present; no credential values were read. Blocker #18 is therefore **PARTIAL**: a scheduled alert-send event is now evidenced, but accountable recipient identity and acknowledgement remain unverified. Do not describe this as end-to-end operator notification acceptance.
+- The freshness alert is current operational evidence and requires investigation of the stale/missed freshness-monitor schedule. It does not prove the underlying backup object is corrupt or absent. No backup, database, Render service, deployment or recovery state was changed.
