@@ -69,3 +69,21 @@ This is an incremental continuation record; it does not replace earlier project 
 - This verifies the code and pagination tests in CI. It does not prove the live Render API key is configured or the GitHub scheduled watchdog has run against the live Render API.
 - PR #57 remains OPEN / unmerged. Latest PR head is documentation-only commit `025aa258971723b44486652def52f2f83efeab1a`; exact same head was CI-tested.
 - Remaining human/configuration gate: ensure GitHub Actions secret `RENDER_API_KEY` exists and is a read-only Render API key. The connector cannot inspect secret presence or values. Until default-branch execution emits `RENDER_MEDIA_MONITOR healthy=...`, live monitoring remains unverified.
+
+
+## Final #19 delta — read-only Render monitor guardrails and hosted verification (9 Dec)
+
+- Added a separate regression proving that the log line `media recovery monitoring skipped: read-only database target settings are not configured` is counted as unhealthy. This prevents a disabled recovery guard from masking an unavailable backlog monitor; the watchdog now emails an alert for this state when Render API credentials are configured.
+- Render Cron event parser accepts both `successful` / `unsuccessful` and `succeeded` / `failed`, plus `canceled`.
+- Latest code head: `b98d51c13547f7cbf6d902f9f26fe7f8fbbc20be`. Exact-head hosted checks all passed:
+  - Phase 1 Safety Tests: **2,013 tests, 0 failures, 106 skipped**.
+  - CMS Announcement Worker Tests: **2,013 tests, 0 failures, 106 skipped**.
+  - Isolated PostgreSQL integration acceptance: **227 tests, 0 failures**.
+  - PostgreSQL security integration: PASS.
+  - Module 9 Safe Validation: PASS.
+  - Binance Square Auto Poster safety job: PASS; live-agent job intentionally skipped on PR event.
+  - Total: **7 executable jobs PASS, 1 intentionally skipped** across four workflows.
+- Latest read-only Render sample: 100 completed Cron events all had status `successful` (8 Dec 14:30:50Z through 9 Dec 15:15:28Z). Latest 100 filtered application logs all showed the disabled guard; no recovery metric lines were present because recovery remains disabled. Render log API reported `hasMore=true`; the new GitHub watchdog follows log pagination and counts aggregate metrics without emitting raw messages.
+- Runtime monitoring is not yet active: the GitHub Actions secret `RENDER_API_KEY` has not been verified as present, and the workflow must execute on default branch after merge to demonstrate API access. The GitHub connector cannot inspect secret names/values.
+- Missed-run detection remains `NOT_EVALUATED_NO_APPROVED_GRACE`; no grace threshold was invented. Blocker #19 is **PARTIAL — code and hosted CI pass; live scheduled watchdog/runtime and missed-run policy remain open**. Blocker #18 operator identity/acknowledgement remains OPEN.
+- No Render config, GitHub secret, deployment, Cron trigger, recovery flag, database, ticket, or provider state was changed.
