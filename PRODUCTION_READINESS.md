@@ -304,3 +304,10 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 
 - The latest 100 completed Cron events were all successful. Across 99 observed inter-completion gaps: minimum **13.29 min**, median **14.96 min**, p95 **15.69 min**, maximum **16.49 min**. This is an observed sample only, not an alert grace policy.
 - The sample spans 8 Dec 14:30:50Z to 9 Dec 15:15:28Z. A future missed-run grace must be owner-approved and account for Render's documented behavior of delaying the next run while a prior Cron execution is active.
+
+
+## GitHub governance blockers #20–22 recheck — 9 Dec 2026
+
+- **Blocker #20 — hosted CI acceptance: PASS for canonical-main CI evidence.** Current default branch `main` is at `5fd02674dedcbb4ab3fdcdcc133adac5253a20a1`. GitHub Actions push run `48249208065` on that exact SHA completed successfully: mocked safety suite **1,991 tests, 0 failures, 105 skipped**; isolated PostgreSQL integration **226 tests, 0 failures**. This verifies hosted CI on canonical main; it does not close live production DB/provider acceptance.
+- **Blocker #21 — branch protection/rulesets: PARTIAL / NOT FULLY VERIFIED.** GitHub branch metadata says `main.protected=true`, but the detailed protection endpoint returns 403 `Resource not accessible by integration`. Required-check names, review requirements, and bypass rules are still unverified.
+- **Blocker #22 — release promotion: PARTIAL.** PR #27 was merged to main on 7 Dec 2026 at `9121b1b6eb0cc65fbbdd0ad4dbf16ec1ffa1aaab`. The GitHub review list returned no submitted reviews for PR #27, so a PR merge is verified but independent review evidence is not. Do not mark the complete reviewed-promotion requirement PASS without review-policy evidence.
