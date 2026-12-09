@@ -1,9 +1,9 @@
-# Current production readiness — 2026-12-08
+# Current production readiness — 2026-12-10
 
 **Current verdict: NO-GO.** This addendum supersedes the older assessment below. No production database migration, production privilege handoff, deployment, or Square publishing activation was performed in this verification cycle.
 
 **Repository:** `shehrozali6465372-ctrl/Binance-bot`
-**Verified main commit:** `ec30d6c1ba7c5c13aa44e988656804e4f8401419`
+**Verified main commit:** `5fd02674dedcbb4ab3fdcdcc133adac5253a20a1`
 
 ## Changes merged and verified
 
@@ -14,39 +14,28 @@
 
 ## Current verified blockers
 
-### PB-2 — backup monitoring and recovery
+### PB-2 — backup monitoring and recovery (OPEN)
 
-- Latest scheduled daily backup found: **2026-12-07 14:04 UTC**, successful. B2 object: `binance_publisher_production-20261207T140417Z.dump.age` in `binance-w2e-db-backups-2026/postgres/daily`.
-- The configured daily slot is 03:30 UTC, but the observed scheduled run started at 14:04 UTC; the delay remains unexplained.
-- Latest scheduled freshness monitor found: **2026-12-07 19:03 UTC**, successful for the 18:07 UTC slot. Log reported `BACKUP_FRESHNESS=PASS` and object age 4.98 hours.
-- Freshness slots 06:07 and 12:07 UTC on Dec 7 were missed; 18:07 passed; the 23:07 slot was still within its two-hour grace window at the last check (23:14 UTC).
-- The watchdog has **no verified scheduled runs**; only manual runs were found. Its 15:11 and 21:11 UTC slots had no scheduled run; the latter had passed its two-hour grace deadline at the last check.
-- PR #43 improves missed-slot detection, but no post-merge scheduled evidence was present in the latest run-history check. Scheduled alert delivery is therefore still unproven. Manual-run email evidence does not close this gate.
-- B2's 14-day hide plus one-day delete lifecycle configuration was read back successfully; actual expiry of an aged backup object has not yet been observed.
-- Latest full restore evidence remains the Dec 6 09:16 UTC backup. The Dec 7 14:04 UTC object has not been independently restored.
-- Production Neon PITR history is **6 hours**. The production branch's automatic snapshot schedule is empty and its snapshot listing was empty.
-- Approved recovery targets are RPO ≤1 hour and RTO ≤4 hours; a measured restore drill against the newest backup and PITR continuity evidence remain open.
+- Latest scheduled daily encrypted backup: run `48359264059`, 2026-12-09 17:14:58 UTC, SUCCESS. The backup job and encrypted-upload step succeeded. The script performs `pg_dump`, Age encryption, B2 `rclone copyto`, and `rclone check`, then writes the completion marker. This is successful workflow evidence, not an independent B2 object metadata readback or restore.
+- Latest scheduled freshness monitor: run `48399850263`, 2026-12-09 20:37:44 UTC, SUCCESS.
+- Latest scheduled watchdog: run `48348915357`, 2026-12-09 16:25:50 UTC, SUCCESS. The expected 2026-12-09 21:11 UTC watchdog invocation was absent at the 22:45 UTC readback; cause is unknown.
+- The repository Actions secret-name inventory includes B2, backup-DSN and SMTP secret names, but **`RENDER_API_KEY` is absent**. The Render media monitor reports NOT_CONFIGURED and cannot authenticate until an owner adds a read-only Render API key. No secret values were read.
+- Still unaccepted: direct B2 object metadata/freshness, independent restore of the newest backup, measured RTO, PITR/WAL continuity against RPO, actual aged-object lifecycle expiry, email delivery and operator acknowledgement, and reliable scheduled-run coverage. PB-2 remains OPEN.
 
-### PB-5 — PostgreSQL migration and role boundary
+### PB-5 — production PostgreSQL migration and role boundary (OPEN / SUPPORT REQUIRED)
 
-Production target: Neon project `withered-cherry-74978567`, branch `production` (`br-dry-sun-azrjwevu`), database `binance_publisher_production`, PostgreSQL 16, `aws-ap-southeast-1`.
+Production target identity is `withered-cherry-74978567` / branch `br-dry-sun-azrjwevu` / database `binance_publisher_production`. Target identity approval does not authorize production migration or role changes.
 
-Read-only production snapshot:
-- 38 public tables, 6 sequences, and 5 migration-ledger rows.
-- 12 of the 41 expected application tables are absent; 20 source migrations remain pending (14 on-chain and 6 publication).
-- 35 tables are owned by `binance_publisher_owner`; 3 are already owned by `binance_publisher_migrator`.
-- The application role has broad table DML grants; the owner's default table ACL grants SELECT/INSERT/UPDATE/DELETE to the application role.
-- The migrator has public-schema CREATE; the migration login can SET the migrator role; the application role cannot CREATE in the schema and is not a member of the migrator.
+A read-only production query reconfirmed the provider-granted membership: `binance_publisher_owner` is a member of `binance_publisher_migrator`; grantor `cloud_admin`; `ADMIN OPTION=true`, `INHERIT=false`, `SET=false`. Ordinary owner-role REVOKE cannot remove this grant. Neon administrator/support must remove only this exact membership and verify the postcondition. No production role mutation was attempted.
 
-Disposable rehearsal branch: `pb5-role-handoff-script-test-2026-12-08` (`br-twilight-paper-azve67cj`):
-- All 25 source migration versions were represented in the ledger with 25 distinct checksums.
-- 50/50 tables and 9/9 sequences ended owned by `binance_publisher_migrator`.
-- Application table grants: 0 missing, 0 extra against the role-audit contract.
-- No application default table grants and no PUBLIC table/sequence grants remained.
-- Application could not assume the migrator; migration login could SET the migrator; owner's temporary SET option was restored to false.
-- The one-time handoff script completed successfully. The disposable compute endpoint was suspended afterward.
+Publication migration and role-handoff code has passed disposable/hosted checks, but production migrations, ACL handoff and post-migration audit remain unperformed. PR #60 records client-to-proxy TLS settings and provider attestations; the internal proxy-to-compute hop remains independently unverified pending Neon confirmation or documented risk acceptance.
 
-The rehearsal mirrored the repository's directory-scoped transaction/advisory-lock sequence through Neon SQL transactions; it did not invoke the Python migration runner itself. The publication transaction used the connector's owner session with a temporary SET option to exercise the effective migrator role; the migration-login role's SET capability was independently verified, but its own credential was not used. CI covers the runner and role-audit tests. Production remains unchanged: the 20 migrations are still pending and the role handoff has not been executed there.
+### Release governance and operational deployment
+
+- **#20 VERIFIED CLOSED** for baseline required CI enforcement. **#21 VERIFIED CLOSED**: `main.protected=true`, one required approval, stale-review dismissal, conversation resolution, admin enforcement, strict three required checks, force-push disabled and deletion disabled.
+- **#22 PARTIAL**: PRs #54 and #56–#60 remain OPEN / UNMERGED. Required checks are green on their latest heads, but each still needs one eligible independent approving review. Repository collaborator inventory currently contains only the owner account; self-approval is not permitted.
+- Render recovery Cron still runs the disabled guard every 15 minutes on `work/module9-continuation-local`, auto-deploy OFF. Its latest inspected runs succeeded but log `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. Do not enable recovery.
+- CMS worker remains Free plan, auto-deploy ON, public allowlist `0.0.0.0/0`, no health-check path; not production-accepted.
 
 ## Remaining gates before production GO
 
@@ -230,7 +219,7 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 
 
 
-## 2026-12-09 — Blocker #21 baseline protection evidence; review enforcement unverified
+## HISTORICAL / SUPERSEDED — 2026-12-09 Blocker #21 baseline protection evidence; review enforcement unverified
 
 GitHub main-branch protection was enabled and read back successfully after the preceding unprotected-branch observation.
 
@@ -244,7 +233,7 @@ GitHub main-branch protection was enabled and read back successfully after the p
 Overall production verdict remains **NO-GO**; branch protection does not close Neon provider membership, backup recovery, production migration, key custody, or live acceptance gates.
 
 
-### Additional blocker closure reconciliation — 9 December 2026
+### HISTORICAL / SUPERSEDED — Additional blocker closure reconciliation — 9 December 2026
 
 - **#7 VERIFIED CLOSED for isolated PostgreSQL integration acceptance:** the final PR #41 hosted Phase 1 Safety Tests included the isolated PostgreSQL integration acceptance and PostgreSQL security integration jobs; both were part of the four successful hosted workflows. This closes the isolated test-acceptance requirement only, not production database acceptance or production migration.
 - **#20 VERIFIED CLOSED for baseline required CI enforcement:** hosted PR CI is active and the three currently configured required contexts are strict on canonical `main`. Code-path-specific workflows must still be checked when their paths change; this does not mean all specialized workflows are required for documentation-only changes.
@@ -253,12 +242,12 @@ Overall production verdict remains **NO-GO**; branch protection does not close N
 - **#23 OPEN:** final release SHA/deployment reconciliation and rollback readiness remain unaccepted.
 
 
-### Branch-protection required-check correction
+### HISTORICAL / SUPERSEDED — Branch-protection required-check correction
 
 A docs-only PR demonstrated that five code-path-specific checks are not emitted for documentation-only changes. The observed required-check rule therefore requires the three checks that are present on the docs PR and cover the baseline safety/integration gate: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, and `mocked-safety-tests`. Strict up-to-date status is reported as required. The connected readback does not independently expose required-review count, conversation-resolution enforcement, admin enforcement, or force-push/deletion settings; those controls remain UNVERIFIED in this evidence record. Code-specific Auto Poster/CMS/other workflow checks must still be inspected and pass whenever their paths trigger those workflows; they are not branch-protection required contexts.
 
 
-## 2026-12-09 continuation — verified scheduler hardening and Render recovery guard
+## HISTORICAL / SUPERSEDED — 2026-12-09 scheduler hardening and Render recovery checkpoint
 
 ### PR #56 — backup fallback scheduler code acceptance (not operational recovery)
 
@@ -376,3 +365,13 @@ The `binance-cms-announcement-worker` service (`srv-dbrr6ctg1s2s73dbi0cg`) in th
 - No recent service events were returned in the default seven-day event window.
 
 This service is not accepted for production: Free plan reliability, unrestricted ingress, and missing health-check configuration remain unresolved. Because auto-deploy is enabled on its configured branch, do not push to that branch or change Render settings without an approved deployment plan. No service setting, secret, plan, IP allowlist, health check, or deployment was changed.
+
+
+## 2026-12-10 — authoritative PR and blocker checkpoint
+
+- PR #54 latest head `543357c8460b5ee1afbfca0c8c91003af8252756`: all three required checks SUCCESS; all review threads resolved; OPEN / UNMERGED.
+- PR #56 latest head `6c44a1b835c7ca4994411292eefcfc1a058a8afb`: eight executable hosted checks SUCCESS; `run-agent` intentionally SKIPPED; OPEN / UNMERGED. Its 4xx rejected-dispatch claim release fix has 26/26 local scheduler tests passing.
+- PR #57 latest head `65d528e3d37c85353b6aafde7d582d655dd49cae`: seven executable hosted checks SUCCESS; `run-agent` intentionally SKIPPED; OPEN / UNMERGED. Its upload-age correction has 98 local related tests passing, 32 skipped; local entrypoint tests were blocked by missing optional psycopg, while hosted checks passed.
+- PR #58 head `4016bffef7f9abea0bd94233d53fcc3d9095dcc9`, PR #59 head `7e7c2133403ef5555af939da0491282914e9859f`, and PR #60 head `e660bd59027a5e36892d6c0c15739804cdb3be24` all have their required hosted checks SUCCESS; all remain OPEN / UNMERGED.
+- All six PRs require one eligible independent approving review. The repository collaborator inventory currently contains only the owner, so this approval cannot be produced by the owner or this assistant. No merge or branch-protection bypass was performed.
+- **Current production disposition: PARTIAL / NOT PRODUCTION-READY / NO-GO.** PB-2, PB-5, key custody, live Render recovery, live Binance provider/media acceptance, and Square publication acceptance remain open.
