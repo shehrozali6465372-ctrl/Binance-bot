@@ -219,3 +219,15 @@ class RenderMediaMonitoringUnavailableTests(unittest.TestCase):
         self.assertFalse(result["healthy"])
         self.assertEqual(result["monitoring_skipped_count"], 1)
         self.assertEqual(result["disabled_guard_log_count"], 1)
+
+
+class RenderCronWebhookStatusCompatibilityTests(unittest.TestCase):
+    def test_render_event_succeeded_status_is_accepted_as_success(self):
+        from scripts.check_backup_workflow_health import summarize_render_cron_events
+
+        result = summarize_render_cron_events([
+            {"timestamp": "2026-12-09T15:45:00Z", "type": "cron_job_run_ended", "details": {"status": "succeeded"}},
+        ], now=datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc))
+
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["successful_count"], 1)
