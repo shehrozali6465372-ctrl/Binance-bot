@@ -90,6 +90,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   runsUrl.searchParams.set("per_page", "100");
 
   let pageUrl = runsUrl;
+  let observedRunCount = 0;
   for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
     const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
     const history = await historyResponse.json();
@@ -103,11 +104,20 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
     if (history.total_count > MAX_HISTORY_PAGES * 100) {
       throw new Error("GitHub workflow run history exceeds the 1,000-result API limit");
     }
+    observedRunCount += history.workflow_runs.length;
+    if (observedRunCount > history.total_count) {
+      throw new Error("GitHub workflow run history response is inconsistent");
+    }
     if (hasRunForExpectedWindow(history.workflow_runs, branch, window, currentTime)) {
       return { action: "already_started", expected_backup_at: window.start.toISOString() };
     }
     const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
-    if (!next) break;
+    if (!next) {
+      if (observedRunCount !== history.total_count) {
+        throw new Error("GitHub workflow run history pagination is incomplete");
+      }
+      break;
+    }
     if (page === MAX_HISTORY_PAGES) throw new Error("GitHub workflow run history exceeded the safe pagination limit");
     pageUrl = next;
   }
