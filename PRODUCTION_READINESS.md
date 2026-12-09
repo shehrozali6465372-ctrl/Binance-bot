@@ -375,3 +375,13 @@ This service is not accepted for production: Free plan reliability, unrestricted
 - PR #58 head `4016bffef7f9abea0bd94233d53fcc3d9095dcc9`, PR #59 head `7e7c2133403ef5555af939da0491282914e9859f`, and PR #60 head `e660bd59027a5e36892d6c0c15739804cdb3be24` all have their required hosted checks SUCCESS; all remain OPEN / UNMERGED.
 - All six PRs require one eligible independent approving review. The repository collaborator inventory currently contains only the owner, so this approval cannot be produced by the owner or this assistant. No merge or branch-protection bypass was performed.
 - **Current production disposition: PARTIAL / NOT PRODUCTION-READY / NO-GO.** PB-2, PB-5, key custody, live Render recovery, live Binance provider/media acceptance, and Square publication acceptance remain open.
+
+
+## 2026-12-10 04:20 PKT — owner-reported Render API key provisioning and PR #57 handoff
+
+- The owner reports that GitHub repository secret `RENDER_API_KEY` has been saved. The GitHub integration cannot inspect repository secret names or values, so this is recorded as **OWNER-REPORTED / NOT INDEPENDENTLY VERIFIED**; no key value was requested or read.
+- PR #57's current workflow diff explicitly maps `secrets.RENDER_API_KEY` to the watchdog process and supplies the verified workspace ID `tea-db8u854s728c73b3pr60` and Cron service ID `crn-dc67756c6qcc73bao9gg`. Its permission model remains read-only. The same wiring is not yet on `main`.
+- PR #57 remains OPEN / UNMERGED. Therefore the default-branch scheduled watchdog cannot yet prove live Render API authentication. Do not dispatch from the PR branch: the workflow's manual-dispatch guard restricts execution to the default branch.
+- Read-only Render API recheck at 2026-12-09 23:15 UTC confirmed the Cron remains not suspended, scheduled `*/15 * * * *`, with auto-deploy OFF. Latest service metadata reports last successful run at 23:15:27 UTC.
+- Read-only event history returned successful Cron run completions through 23:15 UTC. Filtered application logs from 22:00–23:15 UTC returned six entries, each stating `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`; no recovery activation or ticket mutation occurred.
+- **Disposition:** secret provisioning is owner-reported; live GitHub-to-Render authentication and metrics remain **PENDING PR #57 merge + default-branch scheduled watchdog execution**. Recovery remains disabled. Do not merge without the required independent approval, deploy, alter Render configuration, or enable recovery.
