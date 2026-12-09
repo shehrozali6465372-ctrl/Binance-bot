@@ -192,6 +192,12 @@ def collect_health(
         workflow = by_name.get(filename)
         if not workflow:
             health = evaluate_latest_run([], now=current, max_age_hours=max_age)
+        elif workflow.get("state") != "active":
+            health = {
+                "healthy": False,
+                "reason": f"workflow is not active (state={workflow.get('state') or 'unknown'})",
+                "url": "",
+            }
         else:
             encoded = urllib.parse.quote(str(workflow["id"]), safe="")
             runs = _github_get(
