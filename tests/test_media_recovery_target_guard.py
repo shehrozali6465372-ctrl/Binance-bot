@@ -34,7 +34,7 @@ class MediaRecoveryTargetGuardTests(unittest.TestCase):
         with patch('scripts.recover_media_upload_tickets.connect', return_value=conn) as connect:
             validate_media_recovery_target(dsn, 'db.example.test', 'binance_publisher_production')
         self.assertTrue(conn.closed)
-        self.assertEqual(conn.calls, ['SELECT current_database()'])
+        self.assertEqual(conn.calls, ['SELECT current_database() AS current_database'])
         self.assertEqual(connect.call_args.kwargs['options'], '-c default_transaction_read_only=on')
 
     def test_rejects_sslmode_require_before_connect(self):
