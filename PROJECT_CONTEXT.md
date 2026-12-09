@@ -9600,3 +9600,8 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Blocker #22 remains **PARTIAL**: PR #41 and PR #53 reached main; future promotion is now protected. The docs checkpoint PR #54 is Draft and requires independent review.
 - Blocker #23 remains **OPEN** pending final release/deployment SHA reconciliation and rollback readiness.
 - Production verdict remains **NO-GO**; Neon cloud_admin membership, backup recovery, key custody, Render/live media, provider and Square publication gates remain open.
+
+
+### Branch-protection check-set correction
+
+The final strict required-check set is the three contexts present on documentation-only PRs: isolated PostgreSQL integration acceptance, mocked Module 9 validation, and mocked safety tests. The other code-path-specific workflows still run when relevant paths change and must be checked before merging those changes; they are not required contexts because they are not emitted for docs-only PRs. One independent review and conversation resolution remain required.
