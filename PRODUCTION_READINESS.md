@@ -1,8 +1,97 @@
-# Production Readiness Report — Binance-bot
+# Current production readiness — 2026-12-08
 
-**Assessment date:** 2026-11-10 UTC  
-**Repository:** `shehrozali6465372-ctrl/Binance-bot`  
-**Branch:** `feature/binance-cms-announcement-worker`  
+**Current verdict: NO-GO.** This addendum supersedes the older assessment below. No production database migration, production privilege handoff, deployment, or Square publishing activation was performed in this verification cycle.
+
+**Repository:** `shehrozali6465372-ctrl/Binance-bot`
+**Verified main commit:** `ec30d6c1ba7c5c13aa44e988656804e4f8401419`
+
+## Changes merged and verified
+
+- **PR #43** — backup workflow missed-slot detection; merged. Its head CI had 7 successful checks, 1 expected skip, 0 failures.
+- **PR #48** — migration-login, migrator schema-create, replication/elevated-role and SET-membership checks; merged. Head CI had 7 successful checks, 1 expected skip, 0 failures.
+- **PR #49** — one-time owner-only PostgreSQL role handoff SQL and contract tests; merged. Head CI had 7 successful checks, 1 expected skip, 0 failures.
+- PR #49's handoff script was executed on a disposable production-derived Neon branch. The endpoint was suspended after the rehearsal.
+
+## Current verified blockers
+
+### PB-2 — backup monitoring and recovery
+
+- Latest scheduled daily backup found: **2026-12-07 14:04 UTC**, successful. B2 object: `binance_publisher_production-20261207T140417Z.dump.age` in `binance-w2e-db-backups-2026/postgres/daily`.
+- The configured daily slot is 03:30 UTC, but the observed scheduled run started at 14:04 UTC; the delay remains unexplained.
+- Latest scheduled freshness monitor found: **2026-12-07 19:03 UTC**, successful for the 18:07 UTC slot. Log reported `BACKUP_FRESHNESS=PASS` and object age 4.98 hours.
+- Freshness slots 06:07 and 12:07 UTC on Dec 7 were missed; 18:07 passed; the 23:07 slot was still within its two-hour grace window at the last check (23:14 UTC).
+- The watchdog has **no verified scheduled runs**; only manual runs were found. Its 15:11 and 21:11 UTC slots had no scheduled run; the latter had passed its two-hour grace deadline at the last check.
+- PR #43 improves missed-slot detection, but no post-merge scheduled evidence was present in the latest run-history check. Scheduled alert delivery is therefore still unproven. Manual-run email evidence does not close this gate.
+- B2's 14-day hide plus one-day delete lifecycle configuration was read back successfully; actual expiry of an aged backup object has not yet been observed.
+- Latest full restore evidence remains the Dec 6 09:16 UTC backup. The Dec 7 14:04 UTC object has not been independently restored.
+- Production Neon PITR history is **6 hours**. The production branch's automatic snapshot schedule is empty and its snapshot listing was empty.
+- Approved recovery targets are RPO ≤1 hour and RTO ≤4 hours; a measured restore drill against the newest backup and PITR continuity evidence remain open.
+
+### PB-5 — PostgreSQL migration and role boundary
+
+Production target: Neon project `withered-cherry-74978567`, branch `production` (`br-dry-sun-azrjwevu`), database `binance_publisher_production`, PostgreSQL 16, `aws-ap-southeast-1`.
+
+Read-only production snapshot:
+- 38 public tables, 6 sequences, and 5 migration-ledger rows.
+- 12 of the 41 expected application tables are absent; 20 source migrations remain pending (14 on-chain and 6 publication).
+- 35 tables are owned by `binance_publisher_owner`; 3 are already owned by `binance_publisher_migrator`.
+- The application role has broad table DML grants; the owner's default table ACL grants SELECT/INSERT/UPDATE/DELETE to the application role.
+- The migrator has public-schema CREATE; the migration login can SET the migrator role; the application role cannot CREATE in the schema and is not a member of the migrator.
+
+Disposable rehearsal branch: `pb5-role-handoff-script-test-2026-12-08` (`br-twilight-paper-azve67cj`):
+- All 25 source migration versions were represented in the ledger with 25 distinct checksums.
+- 50/50 tables and 9/9 sequences ended owned by `binance_publisher_migrator`.
+- Application table grants: 0 missing, 0 extra against the role-audit contract.
+- No application default table grants and no PUBLIC table/sequence grants remained.
+- Application could not assume the migrator; migration login could SET the migrator; owner's temporary SET option was restored to false.
+- The one-time handoff script completed successfully. The disposable compute endpoint was suspended afterward.
+
+The rehearsal mirrored the repository's directory-scoped transaction/advisory-lock sequence through Neon SQL transactions; it did not invoke the Python migration runner itself. The publication transaction used the connector's owner session with a temporary SET option to exercise the effective migrator role; the migration-login role's SET capability was independently verified, but its own credential was not used. CI covers the runner and role-audit tests. Production remains unchanged: the 20 migrations are still pending and the role handoff has not been executed there.
+
+## Remaining gates before production GO
+
+1. Obtain post-merge scheduled backup, freshness, watchdog, and scheduled email-delivery evidence.
+2. Independently restore the Dec 7 backup object to an isolated target and measure RTO; verify PITR/WAL continuity against the approved RPO.
+3. Observe the B2 14-day lifecycle expiry on an aged object.
+4. Confirm the Neon PITR/snapshot retention strategy meets the approved recovery target.
+5. Execute the rehearsed production migration sequence only in an explicitly approved change window, then run the role audit against production.
+6. Complete live CMS connectivity and publication safety checks before any publisher activation.
+
+**No production GO has been granted.** A successful code merge or disposable rehearsal is not production activation.
+
+
+## 2026-12-09 continuation — explicit stop-list reconciliation
+
+### PB-5 — Neon owner-to-migrator membership (OPEN; provider support required)
+
+Production target remains project `withered-cherry-74978567`, branch `production` (`br-dry-sun-azrjwevu`), database `binance_publisher_production`.
+
+Read-only role-membership audit found this exact provider-granted membership:
+
+- Member: `binance_publisher_owner`
+- Granted role: `binance_publisher_migrator`
+- Grantor: `cloud_admin`
+- `ADMIN OPTION=true`, `INHERIT=false`, `SET=false`
+
+This is a stop-list item, not a completed remediation. The guarded SQL remediation attempt rolled back with SQLSTATE `P0001`; ordinary customer-role REVOKE did not remove the provider-granted membership. Do not repeat that ineffective REVOKE or attempt to assume `neon_superuser`. Neon Support must remove only this exact membership and confirm the postcondition. Preserve all other role memberships, ownership, grants, schema and data. No production mutation was performed.
+
+### PR / code integration status at this checkpoint
+
+- PR #53 (`fix/backup-monitor-schedule-delay-tdd`) remains OPEN / DRAFT / UNMERGED; mergeable=true. The delayed-schedule code and tests are present on the PR branch. Keep it unmerged until the required independent Phase 1 safety/review gate is satisfied and post-merge scheduled evidence can be collected.
+- PR #41 (`fix/blocker3-prod-migration-gate`) remains OPEN / DRAFT / UNMERGED; mergeable=false and based on a stale main SHA. Its migration/preflight work is not production-applied. Reconcile it against current main before review; do not merge a conflicted branch.
+- PB-2 remains OPEN: restore the newest backup independently, prove PITR/WAL continuity and RPO/RTO, observe actual aged-object lifecycle expiry, and verify scheduled monitoring/alert delivery after the monitoring fix reaches main.
+- PB-5 remains OPEN: production migration/ACL/role handoff is not authorized or complete. Any production migration requires an explicit maintenance/change window and a fresh target/backup preflight after the provider-granted membership is resolved.
+
+**Stop rule:** do not perform production role changes, production migrations, deployment, worker activation or Square publishing while any required PB-2/PB-5 gate remains open. Overall verdict remains **NO-GO**.
+
+---
+
+## Historical assessment (2026-11-10; superseded)
+
+
+**Assessment date:** 2026-11-10 UTC
+**Repository:** `shehrozali6465372-ctrl/Binance-bot`
+**Branch:** `feature/binance-cms-announcement-worker`
 **Current code commit:** `8c864932f250233434d3e100b4dfd0f933eced5b`
 
 **PR:** [#2 — Draft, open, unmerged](https://github.com/shehrozali6465372-ctrl/Binance-bot/pull/2)
@@ -85,3 +174,18 @@ The first real PostgreSQL CI run exposed a missing worker `SELECT(content_hash)`
 - Verification after adding the workflow: YAML parse passed; `npm ci --omit=dev` installed 48 packages with 0 vulnerabilities; full Node suite passed 42 tests with 1 expected PostgreSQL integration skip locally; Python Layer 1 suite passed 65/65 and compileall passed; `git diff --check` passed. GitHub Actions push run `42834842465` and PR run `42834856446` both completed SUCCESS on this commit; all three jobs passed in each run, including the disposable PostgreSQL 16 migration/role/TLS integration. The new schedule itself was not dispatched; an actual manual CMS run remains pending.
 - **Operational limitation:** this is a bounded WebSocket push-stream window, not REST polling. A one-minute target gap remains between four-minute sessions, in addition to GitHub schedule delay/drop risk. The CMS stream has no verified historical replay guarantee, so announcements can be missed during gaps or missed runs. This is not certified continuous production ingestion.
 - **Activation blocker:** repository default branch is `main`; GitHub scheduled workflows run only from the default branch. PR #2 currently targets `layer-1/completion-hardening`, not `main`; merging that PR into its current base alone will NOT activate the schedule. The workflow must separately reach `main` through an explicitly approved integration path. PR #2 remains Draft/open/unmerged. No PR-base change, merge, deployment, manual dispatch, secret configuration, live CMS connection, or Square post occurred.
+
+
+### 2026-12-09 — Render recovery/CMS service recheck
+
+- In the confirmed `3rd render 3500` workspace, `binance-media-upload-recovery` remains on `work/module9-continuation-local`, auto-deploy OFF, scheduled `*/15 * * * *`, not suspended. The 9-Dec 00:15:17 UTC run completed successfully at 00:15:41 UTC; application log explicitly reported `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. This confirms the disabled-path smoke only; recovery remains disabled and Blocker #15 is not closed.
+- `binance-cms-announcement-worker` remains on `feature/binance-cms-announcement-worker`, auto-deploy ON, Free plan, public IP allowlist `0.0.0.0/0`, and no configured health-check path. This is not a production-suitable/accepted worker deployment. No service configuration was changed.
+- Direct Render env-name inspection showed only `MEDIA_RECOVERY_ENABLED` on the recovery Cron; CMS worker direct names included the Binance API key/secret names, CMS receipt keyring/trust names, `DATABASE_URL`, and `PUBLIC_SERVICE_URL`. Values were not read. Linked environment-group variables are not included in that API response, so absence from all effective config is not established. Blocker #11 remains NOT VERIFIED pending full effective-config and custody verification.
+- PR #53 (`fix/backup-monitor-schedule-delay-tdd`) was merged to `main` on 2026-12-09 at merge commit `7757c084ca734072a382e0643dd982708d9bd612`. The exact PR head `6c1da385cfdad83b11b060e54ac8bc294e65d4df` had four hosted workflows complete successfully: Auto Poster, Phase 1 Safety Tests, CMS worker tests, and Module 9 Safe Validation. This is code/CI acceptance only; it does not prove backup RPO, live restore, or production recovery.
+
+## 2026-12-09 execution checkpoint
+
+- PB-2 delayed scheduled-run detection code has reached `main` through PR #53. Next closure evidence is fresh schedule-triggered runs for daily backup, freshness monitor, and watchdog, followed by actual B2 object freshness/metadata verification and alert-delivery acknowledgement.
+- PB-5 Neon provider-granted membership remains on the stop list: `binance_publisher_owner` is a member of `binance_publisher_migrator`, grantor `cloud_admin`, ADMIN OPTION true. Neon Support must remove only this membership and verify the postcondition. Do not repeat ordinary REVOKE or try `SET ROLE neon_superuser`.
+- PR #41 remains OPEN / DRAFT / UNMERGED / mergeable=false against stale base `dbf446f62e9763145ad2b1322df1e319b7fe9f9f`; current `main` advanced with PR #53. Do not merge until safely reconciled and all checks rerun.
+- Production migrations, role/grant changes, deployment, worker/recovery activation, and Square publishing remain NOT AUTHORIZED / NOT PERFORMED. Overall production verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.

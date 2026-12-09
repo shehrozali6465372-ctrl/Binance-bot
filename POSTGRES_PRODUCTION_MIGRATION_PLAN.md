@@ -1,3 +1,51 @@
+# Verification addendum — 2026-12-08
+
+**Production status: NO-GO; no production schema or privilege mutation performed.**
+
+Target: Neon project `withered-cherry-74978567`, production branch `br-dry-sun-azrjwevu`, database `binance_publisher_production`, PostgreSQL 16, region `aws-ap-southeast-1`.
+
+## Read-only production baseline
+
+- 38 public tables and 6 sequences.
+- 5 migration-ledger rows; 20 source migrations pending (on-chain `0002–0015`, publication `0005–0010`).
+- 12 of the 41 expected application tables are absent.
+- 35 existing tables are owned by `binance_publisher_owner`; 3 are already owned by `binance_publisher_migrator`.
+- The application role has broad DML grants and the owner role has default table grants for SELECT/INSERT/UPDATE/DELETE.
+- `binance_publisher_migrator` has public-schema CREATE. `binance_publisher_migration_login` can SET the migrator. The application role cannot CREATE in the schema and is not a migrator member.
+
+## Rehearsed migration order
+
+The first-time migration order must respect the current ownership split:
+
+1. Apply on-chain migrations `0002–0015` as `binance_publisher_owner` (no migration-role switch). These migrations alter pre-existing owner-owned on-chain tables.
+2. Apply publication migrations `0005–0010` as `binance_publisher_migration_login` with `SET LOCAL ROLE binance_publisher_migrator`. These migrations alter validation tables already owned by the migrator and create publication tables.
+3. As `binance_publisher_owner`, execute `scripts/production/role_ownership_handoff.sql` in one transaction. It transfers 44 owner-owned tables (35 pre-existing plus 9 new on-chain tables). It intentionally leaves the 6 already migrator-owned tables (3 pre-existing plus 3 publication tables) untouched.
+4. Run `scripts/audit_onchain_postgres_roles.py` with the migration-owner, migration-login, and application-role names. Require a full PASS.
+5. Future migrations use the dedicated migration login with `migration_role=binance_publisher_migrator`.
+
+The role handoff temporarily grants the owner's SET option, switches to the migrator for default-ACL cleanup and runtime grants, then resets role and revokes that temporary SET option. The application receives only the grants defined by the audit contract.
+
+## Disposable production-derived rehearsal — PASS
+
+Branch: `pb5-role-handoff-script-test-2026-12-08` (`br-twilight-paper-azve67cj`).
+
+- The two migration directories were applied in separate transactions using the migration advisory lock and the role split above.
+- The 25-entry ledger contains 25 distinct versions. The five pre-existing source checksums were independently rechecked; the 20 pending entries were computed from the exact source files.
+- The one-time role handoff SQL executed successfully.
+- Post-handoff: 50/50 tables owned by migrator; 9/9 sequences owned by migrator; application grants 0 missing and 0 extra; no application default table grants; no PUBLIC table/sequence grants.
+- Application role cannot assume migrator or CREATE in public; migration login can SET migrator; owner's temporary SET option is false after cleanup.
+- The disposable compute endpoint was suspended after verification.
+
+**Execution limitation:** This was a Neon SQL-transaction rehearsal matching the repository's per-directory transaction and advisory-lock semantics. The Python migration runner itself was not invoked against this branch. Its CI tests passed, but a production run must still use the reviewed runner and verify each resulting ledger checksum. The disposable publication-migration transaction used the Neon connector's owner session with a temporary SET option to exercise the effective migrator role; the dedicated migration-login role's SET capability was independently verified. The actual database connection authenticated as `binance_publisher_migration_login` was not exercised in this rehearsal and must be used for the production publication migration run.
+
+## Production gate
+
+The production branch remains at 5 ledger rows with 20 migrations pending. No production DDL, ownership transfer, ACL change, deployment, or publisher activation has been performed. RPO ≤1 hour and RTO ≤4 hours remain the recovery targets; measured restore evidence is still required. Production execution requires an explicit approved change window and GO.
+
+---
+
+## Original plan and historical snapshot
+
 # PostgreSQL Production Migration Plan — Draft / No-Go
 
 **Scope:** `layer1/migrations/postgresql/` and `layer1/migrations/publication_postgresql/`  
