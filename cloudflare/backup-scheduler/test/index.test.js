@@ -12,7 +12,11 @@ const env = {
 };
 
 function jsonResponse(payload, status = 200, headers = {}) {
-  return new Response(JSON.stringify(payload), {
+  const body = { ...payload };
+  if (!Object.hasOwn(body, "total_count") && Array.isArray(body.workflow_runs)) {
+    body.total_count = body.workflow_runs.length;
+  }
+  return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json", ...headers },
   });
