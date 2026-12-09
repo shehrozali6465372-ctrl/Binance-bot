@@ -390,10 +390,6 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
         self.assertFalse(any("FROM pg_class" in query for query, _ in connection.queries))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PostgresRolePrivilegeMatrixDocumentationTests(unittest.TestCase):
     def test_validation_result_matrix_documents_read_and_append_privileges(self):
         from pathlib import Path
@@ -402,3 +398,6 @@ class PostgresRolePrivilegeMatrixDocumentationTests(unittest.TestCase):
         for table in ("content_draft_validation_results", "visual_validation_results"):
             row = next(line for line in matrix.splitlines() if f"`{table}`" in line)
             self.assertIn("SELECT, INSERT", row, msg=f"{table} matrix entry must match the role-audit contract")
+
+if __name__ == "__main__":
+    unittest.main()
