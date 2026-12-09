@@ -9590,3 +9590,13 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - One approving review is required; stale approvals are dismissed; conversation resolution is required; admin enforcement is enabled; force pushes and branch deletion are disabled.
 - Future merges require an independent reviewer. This documentation-only checkpoint is being submitted through a PR because direct main pushes are now blocked.
 - Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO** for the independent Neon, backup/restore, key custody, and live provider/publication gates.
+
+
+## 2026-12-09 — integration/release blocker closure update
+
+- Blocker #7 is **VERIFIED CLOSED for isolated PostgreSQL integration acceptance**: PR #41 hosted Phase 1 Safety Tests ran isolated PostgreSQL integration acceptance and PostgreSQL security integration successfully. This does not certify production DB or authorize production migrations.
+- Blocker #20 is **VERIFIED CLOSED**: hosted PR CI is active and strict required checks are now enforced for PRs targeting main.
+- Blocker #21 is **VERIFIED CLOSED**: main branch protection readback reports protected=true with 8 strict checks, one approval, stale-review dismissal, conversation resolution, admin enforcement, and force-push/deletion disabled.
+- Blocker #22 remains **PARTIAL**: PR #41 and PR #53 reached main; future promotion is now protected. The docs checkpoint PR #54 is Draft and requires independent review.
+- Blocker #23 remains **OPEN** pending final release/deployment SHA reconciliation and rollback readiness.
+- Production verdict remains **NO-GO**; Neon cloud_admin membership, backup recovery, key custody, Render/live media, provider and Square publication gates remain open.
