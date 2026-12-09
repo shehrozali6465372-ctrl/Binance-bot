@@ -51,7 +51,7 @@ function nextHistoryPage(response, expectedUrl, branch, createdRange) {
     next.searchParams.get("branch") !== branch ||
     next.searchParams.get("created") !== createdRange ||
     next.searchParams.get("per_page") !== "100" ||
-    !/^\\d+$/.test(next.searchParams.get("page") || "")
+    !/^\d+$/.test(next.searchParams.get("page") || "")
   ) {
     throw new Error("pagination URL is outside the configured GitHub workflow-runs endpoint");
   }
