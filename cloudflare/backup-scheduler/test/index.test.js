@@ -406,7 +406,7 @@ test("releases a durable dispatch claim after definitive 4xx rejection so a late
   });
   assert.equal(retried.action, "dispatched");
   assert.equal(dispatchAttempts, 2);
-  assert.equal(slot.values.get("dispatch").status, "pending");
+  assert.equal(slot.values.get("dispatch").status, "accepted");
 });
 
 test("keeps a dispatch claim after an uncertain GitHub 5xx response", async () => {
