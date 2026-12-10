@@ -32,11 +32,28 @@ class FreshMigrationRuntimeGrantTests(unittest.TestCase):
         actual = {x.strip().removeprefix('public.').strip('"') for x in match.group(1).split(',')}
         self.assertEqual(actual, set(AUDIT_SEQUENCES))
 
+    def test_backup_reader_gets_read_only_default_privileges_for_migrator_owned_objects(self):
+        normalized = "\n".join(" ".join(statement.split()) for statement in self.statements).upper()
+        self.assertIn(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE BINANCE_PUBLISHER_MIGRATOR IN SCHEMA PUBLIC "
+            "GRANT SELECT ON TABLES TO BINANCE_BACKUP_READER",
+            normalized,
+        )
+        self.assertIn(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE BINANCE_PUBLISHER_MIGRATOR IN SCHEMA PUBLIC "
+            "GRANT SELECT ON SEQUENCES TO BINANCE_BACKUP_READER",
+            normalized,
+        )
+        self.assertNotIn("GRANT INSERT ON TABLES TO BINANCE_BACKUP_READER", normalized)
+        self.assertNotIn("GRANT UPDATE ON TABLES TO BINANCE_BACKUP_READER", normalized)
+        self.assertNotIn("GRANT USAGE ON SEQUENCES TO BINANCE_BACKUP_READER", normalized)
+
     def test_script_is_safe_for_fresh_migrator_owned_layout(self):
         upper = '\\n'.join(self.statements).upper()
         self.assertIn('SET LOCAL ROLE BINANCE_PUBLISHER_MIGRATOR', upper)
         self.assertNotIn('ALTER TABLE', upper)
-        self.assertNotIn('ALTER DEFAULT PRIVILEGES', upper)
+        self.assertNotIn('ALTER DEFAULT PRIVILEGES FOR ROLE BINANCE_PUBLISHER_MIGRATOR IN SCHEMA PUBLIC GRANT ALL', upper)
+        self.assertNotIn('ALTER DEFAULT PRIVILEGES FOR ROLE BINANCE_PUBLISHER_MIGRATOR IN SCHEMA PUBLIC GRANT INSERT', upper)
         self.assertNotIn('GRANT BINANCE_PUBLISHER_MIGRATOR TO BINANCE_PUBLISHER_OWNER', upper)
         self.assertNotIn('REVOKE SET OPTION', upper)
         self.assertNotIn('PASSWORD', upper)
