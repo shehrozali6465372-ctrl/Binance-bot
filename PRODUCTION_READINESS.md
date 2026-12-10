@@ -254,3 +254,18 @@ The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` 
 Request written confirmation from Neon Support / Trust Center for the production project’s proxy-to-compute transport boundary: whether that hop is encrypted in transit, the minimum protocol/version, and whether the published TLS 1.2+ statement explicitly covers that internal hop. If Neon confirms the platform-level control, attach the response and close the provider-attestation portion. If Neon does not expose per-hop details, record that limitation as a vendor-managed control and obtain the project owner’s risk acceptance; do not manufacture a direct TLS test or interpret `pg_stat_ssl.ssl=false` as proof either way.
 
 **No production database settings, role grants, migrations, secrets, Render services or deployments were changed.** The current client-side TLS guards remain strict; no weakening of `verify-full` or channel binding is permitted.
+
+
+## 2026-12-10 — production account switched to new Neon account (read-only verification)
+
+The operator explicitly designated the previous `Binance bot` Neon account as testing/rehearsal only and the new `Binance bot only production` account as the sole production target. This supersedes the older assumption that `withered-cherry-74978567` is the production target. The old account's provider-granted `cloud_admin` role-membership issue is now a test-account issue; do not bypass it or use it as the production database.
+
+**New production target:** organization `org-long-frog-46678902`; project `my-first-project` (`billowing-wildflower-89660878`); region `aws-ap-southeast-1`; PostgreSQL 18.7; default branch `production` (`br-damp-bird-bi3ouq70`); database `neondb`; owner `neondb_owner`.
+
+Read-only checks confirmed the new target is ready but empty: zero public tables, only the default owner role, active read-write compute, and no migrated application schema. Current settings are not yet production-hardened: public connections are allowed, IP allowlist is empty, production branch is unprotected, pooling is disabled, and history retention is six hours. No settings or database objects were changed.
+
+**New PB-5 disposition:** the previous account's PB-5 membership defect is not to be carried over. The new account needs a clean initial-bootstrap design, separate least-privilege roles, full migration-ledger creation, PG18 compatibility acceptance, backup/PITR/restore acceptance, branch protection and network policy. Existing `scripts/production/role_ownership_handoff.sql` and `scripts/provision_production_migration_roles.sql.template` assume an existing schema and are not by themselves a fresh-database bootstrap. The CI/rehearsal baseline currently uses PostgreSQL 16; PG18 is not yet accepted.
+
+**Blocker #6 / TLS:** the existing TLS evidence document relates to the former PostgreSQL 16 project. Its code-level `verify-full` and channel-binding controls remain relevant, and Neon publishes a TLS 1.2+ platform statement, but a client TLS handshake and provider-hop acceptance have not yet been independently recorded against the new project. Do not transfer the old project's read-only `pg_stat_ssl` observation to the new target.
+
+Detailed verified state and release gates: `NEON_NEW_PRODUCTION_TARGET_2026-12-10.md`. Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production schema, roles, settings, migrations, secrets, deployments or publishing were changed.

@@ -43,3 +43,12 @@ If Neon confirms the control, attach the written response and mark the vendor-at
 ## 5. Safety status
 
 No production database settings, role grants, migrations, secrets, Render services, or deployments were changed during this assessment. Keep `sslmode=verify-full` and `channel_binding=require`; never weaken them to make a TLS check pass.
+
+
+## 6. New production account — verification boundary (2026-12-10)
+
+The former project described above (`withered-cherry-74978567`) is now designated testing/rehearsal only. The operator designated the new `Binance bot only production` account as the sole production account. Its project is `my-first-project` (`billowing-wildflower-89660878`), branch `production` (`br-damp-bird-bi3ouq70`), database `neondb`, PostgreSQL 18.7.
+
+Read-only catalog verification confirmed the new database is empty (zero public tables) and the default role is `neondb_owner`. No client TLS handshake using the repository's guarded libpq path has yet been run against this new endpoint. Therefore the earlier application/client TLS PASS is evidence for the former project and code contract, not a live endpoint acceptance result for the new production target.
+
+Neon's general TLS 1.2+ platform statement remains vendor-published evidence, but project-specific proxy-to-compute hop confirmation is still outstanding. Do not transfer the former project's `pg_stat_ssl.ssl=false` observation to this new project. The new project's transport/security acceptance remains OPEN until a guarded client `sslmode=verify-full` / `channel_binding=require` connection is verified and the provider-hop assurance is documented or explicitly risk-accepted.
