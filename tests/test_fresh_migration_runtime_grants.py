@@ -1,0 +1,45 @@
+"""Least-privilege runtime grants for fresh migrator-owned PostgreSQL schemas."""
+from __future__ import annotations
+import re
+import unittest
+from pathlib import Path
+from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
+from layer1.onchain_postgres import _split_sql_statements
+
+ROOT = Path(__file__).resolve().parents[1]
+GRANTS_SQL = ROOT / "scripts" / "production" / "fresh_migration_runtime_grants.sql"
+
+class FreshMigrationRuntimeGrantTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = GRANTS_SQL.read_text(encoding="utf-8")
+        cls.statements = _split_sql_statements(cls.source)
+
+    def test_table_grants_exactly_match_read_only_role_audit_contract(self):
+        actual = {}
+        for statement in self.statements:
+            match = re.fullmatch(r'GRANT (.+) ON TABLE public\."([^"]+)" TO binance_publisher_app', statement, re.I)
+            if match:
+                actual[match.group(2)] = {p.strip().upper() for p in match.group(1).split(',')}
+        expected = {table: set(privileges) for table, privileges in REQUIRED_TABLE_PRIVILEGES.items()}
+        self.assertEqual(actual, expected)
+
+    def test_sequence_grants_exactly_match_role_audit_contract(self):
+        rows = [s for s in self.statements if s.upper().startswith('GRANT SELECT, USAGE ON SEQUENCE ')]
+        self.assertEqual(len(rows), 1)
+        match = re.fullmatch(r'GRANT SELECT, USAGE ON SEQUENCE (.+) TO binance_publisher_app', rows[0], re.I)
+        self.assertIsNotNone(match)
+        actual = {x.strip().removeprefix('public.').strip('"') for x in match.group(1).split(',')}
+        self.assertEqual(actual, set(AUDIT_SEQUENCES))
+
+    def test_script_is_safe_for_fresh_migrator_owned_layout(self):
+        upper = '\\n'.join(self.statements).upper()
+        self.assertIn('SET LOCAL ROLE BINANCE_PUBLISHER_MIGRATOR', upper)
+        self.assertNotIn('ALTER TABLE', upper)
+        self.assertNotIn('ALTER DEFAULT PRIVILEGES', upper)
+        self.assertNotIn('GRANT BINANCE_PUBLISHER_MIGRATOR TO BINANCE_PUBLISHER_OWNER', upper)
+        self.assertNotIn('REVOKE SET OPTION', upper)
+        self.assertNotIn('PASSWORD', upper)
+
+if __name__ == '__main__':
+    unittest.main()
