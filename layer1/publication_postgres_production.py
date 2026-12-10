@@ -82,6 +82,9 @@ def _validate_target(dsn: str, expected_database: str, allowed_host: str) -> Non
 
 
 def _reject_disposable_only_migration(conn) -> None:
+    ledger = conn.execute("SELECT to_regclass('public.layer1_schema_migrations')").fetchone()
+    if ledger is None or ledger[0] is None:
+        return
     row = conn.execute(
         "SELECT 1 FROM layer1_schema_migrations WHERE version=%s",
         ("0007_publication_acceptance_receipts.sql",),
@@ -104,15 +107,6 @@ def _validate_production_migration_authority(
             "u.rolcanlogin, u.rolsuper, u.rolcreatedb, u.rolcreaterole, u.rolbypassrls, u.rolinherit, "
             "has_schema_privilege(r.rolname,'public','USAGE'), "
             "has_schema_privilege(r.rolname,'public','CREATE'), "
-            "EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE n.nspname='public' AND c.relname='content_draft_validation_results' AND c.relowner=r.oid), "
-            "EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE n.nspname='public' AND c.relname='visual_validation_results' AND c.relowner=r.oid), "
-            "EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE n.nspname='public' AND c.relname='layer1_schema_migrations' AND c.relowner=r.oid), "
-            "has_table_privilege(r.rolname,'publication_authorizations','REFERENCES'), "
-            "has_table_privilege(r.rolname,'publication_quota_reservations','REFERENCES'), "
-            "has_table_privilege(r.rolname,'publication_attempts','REFERENCES'), "
             "pg_has_role(r.rolname,'binance_publisher_owner','MEMBER'), "
             "pg_has_role('binance_publisher_owner',r.rolname,'MEMBER') "
             "FROM pg_roles r JOIN pg_roles u ON u.rolname=current_user WHERE r.rolname=%s",
@@ -122,9 +116,8 @@ def _validate_production_migration_authority(
             raise RuntimeError("dedicated production migration role is absent")
         (current_user, can_login, superuser, createdb, createrole, bypassrls,
          can_set_role, login_can_login, login_superuser, login_createdb, login_createrole, login_bypassrls, login_inherit,
-         schema_usage, schema_create, owns_validation, owns_visual, owns_ledger,
-         references_authorizations, references_quotas, references_attempts,
-         member_of_legacy_owner, legacy_owner_is_member_of_migrator) = row
+         schema_usage, schema_create, member_of_legacy_owner,
+         legacy_owner_is_member_of_migrator) = row
         if can_login or superuser or createdb or createrole or bypassrls:
             raise RuntimeError("production migrator must be NOLOGIN and hold no elevated cluster attributes")
         if not can_set_role:
@@ -139,10 +132,36 @@ def _validate_production_migration_authority(
             raise RuntimeError("production migrator must not inherit the elevated legacy owner role")
         if legacy_owner_is_member_of_migrator:
             raise RuntimeError("elevated legacy owner must not be a member of the production migrator")
-        if not (schema_usage and schema_create and owns_validation and owns_visual and owns_ledger
-                and references_authorizations and references_quotas and references_attempts):
-            raise RuntimeError("production migrator is missing schema, ownership, ledger, or foreign-key privileges")
+        if not (schema_usage and schema_create):
+            raise RuntimeError("production migrator is missing schema USAGE or CREATE privileges")
         _reject_disposable_only_migration(conn)
+    finally:
+        conn.close()
+
+
+def _validate_migration_postconditions(dsn: str) -> None:
+    """Verify ownership and FK-reference authority after the migrations create tables."""
+    conn = _connect_readonly(dsn)
+    try:
+        row = conn.execute(
+            "SELECT "
+            "EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' "
+            "AND c.relname='content_draft_validation_results' AND r.rolname=%s), "
+            "EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' "
+            "AND c.relname='visual_validation_results' AND r.rolname=%s), "
+            "EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "JOIN pg_roles r ON r.oid=c.relowner WHERE n.nspname='public' "
+            "AND c.relname='layer1_schema_migrations' AND r.rolname=%s), "
+            "has_table_privilege(%s,'publication_authorizations','REFERENCES'), "
+            "has_table_privilege(%s,'publication_quota_reservations','REFERENCES'), "
+            "has_table_privilege(%s,'publication_attempts','REFERENCES')",
+            (PRODUCTION_MIGRATOR_ROLE, PRODUCTION_MIGRATOR_ROLE, PRODUCTION_MIGRATOR_ROLE,
+             PRODUCTION_MIGRATOR_ROLE, PRODUCTION_MIGRATOR_ROLE, PRODUCTION_MIGRATOR_ROLE),
+        ).fetchone()
+        if row is None or not all(row):
+            raise RuntimeError("production migration postconditions failed: migrator ownership or REFERENCES privileges are incomplete")
     finally:
         conn.close()
 
@@ -163,6 +182,8 @@ def apply_production_publication_migrations(
     dsn: str, *, expected_database: str, allowed_host: str, migration_role: str,
 ) -> tuple[str, ...]:
     _validate_production_migration_authority(dsn, expected_database, allowed_host, migration_role)
-    return apply_postgres_migrations(
+    applied = apply_postgres_migrations(
         dsn, migrations_dir=str(_MIGRATION_DIR), migration_role=migration_role,
     )
+    _validate_migration_postconditions(dsn)
+    return applied
