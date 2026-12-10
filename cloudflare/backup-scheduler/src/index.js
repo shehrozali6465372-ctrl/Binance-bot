@@ -199,6 +199,10 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   const dispatchUrl = base + "/actions/workflows/" + workflow + "/dispatches";
   try {
     await githubRequest(dispatchUrl, token, fetchImpl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: branch }) });
+    const accepted = await lock.fetch(new Request("https://backup-dispatch-lock/accepted", { method: "POST" }));
+    if (!accepted.ok) {
+      throw new Error("GitHub accepted workflow dispatch but durable acceptance state could not be recorded");
+    }
   } catch (error) {
     // A 4xx response is a definitive rejection: the dispatch was not accepted,
     // so release only the pending claim and allow a later scheduled check to retry.
@@ -257,6 +261,15 @@ export class BackupDispatchLock {
     if (path === "/complete" && request.method === "POST") {
       await this.state.storage.put("dispatch", { status: "observed", observed_at: Date.now() });
       return new Response(null, { status: 204 });
+    }
+    if (path === "/accepted" && request.method === "POST") {
+      const accepted = await this.state.storage.transaction(async (txn) => {
+        const existing = await txn.get("dispatch");
+        if (!existing || existing.status !== "pending") return false;
+        await txn.put("dispatch", { status: "accepted", accepted_at: Date.now() });
+        return true;
+      });
+      return new Response(null, { status: accepted ? 204 : 409 });
     }
     if (path === "/release" && request.method === "POST") {
       const released = await this.state.storage.transaction(async (txn) => {
