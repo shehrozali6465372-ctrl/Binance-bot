@@ -265,7 +265,12 @@ export class BackupDispatchLock {
     if (path === "/accepted" && request.method === "POST") {
       const accepted = await this.state.storage.transaction(async (txn) => {
         const existing = await txn.get("dispatch");
-        if (!existing || existing.status !== "pending") return false;
+        if (!existing) return false;
+        // A concurrent history check may observe the dispatched run before
+        // this caller persists GitHub's 204 acknowledgement. Preserve that
+        // stronger terminal state and treat the acknowledgement as successful.
+        if (existing.status === "observed" || existing.status === "accepted") return true;
+        if (existing.status !== "pending") return false;
         await txn.put("dispatch", { status: "accepted", accepted_at: Date.now() });
         return true;
       });
