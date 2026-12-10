@@ -219,3 +219,20 @@ The owner explicitly requires the production database to remain on Neon Free; no
 - After the schema migrations are applied, explicitly grant `SELECT` on all migrator-owned tables/sequences to `binance_backup_reader` and establish default privileges under the migrator role before treating `pg_dump` as a complete application backup. Current database has no application tables, so the backup role cannot yet be validated against application data.
 
 **Free-plan operating model:** rely on external encrypted daily backups (B2) plus GitHub branch protection/review gates and isolated migration branches; retain the 6-hour PITR as a short rollback aid, not the only backup. Production stays NO-GO until the B2 DSN is repointed and a fresh encrypted backup + restore drill succeeds on the new target, all 28 migrations are applied/verified in a disposable clone, app/runtime roles and grants are complete, and TLS/identity checks pass.
+
+## 2026-12-11 — Fresh production-only Neon bootstrap execution
+
+The isolated production-only Neon project `billowing-wildflower-89660878`, primary branch `br-damp-bird-bi3ouq70`, database `binance_publisher_production` was initially empty. The fresh-bootstrap path was exercised first on the isolated rehearsal branch `br-gentle-union-biv0xe42`, then applied to the production primary branch after the rehearsal completed.
+
+Production database bootstrap result:
+
+- PostgreSQL 18.7; exact database identity confirmed as `binance_publisher_production`.
+- Applied 15 on-chain migrations and 13 curated production publication migrations (28 ledger entries). The disposable-only publication migration `0007_publication_acceptance_receipts.sql` is absent.
+- 50 public base tables and 9 sequences exist; all 59 objects are owned by `binance_publisher_migrator`.
+- `binance_publisher_migration_login` remains non-inheriting and has SET-only membership in the NOLOGIN migrator. The temporary owner SET option used for bootstrap was returned to its original false state; the `cloud_admin`-granted owner membership remains unchanged.
+- `binance_publisher_app` has the curated runtime grant matrix: no schema CREATE, no migration-owner membership, no TRUNCATE/REFERENCES/TRIGGER, and only two DELETE table grants. Migration ledger access is SELECT-only.
+- `binance_backup_reader` has SELECT on all 50 existing tables and 9 sequences. Migrator default privileges grant SELECT only on future tables and sequences. Future-object grants were exercised on the rehearsal branch with temporary probe objects that were dropped in the same transaction.
+- PUBLIC has no table/sequence ACL grants beyond schema USAGE; application runtime role cannot update sequences.
+- GitHub PR #62 fresh-bootstrap changes are on commit `ddc94fe41f47495611b9606193ec38586247f9bb`; hosted executable checks passed (7 pass, 1 intentionally skipped run-agent job).
+
+This establishes the production database schema/role bootstrap, not complete application production readiness. Still outstanding: authenticated app-role connection from the deployed Render service, end-to-end application acceptance, B2 encrypted-dump restore drill using the authorized offline AGE identity, and final recovery/RPO/RTO/change-control acceptance. No production application publishing is authorized by this database bootstrap alone.
