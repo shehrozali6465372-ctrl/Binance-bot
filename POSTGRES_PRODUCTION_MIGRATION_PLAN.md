@@ -236,3 +236,26 @@ Production database bootstrap result:
 - GitHub PR #62 fresh-bootstrap changes are on commit `ddc94fe41f47495611b9606193ec38586247f9bb`; hosted executable checks passed (7 pass, 1 intentionally skipped run-agent job).
 
 This establishes the production database schema/role bootstrap, not complete application production readiness. Still outstanding: authenticated app-role connection from the deployed Render service, end-to-end application acceptance, B2 encrypted-dump restore drill using the authorized offline AGE identity, and final recovery/RPO/RTO/change-control acceptance. No production application publishing is authorized by this database bootstrap alone.
+
+### 2026-12-11 — CMS worker database and Render connection
+
+The separate Binance CMS announcement-worker schema was also bootstrapped on the same production database, using the worker's checked-in `SCHEMA_SQL` and the exact `001_initial_schema`, `002_ingestion_receipts`, and `003_receipt_observations` migration checksums. The resulting objects are owned by `binance_publisher_migrator`:
+
+- `binance_announcement_events`
+- `binance_announcement_worker_state`
+- `binance_announcement_receipt_observations`
+- `binance_announcement_schema_migrations`
+- `binance_announcement_events_id_seq`
+
+Dedicated non-elevated `binance_announcement_worker` and `binance_announcement_importer_prod` roles were provisioned. Worker grants are narrow: INSERT plus selected identity-column reads on events, append-only receipt inserts plus conflict-key reads, and worker-state SELECT/INSERT/UPDATE. It cannot read event title/body or receipt JSON, cannot CREATE in public, and has no migrator membership. Importer grants are SELECT-only on the event and receipt ledgers. The earlier `binance_announcement_importer` role was disabled for login; use the new `_prod` role for the production importer connection.
+
+Render account `3rd render 3500`, service `binance-cms-announcement-worker` (`srv-dbrr6ctg1s2s73dbi0cg`) was updated to use the new production `binance_announcement_worker` connection string and deployed commit `47db1ad64ea17e0cddbdf8ec1776b998bc3e3314`. Deploy `dep-dcdik5mq1p3s73e0mgf0` is LIVE. Runtime logs confirm the Binance CMS WebSocket connected and the worker announced read-only ingestion active. Database state is `LISTENING`, with no persistence errors; no announcement has yet arrived during this observation window.
+
+A second encrypted B2 backup was completed after both the main schema and CMS worker schema existed:
+
+- GitHub Actions run `48664746420` — SUCCESS.
+- Expected database/host/role matched the production-only Neon target and `binance_backup_reader`.
+- B2 `postgres/daily` check: 0 differences, 1 matching file.
+- Object: `binance_publisher_production-20261210T224047Z.dump.age`.
+
+Remaining integration gate: repository secret `ANNOUNCEMENT_DATABASE_URL` is still present with its prior update date (2026-11-14). It must be replaced in GitHub Actions secrets with the production connection string for `binance_announcement_importer_prod`; the connector/CLI path available in this session cannot safely transfer a generated credential into GitHub secret storage. Do not reuse the disabled `binance_announcement_importer` role. Also outstanding: actual B2 decrypt/restore drill with the authorized offline AGE identity, importer end-to-end run, and final RPO/RTO/change-control acceptance. Database schema and Render CMS worker connection are live, but this does not authorize Square publishing.
