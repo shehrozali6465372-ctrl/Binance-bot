@@ -649,3 +649,24 @@ test("durably records an accepted GitHub dispatch separately from a pending clai
   assert.equal(typeof values.get("dispatch").accepted_at, "number");
   assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 409);
 });
+
+
+test("accepted dispatch acknowledgement is idempotent when the run was already observed", async () => {
+  const values = new Map();
+  const state = { storage: {
+    get: async (key) => values.get(key),
+    put: async (key, value) => values.set(key, value),
+    transaction: async (callback) => callback({
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      delete: async (key) => values.delete(key),
+    }),
+  } };
+  const lock = new BackupDispatchLock(state);
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 204);
+  assert.equal((await lock.fetch(new Request("https://lock/complete", { method: "POST" }))).status, 204);
+  const observed = values.get("dispatch");
+  assert.equal(observed.status, "observed");
+  assert.equal((await lock.fetch(new Request("https://lock/accepted", { method: "POST" }))).status, 204);
+  assert.deepEqual(values.get("dispatch"), observed);
+});
