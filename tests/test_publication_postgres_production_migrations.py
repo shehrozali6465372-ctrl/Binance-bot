@@ -235,7 +235,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
             )
         query = connection.execute.call_args_list[0].args[0]
         self.assertIn("pg_has_role(current_user,r.rolname,'SET')", query)
-        self.assertIn("pg_has_role('binance_publisher_owner',r.rolname,'MEMBER')", query)
+        self.assertIn("LEFT JOIN pg_roles legacy_owner", query)
         connection.close.assert_called_once()
 
     def test_migration_login_must_have_set_role_option(self):
@@ -285,6 +285,18 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
                     "postgresql://example", "binance_publisher_production", "db.example.test",
                     "binance_publisher_migrator",
                 )
+
+    def test_fresh_database_without_legacy_owner_role_is_supported(self):
+        connection = MagicMock()
+        connection.execute.return_value.fetchone.side_effect = [_preflight_row(), None]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            production._validate_production_migration_authority(
+                "postgresql://example", "binance_publisher_production", "db.example.test",
+                "binance_publisher_migrator",
+            )
+        query = connection.execute.call_args_list[0].args[0]
+        self.assertIn("LEFT JOIN pg_roles legacy_owner", query)
+        self.assertIn("CASE WHEN legacy_owner.oid IS NULL THEN FALSE", query)
 
     def test_elevated_legacy_owner_must_not_be_member_of_production_migrator(self):
         connection = MagicMock()

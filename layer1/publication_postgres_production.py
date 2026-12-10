@@ -107,9 +107,13 @@ def _validate_production_migration_authority(
             "u.rolcanlogin, u.rolsuper, u.rolcreatedb, u.rolcreaterole, u.rolbypassrls, u.rolinherit, "
             "has_schema_privilege(r.rolname,'public','USAGE'), "
             "has_schema_privilege(r.rolname,'public','CREATE'), "
-            "pg_has_role(r.rolname,'binance_publisher_owner','MEMBER'), "
-            "pg_has_role('binance_publisher_owner',r.rolname,'MEMBER') "
-            "FROM pg_roles r JOIN pg_roles u ON u.rolname=current_user WHERE r.rolname=%s",
+            "CASE WHEN legacy_owner.oid IS NULL THEN FALSE "
+            "ELSE pg_has_role(r.oid,legacy_owner.oid,'MEMBER') END, "
+            "CASE WHEN legacy_owner.oid IS NULL THEN FALSE "
+            "ELSE pg_has_role(legacy_owner.oid,r.oid,'MEMBER') END "
+            "FROM pg_roles r JOIN pg_roles u ON u.rolname=current_user "
+            "LEFT JOIN pg_roles legacy_owner ON legacy_owner.rolname='binance_publisher_owner' "
+            "WHERE r.rolname=%s",
             (migration_role,),
         ).fetchone()
         if row is None:

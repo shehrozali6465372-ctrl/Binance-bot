@@ -231,3 +231,13 @@ PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness,
 
 The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership (grantor `cloud_admin`, ADMIN OPTION true) remains unresolved. Neon administrator intervention is required. Production migrations, privilege handoff, Render recovery enablement, live media upload, live Binance provider activity and Square publishing remain blocked until their individual acceptance evidence and approvals are complete.
 
+
+## 2026-12-10 — production-only Neon bootstrap status (NO-GO)
+
+- Renamed the separate production-only Neon project to `Binance-bot-production-only` (`billowing-wildflower-89660878`). It remains isolated from the older testing account.
+- Created the correct `binance_publisher_production` database on primary branch `br-damp-bird-bi3ouq70` and provisioned non-elevated `binance_publisher_migrator`, `binance_publisher_migration_login`, and `binance_publisher_app` roles. The app role has only CONNECT/schema USAGE until migrations and the exact runtime ACL manifest are applied. Login passwords and application secrets are not yet provisioned.
+- Created a fresh rehearsal branch `br-gentle-union-biv0xe42` from the updated primary branch. The primary database still has zero application tables and zero sequences; no schema migrations have been applied to it.
+- Independent PG18 rehearsal branch `br-round-feather-biwljo07` has 28/28 exact source/ledger migration checksums, 50/50 migrator-owned tables, 9/9 migrator-owned sequences, and the expected app table/sequence ACL matrix. This is rehearsal-only evidence.
+- Fixed the fresh-bootstrap migration preflight so it handles an absent legacy `binance_publisher_owner` role without weakening membership checks when that role exists. TDD RED reproduced the issue; focused 36-test suite and full 2,001-test suite passed (105 skipped, 0 failures), compileall and diff check passed.
+- Neon Free plan limitations: branch protection is unavailable; manual snapshot creation hit the snapshot limit; PITR history is 6 hours. No production restore drill is established.
+- **Production remains NO-GO:** schema migrations, passwords/secrets, production service wiring, backup/restore acceptance and change-window approval remain outstanding. No publishing or recovery activation is authorized by this database bootstrap.

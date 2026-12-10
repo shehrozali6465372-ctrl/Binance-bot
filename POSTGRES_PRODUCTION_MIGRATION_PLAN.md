@@ -175,3 +175,33 @@ This profile is code-reviewed and unit-tested only. It has not yet been rehearse
 - `binance_publisher_migration_login` is LOGIN + NOINHERIT with no elevated cluster attributes and is a member of the migrator role. The clone session successfully SET ROLE'd through the login to the migrator and performed a transactional ALTER TABLE probe. Temporary owner-to-login membership used for the test was revoked before commit.
 - Production roles were not created or changed; no production password or connection string was generated. The role template is ready for owner execution only after explicit approval and secret-manager setup.
 - Production apply preflight now verifies exact role ownership, schema privileges, foreign-key REFERENCES privileges, NOLOGIN migrator state, non-elevated login state, and absence of membership in the elevated legacy owner role. It fails closed if any check is missing.
+
+### Production-only Neon bootstrap — 10 December 2026 (partial; NO-GO)
+
+Target account: `Binance bot only production`; Neon project `Binance-bot-production-only` (`billowing-wildflower-89660878`), PostgreSQL 18.7, `aws-ap-southeast-1`.
+
+Safe additive bootstrap performed on the primary `production` branch (`br-damp-bird-bi3ouq70`):
+
+- Created the application database `binance_publisher_production`, owned by `neondb_owner`.
+- Created `binance_publisher_migrator` as NOLOGIN/non-elevated with `USAGE, CREATE` on `public`.
+- Created `binance_publisher_migration_login` as LOGIN/NOINHERIT/non-elevated and granted SET-only membership in the migrator.
+- Created `binance_publisher_app` as LOGIN/NOINHERIT/non-elevated with database CONNECT and schema USAGE only; no table grants were issued on the primary branch.
+- SQL catalog verification: all three application roles are non-superuser, NOCREATEDB, NOCREATEROLE and NOBYPASSRLS; migrator is NOLOGIN; migration login can SET the migrator; application role is not a migrator member. The legacy `binance_publisher_owner` role is absent on this fresh project.
+- A new branch `production-bootstrap-rehearsal-2026-12-10` (`br-gentle-union-biv0xe42`) was created from the updated primary branch. It is a clean, empty-schema clone for the fresh-bootstrap rehearsal; no migrations were applied to the primary branch.
+
+Separate PostgreSQL 18 rehearsal evidence on branch `bootstrap-pg18-rehearsal-2026-12-10` (`br-round-feather-biwljo07`):
+
+- 28/28 checked-in migration files (15 on-chain + 13 curated production-publication) have exact SHA-256 matches in the shared migration ledger.
+- 50/50 public tables and 9/9 sequences are owned by `binance_publisher_migrator`.
+- The application role's direct table and sequence privileges match the checked-in runtime grant matrix; the application role is not a member of the migrator, and the migration login has SET-only migrator membership.
+- This is rehearsal evidence on a separate branch, not proof that the primary production branch has the schema.
+
+Remaining blockers on the primary production branch:
+
+- `binance_publisher_production` currently has **0 public application tables and 0 sequences**; none of the 28 migrations has been applied there.
+- The two LOGIN roles have no passwords configured yet; no production connection URI or runtime secret was provisioned to Render/GitHub.
+- Manual snapshot creation was rejected by Neon (`snapshots limit exceeded`). Automatic snapshot schedule is not configured; project PITR history is 6 hours.
+- Neon organization is on the Free plan; branch protection is unavailable on this plan. The production branch remains unprotected.
+- The migration runner's preflight assumed the legacy `binance_publisher_owner` role always exists. A TDD regression exposed this fresh-project incompatibility. The preflight now treats that legacy role as optional via a `LEFT JOIN pg_roles`, while retaining both membership-denial checks whenever the role exists. Focused tests: 36 passed. Full repository suite: 2,001 passed, 105 skipped, 0 failures; compileall and `git diff --check` passed.
+
+**Verdict remains NO-GO.** The primary branch has only an empty target database and role skeleton. Do not apply schema migrations or connect production services until the required backup/restore evidence, retention/branch-governance controls, role-password custody, TLS identity/host allowlist, migration rehearsal on the new clean clone, and approved change-window gates are satisfied.
