@@ -231,3 +231,11 @@ PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness,
 
 The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership (grantor `cloud_admin`, ADMIN OPTION true) remains unresolved. Neon administrator intervention is required. Production migrations, privilege handoff, Render recovery enablement, live media upload, live Binance provider activity and Square publishing remain blocked until their individual acceptance evidence and approvals are complete.
 
+
+
+## 2026-12-10 — PostgreSQL 18 compatibility gate (CI)
+
+- Added a PostgreSQL 16/18 matrix to the isolated PostgreSQL integration acceptance job. The job checks `server_version_num` against the requested matrix major before it runs any tests.
+- PR #61 head `c512c42cd1738081999d55a2cd5223b5cfb80458`: PostgreSQL 16 integration acceptance **PASS**; PostgreSQL 18 integration acceptance **PASS**; mocked safety, Module 9 safe validation, PR safety and Auto Poster checks **PASS**; `run-agent` intentionally skipped. PR #61 remains OPEN / UNMERGED / REVIEW_REQUIRED.
+- This closes the repository's PostgreSQL 18 *CI integration-suite compatibility* gap. It does not establish the exact Neon PostgreSQL 18 project's migration, role, backup, PITR, or TLS acceptance. A separate test-only Neon PG18.7 project was provisioned and a read-only psycopg connection confirmed server/database identity; no migrations or schema writes were run there.
+- The new production Neon account remains unmodified and its database empty. Direct client TLS verification against that exact production endpoint remains OPEN because the connector did not provide an eligible privileged connection URI. Do not mark production TLS accepted based on the test project or former account.
