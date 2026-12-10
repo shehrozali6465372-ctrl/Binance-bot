@@ -390,5 +390,21 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         production._reject_disposable_only_migration(connection)
         self.assertEqual(connection.execute.call_count, 1)
 
+class FreshProductionMigrationRoleTemplateTests(unittest.TestCase):
+    def test_fresh_bootstrap_template_uses_non_inheriting_set_only_membership(self):
+        source = Path("scripts/provision_fresh_production_migration_roles.sql.template")
+        self.assertTrue(source.is_file(), "fresh-production role template must exist")
+        from layer1.onchain_postgres import _split_sql_statements
+        sql = " ".join(" ".join(statement.split()) for statement in _split_sql_statements(source.read_text())).upper()
+        self.assertIn("CREATE ROLE BINANCE_PUBLISHER_MIGRATOR", sql)
+        self.assertIn("NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS", sql)
+        self.assertIn("CREATE ROLE BINANCE_PUBLISHER_MIGRATION_LOGIN", sql)
+        self.assertIn("LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS", sql)
+        self.assertIn("GRANT BINANCE_PUBLISHER_MIGRATOR TO BINANCE_PUBLISHER_MIGRATION_LOGIN WITH INHERIT FALSE, SET TRUE", sql)
+        self.assertNotIn("GRANT BINANCE_PUBLISHER_MIGRATOR TO BINANCE_PUBLISHER_OWNER", sql)
+        self.assertNotIn("ALTER TABLE", sql)
+        self.assertNotIn("PASSWORD", sql)
+
+
 if __name__ == "__main__":
     unittest.main()
