@@ -47,6 +47,8 @@ class FreshMigrationRuntimeGrantTests(unittest.TestCase):
         self.assertNotIn("GRANT INSERT ON TABLES TO BINANCE_BACKUP_READER", normalized)
         self.assertNotIn("GRANT UPDATE ON TABLES TO BINANCE_BACKUP_READER", normalized)
         self.assertNotIn("GRANT USAGE ON SEQUENCES TO BINANCE_BACKUP_READER", normalized)
+        self.assertIn("GRANT SELECT ON ALL TABLES IN SCHEMA PUBLIC TO BINANCE_BACKUP_READER", normalized)
+        self.assertIn("GRANT SELECT ON ALL SEQUENCES IN SCHEMA PUBLIC TO BINANCE_BACKUP_READER", normalized)
 
     def test_script_is_safe_for_fresh_migrator_owned_layout(self):
         upper = '\\n'.join(self.statements).upper()

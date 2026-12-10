@@ -1,7 +1,8 @@
 -- Fresh migrator-owned PostgreSQL bootstrap: grant only the audited runtime matrix.
 -- Run as binance_publisher_migration_login inside one transaction after all curated migrations.
 -- Future migrator-owned objects must remain readable by the dedicated logical-backup role.
--- These defaults grant SELECT only; they do not grant application write access or PUBLIC access.
+-- Existing objects and future objects are both covered with SELECT-only backup access.
+-- No application write access or PUBLIC access is introduced.
 -- No broad grants, PUBLIC grants, owner membership, or runtime DDL authority are introduced.
 SET LOCAL ROLE binance_publisher_migrator;
 GRANT SELECT, INSERT ON TABLE public."content_draft_validation_results" TO binance_publisher_app;
@@ -46,6 +47,10 @@ GRANT INSERT ON TABLE public."publication_reconciliation_events" TO binance_publ
 GRANT INSERT ON TABLE public."runs" TO binance_publisher_app;
 GRANT SELECT, INSERT ON TABLE public."visual_validation_results" TO binance_publisher_app;
 GRANT SELECT, USAGE ON SEQUENCE public."content_draft_validation_sequence_seq", public."layer1_event_transitions_transition_id_seq", public."layer1_onchain_project_domain_association_events_event_id_seq", public."metrics_id_seq", public."post_analytics_id_seq", public."posts_id_seq", public."publication_attempts_id_seq", public."runs_id_seq", public."visual_validation_sequence_seq" TO binance_publisher_app;
+
+-- Ensure current objects are readable by the logical-backup role.
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO binance_backup_reader;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO binance_backup_reader;
 
 -- Ensure future tables created by the migrator are included in pg_dump backups.
 ALTER DEFAULT PRIVILEGES FOR ROLE binance_publisher_migrator IN SCHEMA public
