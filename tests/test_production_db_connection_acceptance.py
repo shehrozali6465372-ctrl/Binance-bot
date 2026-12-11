@@ -10,6 +10,7 @@ from scripts.production_db_connection_acceptance import (
     relation_ownership_violations,
     cms_receipt_verification_errors,
     validate_dsn_metadata,
+    elevated_membership_query,
 )
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
 
@@ -80,6 +81,14 @@ class RuntimeRoleBoundaryTests(unittest.TestCase):
 
     def test_accepts_non_elevated_runtime_role_with_usage_only_and_no_ownership(self):
         self.assertEqual(role_security_violations(self.safe_snapshot()), [])
+
+    def test_membership_audit_includes_all_roles_with_elevated_attributes(self):
+        query = " ".join(elevated_membership_query().split())
+        for attribute in ("rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls"):
+            self.assertIn(attribute, query)
+        self.assertIn("cloud_admin", query)
+        self.assertIn("neon_superuser", query)
+        self.assertIn("pg_has_role(current_user, r.oid, 'MEMBER')", query)
 
     def test_rejects_elevated_role_schema_create_membership_and_ownership(self):
         snapshot = self.safe_snapshot()

@@ -175,6 +175,17 @@ def relation_ownership_violations(snapshot: dict) -> list[str]:
     ]
 
 
+def elevated_membership_query() -> str:
+    """Find inherited memberships in every role carrying elevated attributes."""
+    return """SELECT r.rolname FROM pg_roles r
+       WHERE (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+              OR r.rolreplication OR r.rolbypassrls
+              OR r.rolname ILIKE '%migrat%' OR r.rolname ILIKE '%owner%'
+              OR r.rolname IN ('cloud_admin', 'neon_superuser'))
+         AND pg_has_role(current_user, r.oid, 'MEMBER')
+       ORDER BY r.rolname"""
+
+
 def _collect_relation_privileges(connection, role: str) -> dict:
     table_rows = connection.execute(
         """SELECT c.relname, p.privilege_type
@@ -259,12 +270,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             """SELECT has_schema_privilege(current_user, 'public', 'USAGE'),
                       has_schema_privilege(current_user, 'public', 'CREATE')"""
         ).fetchone()
-        memberships = connection.execute(
-            """SELECT r.rolname FROM pg_roles r
-               WHERE (r.rolname ILIKE '%migrat%' OR r.rolname ILIKE '%owner%')
-                 AND pg_has_role(current_user, r.oid, 'MEMBER')
-               ORDER BY r.rolname"""
-        ).fetchall()
+        memberships = connection.execute(elevated_membership_query()).fetchall()
         owns_relations = connection.execute(
             """SELECT EXISTS (
                  SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
