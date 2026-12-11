@@ -123,6 +123,24 @@ def cms_privilege_violations(role: str, snapshot: dict) -> list[str]:
     return violations
 
 
+def cms_receipt_verification_errors(keyring: dict, trusted_ids: set, active_id: str) -> list[str]:
+    """Check Node signer and importer verifier share a provisioned active key, without exposing it."""
+    errors = []
+    if not keyring:
+        errors.append("CMS receipt keyring is empty")
+    if not active_id or active_id not in keyring:
+        errors.append("CMS active receipt key is absent from the keyring")
+    if active_id not in trusted_ids:
+        errors.append("CMS active receipt key is not trusted by the importer")
+    if not trusted_ids.issubset(keyring):
+        errors.append("CMS trusted receipt IDs include unprovisioned keys")
+    for key_id, key in keyring.items():
+        if not isinstance(key_id, str) or not key_id or not isinstance(key, bytes) or len(key) < 32:
+            errors.append("CMS receipt keyring contains an invalid key entry")
+            break
+    return errors
+
+
 def publisher_privilege_violations(snapshot: dict) -> list[str]:
     """Compare the publisher role to the repository's checked-in exact ACL contract."""
     from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, AUDIT_TABLES, REQUIRED_TABLE_PRIVILEGES

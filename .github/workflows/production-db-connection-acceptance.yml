@@ -90,9 +90,11 @@ jobs:
           };
           const payload = receiptPayloadForEvent(event);
           const receipt = createSourceIngestionReceipt(event, config);
-          writeFileSync(`${process.env.RUNNER_TEMP}/cms-receipt-compat.json`,
-            JSON.stringify({ payload, receipt }), { mode: 0o600 });
-          console.log(`CMS signer configuration: PASS; active_key_id=${config.activeKeyId}; key_bytes=${config.signingKey.length}; synthetic_signature_created=true`);
+          const fixture = { payload, receipt };
+          const encoded = Buffer.from(JSON.stringify(fixture)).toString("base64");
+          console.log(`::add-mask::${encoded}`);
+          writeFileSync(`${process.env.RUNNER_TEMP}/cms-receipt-compat.b64`, encoded, { mode: 0o600 });
+          console.log(`CMS signer configuration: PASS; active_key_id=${config.activeKeyId}; synthetic_signature_created=true`);
           NODE
 
       - name: Verify the production signature with the Python importer keyring
@@ -106,6 +108,7 @@ jobs:
           python - <<'PY'
           import json
           import os
+          import base64
           from pathlib import Path
           from layer1.source_receipts import (
               load_cms_source_receipt_config_from_env,
@@ -116,7 +119,8 @@ jobs:
           active_id = os.environ.get("BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID", "").strip()
           if not active_id or active_id not in keyring or active_id not in trusted_ids:
               raise SystemExit("CMS active signing key is not provisioned and trusted by the Python importer")
-          fixture = json.loads(Path(os.environ["RUNNER_TEMP"], "cms-receipt-compat.json").read_text())
+          encoded = Path(os.environ["RUNNER_TEMP"], "cms-receipt-compat.b64").read_text()
+          fixture = json.loads(base64.b64decode(encoded, validate=True))
           if not verify_source_ingestion_receipt(
               fixture["receipt"], fixture["payload"],
               verification_keys=keyring,
@@ -125,5 +129,5 @@ jobs:
           ):
               raise SystemExit("Node-to-Python CMS HMAC receipt compatibility check failed")
           print(f"CMS Node signer -> Python importer HMAC compatibility: PASS; active_key_id={active_id}; trusted_key_count={len(trusted_ids)}")
-          Path(os.environ["RUNNER_TEMP"], "cms-receipt-compat.json").unlink(missing_ok=True)
+          Path(os.environ["RUNNER_TEMP"], "cms-receipt-compat.b64").unlink(missing_ok=True)
           PY

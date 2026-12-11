@@ -7,6 +7,7 @@ from scripts.production_db_connection_acceptance import (
     cms_privilege_violations,
     role_security_violations,
     publisher_privilege_violations,
+    cms_receipt_verification_errors,
     validate_dsn_metadata,
 )
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
@@ -157,6 +158,17 @@ class RuntimeRoleBoundaryTests(unittest.TestCase):
         violations = cms_privilege_violations("binance_announcement_worker", snapshot)
         self.assertTrue(violations)
         self.assertTrue(any("unrelated_table" in item for item in violations))
+
+
+class CmsReceiptConfigurationTests(unittest.TestCase):
+    def test_active_key_must_be_present_in_keyring_and_trusted_set(self):
+        self.assertEqual(cms_receipt_verification_errors(
+            {"cms-v1": b"k" * 32}, {"cms-v1"}, "cms-v1"), [])
+        self.assertTrue(cms_receipt_verification_errors(
+            {"cms-v1": b"k" * 32}, set(), "cms-v1"))
+        self.assertTrue(cms_receipt_verification_errors(
+            {"cms-v1": b"k" * 32}, {"cms-v1"}, "missing"))
+        self.assertTrue(cms_receipt_verification_errors({}, set(), "cms-v1"))
 
 
 if __name__ == "__main__":
