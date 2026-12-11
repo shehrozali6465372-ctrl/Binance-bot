@@ -8,8 +8,8 @@ from layer1 import publication_postgres_production as production
 def _preflight_row():
     return [
         "binance_publisher_migration_login",
-        False, False, False, False, False, True,
-        True, False, False, False, False, False,
+        False, False, False, False, False, False, True,
+        True, False, False, False, False, False, False,
         True, True, False, False,
     ]
 
@@ -238,10 +238,48 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         self.assertIn("LEFT JOIN pg_roles legacy_owner", query)
         connection.close.assert_called_once()
 
+    def test_preflight_checks_replication_attribute_for_migrator_and_login(self):
+        connection = MagicMock()
+        connection.execute.return_value.fetchone.side_effect = [_preflight_row(), (None,)]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            production._validate_production_migration_authority(
+                "postgresql://example", "binance_publisher_production", "db.example.test",
+                "binance_publisher_migrator",
+            )
+        query = connection.execute.call_args_list[0].args[0]
+        self.assertIn("r.rolreplication", query)
+        self.assertIn("u.rolreplication", query)
+
+    def test_migrator_replication_attribute_fails_closed(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[5] = True
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "migrator must be NOLOGIN and hold no elevated cluster attributes"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
+        connection.close.assert_called_once()
+
+    def test_migration_login_replication_attribute_fails_closed(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[12] = True
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "login role must not have elevated cluster privileges"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
+        connection.close.assert_called_once()
+
     def test_migration_login_must_have_set_role_option(self):
         connection = MagicMock()
         row = _preflight_row()
-        row[6] = False
+        row[7] = False
         connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "connection role cannot SET ROLE"):
@@ -265,7 +303,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
     def test_migrator_missing_schema_or_ownership_gate_fails_closed(self):
         connection = MagicMock()
         row = _preflight_row()
-        row[14] = False
+        row[16] = False
         connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "missing schema USAGE or CREATE"):
@@ -277,7 +315,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
     def test_migrator_cannot_inherit_elevated_legacy_owner(self):
         connection = MagicMock()
         row = _preflight_row()
-        row[15] = True
+        row[17] = True
         connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "must not inherit the elevated legacy owner"):
@@ -301,7 +339,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
     def test_elevated_legacy_owner_must_not_be_member_of_production_migrator(self):
         connection = MagicMock()
         row = _preflight_row()
-        row[16] = True
+        row[18] = True
         connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "legacy owner must not be a member of the production migrator"):
@@ -324,7 +362,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
     def test_inheriting_migration_login_fails_closed(self):
         connection = MagicMock()
         row = _preflight_row()
-        row[12] = True
+        row[14] = True
         connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "must be NOINHERIT"):
@@ -336,7 +374,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
     def test_production_login_with_elevated_cluster_privileges_fails_closed(self):
         connection = MagicMock()
         row = _preflight_row()
-        row[8] = True
+        row[9] = True
         connection.execute.return_value.fetchone.return_value = tuple(row)
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "login role must not have"):

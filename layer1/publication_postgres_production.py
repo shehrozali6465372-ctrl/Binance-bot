@@ -103,8 +103,8 @@ def _validate_production_migration_authority(
     try:
         row = conn.execute(
             "SELECT current_user, r.rolcanlogin, r.rolsuper, r.rolcreatedb, "
-            "r.rolcreaterole, r.rolbypassrls, pg_has_role(current_user,r.rolname,'SET'), "
-            "u.rolcanlogin, u.rolsuper, u.rolcreatedb, u.rolcreaterole, u.rolbypassrls, u.rolinherit, "
+            "r.rolcreaterole, r.rolreplication, r.rolbypassrls, pg_has_role(current_user,r.rolname,'SET'), "
+            "u.rolcanlogin, u.rolsuper, u.rolcreatedb, u.rolcreaterole, u.rolreplication, u.rolbypassrls, u.rolinherit, "
             "has_schema_privilege(r.rolname,'public','USAGE'), "
             "has_schema_privilege(r.rolname,'public','CREATE'), "
             "CASE WHEN legacy_owner.oid IS NULL THEN FALSE "
@@ -118,17 +118,17 @@ def _validate_production_migration_authority(
         ).fetchone()
         if row is None:
             raise RuntimeError("dedicated production migration role is absent")
-        (current_user, can_login, superuser, createdb, createrole, bypassrls,
-         can_set_role, login_can_login, login_superuser, login_createdb, login_createrole, login_bypassrls, login_inherit,
+        (current_user, can_login, superuser, createdb, createrole, replication, bypassrls,
+         can_set_role, login_can_login, login_superuser, login_createdb, login_createrole, login_replication, login_bypassrls, login_inherit,
          schema_usage, schema_create, member_of_legacy_owner,
          legacy_owner_is_member_of_migrator) = row
-        if can_login or superuser or createdb or createrole or bypassrls:
+        if can_login or superuser or createdb or createrole or replication or bypassrls:
             raise RuntimeError("production migrator must be NOLOGIN and hold no elevated cluster attributes")
         if not can_set_role:
             raise RuntimeError("connection role cannot SET ROLE to the dedicated migrator")
         if current_user != "binance_publisher_migration_login" or current_user == migration_role or not login_can_login:
             raise RuntimeError("connect only with the dedicated binance_publisher_migration_login role")
-        if login_superuser or login_createdb or login_createrole or login_bypassrls:
+        if login_superuser or login_createdb or login_createrole or login_replication or login_bypassrls:
             raise RuntimeError("production migration login role must not have elevated cluster privileges")
         if login_inherit:
             raise RuntimeError("production migration login role must be NOINHERIT and SET ROLE explicitly")
