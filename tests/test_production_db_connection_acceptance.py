@@ -7,6 +7,7 @@ from scripts.production_db_connection_acceptance import (
     cms_privilege_violations,
     role_security_violations,
     publisher_privilege_violations,
+    relation_ownership_violations,
     cms_receipt_verification_errors,
     validate_dsn_metadata,
 )
@@ -158,6 +159,21 @@ class RuntimeRoleBoundaryTests(unittest.TestCase):
         violations = cms_privilege_violations("binance_announcement_worker", snapshot)
         self.assertTrue(violations)
         self.assertTrue(any("unrelated_table" in item for item in violations))
+
+    def test_all_public_tables_and_sequences_must_be_owned_by_migrator(self):
+        safe = {"owners": {
+            "binance_announcement_events": "binance_publisher_migrator",
+            "posts_id_seq": "binance_publisher_migrator",
+        }}
+        self.assertEqual(relation_ownership_violations(safe), [])
+
+        wrong_owner = {"owners": {
+            "binance_announcement_events": "neondb_owner",
+            "posts_id_seq": "binance_publisher_migrator",
+        }}
+        violations = relation_ownership_violations(wrong_owner)
+        self.assertTrue(any("binance_announcement_events" in item for item in violations))
+        self.assertTrue(relation_ownership_violations({"owners": {}}))
 
 
 class CmsReceiptConfigurationTests(unittest.TestCase):

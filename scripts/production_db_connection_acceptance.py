@@ -20,6 +20,7 @@ CMS_EVENTS = "binance_announcement_events"
 CMS_RECEIPTS = "binance_announcement_receipt_observations"
 CMS_WORKER_STATE = "binance_announcement_worker_state"
 CMS_EVENT_SEQUENCE = "binance_announcement_events_id_seq"
+EXPECTED_RELATION_OWNER = "binance_publisher_migrator"
 
 
 def validate_dsn_metadata(secret_name: str, dsn: str) -> dict[str, str]:
@@ -162,6 +163,18 @@ def publisher_privilege_violations(snapshot: dict) -> list[str]:
     return violations
 
 
+def relation_ownership_violations(snapshot: dict) -> list[str]:
+    """Require every public table and sequence to remain owned by the migrator role."""
+    owners = snapshot.get("owners", {})
+    if not owners:
+        return ["public relation ownership inventory is empty"]
+    return [
+        f"public relation owner mismatch: {name}"
+        for name, owner in sorted(owners.items())
+        if owner != EXPECTED_RELATION_OWNER
+    ]
+
+
 def _collect_relation_privileges(connection, role: str) -> dict:
     table_rows = connection.execute(
         """SELECT c.relname, p.privilege_type
@@ -188,6 +201,16 @@ def _collect_relation_privileges(connection, role: str) -> dict:
     for name, privilege in sequence_rows:
         sequences.setdefault(name, set()).add(privilege)
     return {"tables": tables, "sequences": sequences}
+
+
+def _collect_relation_owners(connection) -> dict[str, str]:
+    rows = connection.execute(
+        """SELECT c.relname, pg_get_userbyid(c.relowner)
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','S')
+           ORDER BY c.relname"""
+    ).fetchall()
+    return {name: owner for name, owner in rows}
 
 
 def _collect_cms_column_privileges(connection, role: str) -> dict[str, set[str]]:
@@ -271,6 +294,8 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         violations.extend(role_security_violations(role_snapshot))
 
         relation_snapshot = _collect_relation_privileges(connection, role)
+        relation_owners = _collect_relation_owners(connection)
+        violations.extend(relation_ownership_violations({"owners": relation_owners}))
         if role == "binance_publisher_app":
             violations.extend(publisher_privilege_violations(relation_snapshot))
         else:
@@ -289,6 +314,8 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             "role_security": role_snapshot,
             "table_count_with_grants": len(relation_snapshot.get("tables", {})),
             "sequence_count_with_grants": len(relation_snapshot.get("sequences", {})),
+            "public_relation_count": len(relation_owners),
+            "public_relation_owner": EXPECTED_RELATION_OWNER,
             "violations": violations,
         }
     finally:
