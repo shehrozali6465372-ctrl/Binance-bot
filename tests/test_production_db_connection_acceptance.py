@@ -1,0 +1,163 @@
+import unittest
+
+from scripts.production_db_connection_acceptance import (
+    EXPECTED_DATABASE,
+    EXPECTED_HOST,
+    EXPECTED_ROLE_BY_SECRET,
+    cms_privilege_violations,
+    role_security_violations,
+    publisher_privilege_violations,
+    validate_dsn_metadata,
+)
+from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
+
+
+class ProductionDatabaseDsnTests(unittest.TestCase):
+    def make_dsn(self, role, *, host=EXPECTED_HOST, database=EXPECTED_DATABASE,
+                 sslmode="verify-full", channel_binding="require"):
+        return (
+            f"postgresql://{role}:not-a-real-password@{host}/{database}"
+            f"?sslmode={sslmode}&channel_binding={channel_binding}"
+        )
+
+    def test_each_production_secret_maps_to_its_exact_role_and_target(self):
+        for secret_name, expected_role in EXPECTED_ROLE_BY_SECRET.items():
+            with self.subTest(secret=secret_name):
+                metadata = validate_dsn_metadata(secret_name, self.make_dsn(expected_role))
+                self.assertEqual(metadata["role"], expected_role)
+                self.assertEqual(metadata["database"], EXPECTED_DATABASE)
+                self.assertEqual(metadata["host"], EXPECTED_HOST)
+                self.assertEqual(metadata["sslmode"], "verify-full")
+                self.assertEqual(metadata["channel_binding"], "require")
+                self.assertNotIn("password", metadata)
+
+    def test_rejects_wrong_role_database_or_non_direct_host(self):
+        cases = (
+            ("POSTGRES_DSN", self.make_dsn("binance_announcement_worker")),
+            ("POSTGRES_DSN", self.make_dsn("binance_publisher_app", database="postgres")),
+            ("POSTGRES_DSN", self.make_dsn("binance_publisher_app", host="ep-example-pooler.neon.tech")),
+        )
+        for secret_name, dsn in cases:
+            with self.subTest(dsn=dsn.split("@")[1]):
+                with self.assertRaises(ValueError):
+                    validate_dsn_metadata(secret_name, dsn)
+
+    def test_requires_hostname_verifying_tls_and_channel_binding(self):
+        for dsn in (
+            self.make_dsn("binance_publisher_app", sslmode="require"),
+            self.make_dsn("binance_publisher_app", channel_binding="prefer"),
+            "not-a-postgresql-url",
+        ):
+            with self.subTest(dsn=dsn.split("@")[0]):
+                with self.assertRaises(ValueError):
+                    validate_dsn_metadata("POSTGRES_DSN", dsn)
+
+    def test_validation_errors_never_echo_secret_values(self):
+        secret = "postgresql://binance_publisher_app:super-secret@wrong.example/db?sslmode=require"
+        try:
+            validate_dsn_metadata("POSTGRES_DSN", secret)
+        except ValueError as exc:
+            self.assertNotIn("super-secret", str(exc))
+            self.assertNotIn("wrong.example", str(exc))
+
+
+class RuntimeRoleBoundaryTests(unittest.TestCase):
+    def safe_snapshot(self):
+        return {
+            "can_login": True,
+            "superuser": False,
+            "createdb": False,
+            "createrole": False,
+            "replication": False,
+            "bypassrls": False,
+            "schema_usage": True,
+            "schema_create": False,
+            "elevated_memberships": [],
+            "owns_relations": False,
+        }
+
+    def test_accepts_non_elevated_runtime_role_with_usage_only_and_no_ownership(self):
+        self.assertEqual(role_security_violations(self.safe_snapshot()), [])
+
+    def test_rejects_elevated_role_schema_create_membership_and_ownership(self):
+        snapshot = self.safe_snapshot()
+        snapshot.update({
+            "superuser": True,
+            "schema_create": True,
+            "elevated_memberships": ["binance_publisher_migrator"],
+            "owns_relations": True,
+        })
+        violations = role_security_violations(snapshot)
+        self.assertTrue(any("superuser" in item for item in violations))
+        self.assertTrue(any("schema CREATE" in item for item in violations))
+        self.assertTrue(any("membership" in item for item in violations))
+        self.assertTrue(any("ownership" in item for item in violations))
+
+    def test_importer_is_select_only_on_two_cms_tables(self):
+        snapshot = {
+            "tables": {
+                "binance_announcement_events": {"SELECT"},
+                "binance_announcement_receipt_observations": {"SELECT"},
+            },
+            "columns": {},
+            "sequences": {},
+        }
+        snapshot["columns"] = {
+            "binance_announcement_events": {"id", "title", "body", "source_id"},
+            "binance_announcement_receipt_observations": {"receipt", "observation_id"},
+        }
+        self.assertEqual(
+            cms_privilege_violations("binance_announcement_importer_prod", snapshot), []
+        )
+
+    def test_worker_has_only_narrow_cms_insert_and_state_grants(self):
+        snapshot = {
+            "tables": {
+                "binance_announcement_events": {"INSERT"},
+                "binance_announcement_receipt_observations": {"INSERT"},
+                "binance_announcement_worker_state": {"SELECT", "INSERT", "UPDATE"},
+            },
+            "columns": {
+                "binance_announcement_events": {"id", "content_hash", "source_id", "observed_at"},
+                "binance_announcement_receipt_observations": {"content_hash", "observation_id"},
+            },
+            "sequences": {"binance_announcement_events_id_seq": {"USAGE"}},
+        }
+        self.assertEqual(
+            cms_privilege_violations("binance_announcement_worker", snapshot), []
+        )
+
+    def test_publisher_role_must_match_the_checked_in_exact_acl_matrix(self):
+        snapshot = {
+            "tables": {name: set(privileges) for name, privileges in REQUIRED_TABLE_PRIVILEGES.items()},
+            "sequences": {name: {"SELECT", "USAGE"} for name in AUDIT_SEQUENCES},
+        }
+        self.assertEqual(publisher_privilege_violations(snapshot), [])
+        snapshot["tables"]["posts"].add("DELETE")
+        snapshot["tables"]["unexpected_table"] = {"SELECT"}
+        snapshot["sequences"][AUDIT_SEQUENCES[0]].add("UPDATE")
+        violations = publisher_privilege_violations(snapshot)
+        self.assertTrue(any("posts" in item for item in violations))
+        self.assertTrue(any("unexpected_table" in item for item in violations))
+        self.assertTrue(any(AUDIT_SEQUENCES[0] in item for item in violations))
+
+    def test_rejects_extra_cms_dml_or_wider_worker_column_reads(self):
+        snapshot = {
+            "tables": {
+                "binance_announcement_events": {"SELECT", "INSERT", "DELETE"},
+                "binance_announcement_receipt_observations": {"INSERT"},
+                "binance_announcement_worker_state": {"SELECT", "INSERT", "UPDATE"},
+                "unrelated_table": {"SELECT"},
+            },
+            "columns": {
+                "binance_announcement_events": {"id", "title", "body"},
+            },
+            "sequences": {"binance_announcement_events_id_seq": {"USAGE", "UPDATE"}},
+        }
+        violations = cms_privilege_violations("binance_announcement_worker", snapshot)
+        self.assertTrue(violations)
+        self.assertTrue(any("unrelated_table" in item for item in violations))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,129 @@
+name: Production DB Connection Acceptance (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-db-connection-acceptance
+  cancel-in-progress: false
+
+jobs:
+  verify-production-runtime-connections:
+    name: Verify three production runtime roles without writes
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Restrict dispatch to the repository default branch
+        shell: bash
+        env:
+          ACTUAL_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACTUAL_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Production DB acceptance may run only from the repository default branch"
+            exit 2
+          fi
+          echo "Workflow source commit: $GITHUB_SHA"
+
+      - name: Checkout trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PostgreSQL client dependency
+        run: python -m pip install --disable-pip-version-check -r requirements-announcement-importer.txt
+
+      - name: Run production database TLS, identity and least-privilege acceptance
+        shell: bash
+        env:
+          POSTGRES_DSN: ${{ secrets.POSTGRES_DSN }}
+          ANNOUNCEMENT_DATABASE_URL: ${{ secrets.ANNOUNCEMENT_DATABASE_URL }}
+          BINANCE_ANNOUNCEMENT_DATABASE_URL: ${{ secrets.BINANCE_ANNOUNCEMENT_DATABASE_URL }}
+        run: |
+          set +x
+          python scripts/production_db_connection_acceptance.py
+
+      - name: Generate a synthetic CMS receipt with the production signer (no provider calls)
+        shell: bash
+        env:
+          BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON }}
+          BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID: ${{ vars.BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID }}
+          BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS: ${{ vars.BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS }}
+        run: |
+          set +x
+          node --input-type=module <<'NODE'
+          import { writeFileSync } from "node:fs";
+          import {
+            createSourceIngestionReceipt,
+            loadReceiptSigningConfig,
+            receiptPayloadForEvent,
+          } from "./announcement-worker/src/receipts.js";
+
+          const config = loadReceiptSigningConfig();
+          if (!config) throw new Error("CMS receipt signing configuration is missing");
+          if (config.activeKeyId !== process.env.BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID) {
+            throw new Error("CMS receipt active key ID does not match the configured repository variable");
+          }
+          const event = {
+            topic: "com_announcement_en",
+            catalogId: "987654321",
+            sourceId: "a".repeat(64),
+            contentHash: "b".repeat(64),
+            catalogName: "Synthetic acceptance fixture",
+            eventType: "listing",
+            title: "Synthetic production receipt compatibility check",
+            body: "Synthetic fixture only; no real announcement or provider data.",
+            disclaimer: "Synthetic acceptance fixture.",
+            publisher: "Binance",
+            sourceUrl: "https://www.binance.com/en/support/announcement",
+            publishedAt: "2026-12-12T00:00:00.000Z",
+            observedAt: "2026-12-12T00:00:00.000Z",
+          };
+          const payload = receiptPayloadForEvent(event);
+          const receipt = createSourceIngestionReceipt(event, config);
+          writeFileSync(`${process.env.RUNNER_TEMP}/cms-receipt-compat.json`,
+            JSON.stringify({ payload, receipt }), { mode: 0o600 });
+          console.log(`CMS signer configuration: PASS; active_key_id=${config.activeKeyId}; key_bytes=${config.signingKey.length}; synthetic_signature_created=true`);
+          NODE
+
+      - name: Verify the production signature with the Python importer keyring
+        shell: bash
+        env:
+          BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON }}
+          BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID: ${{ vars.BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID }}
+          BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS: ${{ vars.BINANCE_CMS_RECEIPT_TRUSTED_KEY_IDS }}
+        run: |
+          set +x
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from layer1.source_receipts import (
+              load_cms_source_receipt_config_from_env,
+              verify_source_ingestion_receipt,
+          )
+
+          keyring, trusted_ids = load_cms_source_receipt_config_from_env()
+          active_id = os.environ.get("BINANCE_CMS_RECEIPT_ACTIVE_KEY_ID", "").strip()
+          if not active_id or active_id not in keyring or active_id not in trusted_ids:
+              raise SystemExit("CMS active signing key is not provisioned and trusted by the Python importer")
+          fixture = json.loads(Path(os.environ["RUNNER_TEMP"], "cms-receipt-compat.json").read_text())
+          if not verify_source_ingestion_receipt(
+              fixture["receipt"], fixture["payload"],
+              verification_keys=keyring,
+              expected_authority_id="binance_announcement_cms",
+              trusted_key_ids=trusted_ids,
+          ):
+              raise SystemExit("Node-to-Python CMS HMAC receipt compatibility check failed")
+          print(f"CMS Node signer -> Python importer HMAC compatibility: PASS; active_key_id={active_id}; trusted_key_count={len(trusted_ids)}")
+          Path(os.environ["RUNNER_TEMP"], "cms-receipt-compat.json").unlink(missing_ok=True)
+          PY
