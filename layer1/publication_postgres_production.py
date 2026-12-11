@@ -113,8 +113,10 @@ def _validate_production_migration_authority(
             "has_table_privilege(r.rolname,'publication_authorizations','REFERENCES'), "
             "has_table_privilege(r.rolname,'publication_quota_reservations','REFERENCES'), "
             "has_table_privilege(r.rolname,'publication_attempts','REFERENCES'), "
-            "pg_has_role(r.rolname,'binance_publisher_owner','MEMBER'), "
-            "pg_has_role('binance_publisher_owner',r.rolname,'MEMBER') "
+            "COALESCE((SELECT pg_has_role(r.oid,legacy_owner.oid,'MEMBER') "
+            "FROM pg_roles legacy_owner WHERE legacy_owner.rolname='binance_publisher_owner'), false), "
+            "COALESCE((SELECT pg_has_role(legacy_owner.oid,r.oid,'MEMBER') "
+            "FROM pg_roles legacy_owner WHERE legacy_owner.rolname='binance_publisher_owner'), false) "
             "FROM pg_roles r JOIN pg_roles u ON u.rolname=current_user WHERE r.rolname=%s",
             (migration_role,),
         ).fetchone()

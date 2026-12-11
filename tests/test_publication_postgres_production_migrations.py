@@ -224,7 +224,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         self.assertEqual(args[0], "postgresql://example")
         self.assertEqual(Path(kwargs["migrations_dir"]).name, "publication_postgresql_production")
 
-    def test_production_migrator_must_exist_as_nologin_and_be_granted_to_login(self):
+    def test_absent_legacy_owner_role_does_not_break_migrator_preflight(self):
         connection = MagicMock()
         connection.execute.return_value.fetchone.side_effect = [_preflight_row(), None]
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
@@ -234,7 +234,10 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
             )
         query = connection.execute.call_args_list[0].args[0]
         self.assertIn("pg_has_role(current_user,r.rolname,'SET')", query)
-        self.assertIn("pg_has_role('binance_publisher_owner',r.rolname,'MEMBER')", query)
+        self.assertIn("COALESCE((SELECT pg_has_role(r.oid,legacy_owner.oid,'MEMBER')", query)
+        self.assertIn("COALESCE((SELECT pg_has_role(legacy_owner.oid,r.oid,'MEMBER')", query)
+        self.assertIn("FROM pg_roles legacy_owner WHERE legacy_owner.rolname='binance_publisher_owner'", query)
+        self.assertNotIn("pg_has_role('binance_publisher_owner'", query)
         connection.close.assert_called_once()
 
     def test_migration_login_must_have_set_role_option(self):
