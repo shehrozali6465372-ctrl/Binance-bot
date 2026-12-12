@@ -100,10 +100,19 @@ class OnChainProviderQuotaTests(unittest.TestCase):
         self.assertTrue(result.granted)
 
     def test_bucket_is_shared_between_independent_store_instances(self):
+        from unittest.mock import patch
+
         other = SQLiteOnChainProviderQuotaStore(self.path)
         try:
-            self.assertTrue(self.store.reserve("alchemy-team", 10, 100, config_fingerprint="a" * 64).granted)
-            result = other.reserve("alchemy-team", 10, 1, config_fingerprint="a" * 64)
+            # Freeze both connections to the same database-clock instant. Otherwise
+            # scheduler load can refill 1 CU between reservations and make this
+            # cross-instance sharing assertion timing-dependent.
+            with (
+                patch.object(self.store, "_now", return_value=1_000_000.0),
+                patch.object(other, "_now", return_value=1_000_000.0),
+            ):
+                self.assertTrue(self.store.reserve("alchemy-team", 10, 100, config_fingerprint="a" * 64).granted)
+                result = other.reserve("alchemy-team", 10, 1, config_fingerprint="a" * 64)
             self.assertFalse(result.granted)
         finally:
             other.close()
