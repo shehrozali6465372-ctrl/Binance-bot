@@ -147,8 +147,8 @@ jobs:
             -U postgres -d binance_test \
             -c "CREATE ROLE binance_announcement_migrator LOGIN PASSWORD 'ci-migrator-password';" \
             -c "CREATE ROLE binance_announcement_worker LOGIN PASSWORD 'ci-worker-password';" \
-            -c "CREATE ROLE binance_announcement_importer LOGIN PASSWORD 'ci-importer-password';" \
-            -c "GRANT CONNECT ON DATABASE binance_test TO binance_announcement_migrator, binance_announcement_worker, binance_announcement_importer;" \
+            -c "CREATE ROLE binance_announcement_importer_prod LOGIN PASSWORD 'ci-importer-password';" \
+            -c "GRANT CONNECT ON DATABASE binance_test TO binance_announcement_migrator, binance_announcement_worker, binance_announcement_importer_prod;" \
             -c "GRANT CREATE, USAGE ON SCHEMA public TO binance_announcement_migrator;"
       - name: Run migration with the dedicated migration role
         working-directory: announcement-worker
@@ -164,7 +164,7 @@ jobs:
         working-directory: announcement-worker
         env:
           POSTGRES_WORKER_URL: postgresql://binance_announcement_worker:ci-worker-password@localhost:55432/binance_test?sslmode=verify-full&sslrootcert=/tmp/binance-pg-tls/ca.crt
-          POSTGRES_IMPORTER_URL: postgresql://binance_announcement_importer:ci-importer-password@localhost:55432/binance_test?sslmode=verify-full&sslrootcert=/tmp/binance-pg-tls/ca.crt
+          POSTGRES_IMPORTER_URL: postgresql://binance_announcement_importer_prod:ci-importer-password@localhost:55432/binance_test?sslmode=verify-full&sslrootcert=/tmp/binance-pg-tls/ca.crt
           POSTGRES_MIGRATION_URL: postgresql://binance_announcement_migrator:ci-migrator-password@localhost:55432/binance_test?sslmode=verify-full&sslrootcert=/tmp/binance-pg-tls/ca.crt
           POSTGRES_TLS_MISMATCH_URL: postgresql://binance_announcement_worker:ci-worker-password@wrong.localhost:55432/binance_test?sslmode=verify-full&sslrootcert=/tmp/binance-pg-tls/ca.crt
         run: |
