@@ -1,0 +1,17 @@
+-- FRESH DATABASE BOOTSTRAP ONLY. Execute as the approved database administrator.
+-- Do not use this template to transfer ownership of existing application tables.
+-- The application role is provisioned separately and never joins the migrator.
+-- Set the migration-login password separately through the approved secret manager.
+-- Never commit a password or connection URI here.
+BEGIN;
+
+CREATE ROLE binance_publisher_migrator
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT USAGE, CREATE ON SCHEMA public TO binance_publisher_migrator;
+
+CREATE ROLE binance_publisher_migration_login
+    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT binance_publisher_migrator TO binance_publisher_migration_login
+    WITH INHERIT FALSE, SET TRUE;
+
+COMMIT;
