@@ -14,6 +14,8 @@ from scripts.production_db_connection_acceptance import (
     runtime_membership_query,
     column_privilege_violations,
     _collect_column_privileges,
+    _collect_relation_privileges,
+    _collect_relation_owners,
 )
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
 
@@ -205,6 +207,34 @@ class RuntimeRoleBoundaryTests(unittest.TestCase):
         violations = relation_ownership_violations(wrong_owner)
         self.assertTrue(any("binance_announcement_events" in item for item in violations))
         self.assertTrue(relation_ownership_violations({"owners": {}}))
+
+
+class RelationInventoryTests(unittest.TestCase):
+    def test_table_acl_and_owner_inventories_cover_all_public_relation_kinds(self):
+        class FakeConnection:
+            def __init__(self):
+                self.query = ""
+                self.queries = []
+            def execute(self, query, params=None):
+                self.query = query
+                self.queries.append(query)
+                return self
+            def fetchall(self):
+                if "has_table_privilege" in self.query:
+                    return [("public_view", "SELECT"), ("public_foreign_table", "UPDATE")]
+                return [("public_view", "binance_publisher_migrator"),
+                        ("public_foreign_table", "binance_publisher_migrator"),
+                        ("public_sequence", "binance_publisher_migrator")]
+
+        connection = FakeConnection()
+        snapshot = _collect_relation_privileges(connection, "binance_publisher_app")
+        self.assertEqual(snapshot["tables"], {
+            "public_view": {"SELECT"}, "public_foreign_table": {"UPDATE"}
+        })
+        self.assertIn("c.relkind IN ('r','p','v','m','f')", " ".join(connection.queries[0].split()))
+        owners = _collect_relation_owners(connection)
+        self.assertIn("c.relkind IN ('r','p','v','m','f','S')", " ".join(connection.queries[-1].split()))
+        self.assertEqual(owners["public_view"], "binance_publisher_migrator")
 
 
 class ColumnPrivilegeAuditTests(unittest.TestCase):

@@ -236,7 +236,7 @@ def _collect_relation_privileges(connection, role: str) -> dict:
         """SELECT c.relname, p.privilege_type
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
            CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p(privilege_type)
-           WHERE n.nspname = 'public' AND c.relkind IN ('r','p')
+           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f')
              AND has_table_privilege(%s, c.oid, p.privilege_type)
            ORDER BY c.relname, p.privilege_type""",
         (role,),
@@ -263,7 +263,7 @@ def _collect_relation_owners(connection) -> dict[str, str]:
     rows = connection.execute(
         """SELECT c.relname, pg_get_userbyid(c.relowner)
            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','S')
+           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f','S')
            ORDER BY c.relname"""
     ).fetchall()
     return {name: owner for name, owner in rows}
@@ -340,7 +340,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         owns_relations = connection.execute(
             """SELECT EXISTS (
                  SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = 'public' AND c.relkind IN ('r','p','S')
+                 WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f','S')
                    AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
                )"""
         ).fetchone()[0]
@@ -373,7 +373,6 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         violations.extend(column_privilege_violations(
             role, relation_snapshot["column_privileges"]
         ))
-        relation_owners = _collect_relation_owners(connection)
         violations.extend(relation_ownership_violations({"owners": relation_owners}))
         if role == "binance_publisher_app":
             violations.extend(publisher_privilege_violations(relation_snapshot))
