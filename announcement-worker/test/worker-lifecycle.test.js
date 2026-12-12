@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { startAnnouncementWorker } from "../src/worker.js";
+import { startAnnouncementWorker, startConfiguredWorker } from "../src/worker.js";
 
 const originalReceiptEnv = Object.fromEntries([
   "BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON",
@@ -664,4 +664,45 @@ test("partial CMS receipt signing configuration prevents worker resource startup
       else process.env[name] = saved[name];
     }
   }
+});
+
+
+test("CMS ingestion is disabled by default while the health endpoint remains available", async () => {
+  let workerStarted = false;
+  let listenArguments;
+  let closed = false;
+  let healthHandler;
+  const healthServer = {
+    async listen(...args) { listenArguments = args; },
+    async close() { closed = true; },
+  };
+  const configured = await startConfiguredWorker({
+    env: { PORT: "12345" },
+    startWorker: async () => { workerStarted = true; throw new Error("must remain disabled"); },
+    healthServerFactory: ({ handler }) => { healthHandler = handler; return healthServer; },
+    logger,
+  });
+
+  assert.equal(workerStarted, false, "disabled startup must not create a database pool or CMS socket");
+  assert.deepEqual(listenArguments, [12345, "0.0.0.0"]);
+  assert.deepEqual(healthHandler({ method: "GET", url: "/health" }), {
+    statusCode: 200,
+    body: { status: "ok", service: "binance-cms-announcement-worker", ingestion: "disabled" },
+  });
+  assert.equal(configured.ingestionEnabled, false);
+  await configured.shutdown("test");
+  assert.equal(closed, true);
+});
+
+test("CMS ingestion starts only when the explicit enable flag is exactly true", async () => {
+  let workerStarted = false;
+  const worker = { shutdown: async () => {} };
+  const configured = await startConfiguredWorker({
+    env: { BINANCE_CMS_INGESTION_ENABLED: "true" },
+    startWorker: async () => { workerStarted = true; return worker; },
+    logger,
+  });
+
+  assert.equal(workerStarted, true);
+  assert.equal(configured, worker);
 });
