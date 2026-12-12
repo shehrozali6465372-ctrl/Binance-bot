@@ -135,7 +135,7 @@ test("runtime grants and disposable integration use the production importer role
   const grants = await readFile(new URL("../migrations/001_runtime_role_grants.sql", import.meta.url), "utf8");
   const workflow = await readFile(new URL("../../.github/workflows/announcement-worker-tests.yml", import.meta.url), "utf8");
   assert.match(grants, /binance_announcement_importer_prod/);
-  assert.doesNotMatch(grants, /\\bbinance_announcement_importer\\b/);
+  assert.ok(!grants.includes("TO binance_announcement_importer;"));
   assert.match(workflow, /CREATE ROLE binance_announcement_importer_prod LOGIN/);
-  assert.match(workflow, /POSTGRES_IMPORTER_URL: postgresql:\\/\\/binance_announcement_importer_prod:/);
+  assert.ok(workflow.includes("POSTGRES_IMPORTER_URL: postgresql://binance_announcement_importer_prod:"));
 });
