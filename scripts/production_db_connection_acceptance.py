@@ -31,6 +31,55 @@ CMS_EVENT_SEQUENCE = "binance_announcement_events_id_seq"
 EXPECTED_RELATION_OWNER = "binance_publisher_migrator"
 
 
+def classify_failure(exc: Exception) -> str:
+    """Return a safe failure category; never return driver/server text or DSN data."""
+    sqlstate = getattr(exc, "sqlstate", None)
+    if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum():
+        code = sqlstate.upper()
+        if code == "28P01":
+            return "AUTHENTICATION_FAILED"
+        if code == "3D000":
+            return "DATABASE_NOT_FOUND"
+        if code == "42501":
+            return "INSUFFICIENT_PRIVILEGE"
+        if code == "28000":
+            return "AUTHORIZATION_OR_ROLE_REJECTED"
+        if code.startswith("08"):
+            return "CONNECTION_FAILURE"
+        if code.startswith("42"):
+            return "ACCEPTANCE_QUERY_OR_SCHEMA_FAILURE"
+        if code.startswith("28"):
+            return "AUTHENTICATION_OR_ROLE_FAILURE"
+
+    message = str(exc).lower()
+    safe_patterns = (
+        ("password authentication failed", "AUTHENTICATION_FAILED"),
+        ("certificate verify failed", "TLS_CERTIFICATE_VERIFICATION_FAILED"),
+        ("certificate verification failed", "TLS_CERTIFICATE_VERIFICATION_FAILED"),
+        ("channel binding", "CHANNEL_BINDING_FAILED"),
+        ("could not translate host name", "DNS_RESOLUTION_FAILED"),
+        ("name or service not known", "DNS_RESOLUTION_FAILED"),
+        ("temporary failure in name resolution", "DNS_RESOLUTION_FAILED"),
+        ("connection timed out", "NETWORK_TIMEOUT"),
+        ("timeout expired", "NETWORK_TIMEOUT"),
+        ("operation timed out", "NETWORK_TIMEOUT"),
+        ("connection refused", "TCP_CONNECTION_REFUSED"),
+        ("no route to host", "NETWORK_UNREACHABLE"),
+        ("network is unreachable", "NETWORK_UNREACHABLE"),
+        ("no pg_hba.conf entry", "SERVER_ACCESS_POLICY_REJECTED"),
+        ("not allowed to connect", "SERVER_ACCESS_POLICY_REJECTED"),
+        ("database does not exist", "DATABASE_NOT_FOUND"),
+        ("role does not exist", "ROLE_NOT_FOUND"),
+        ("ssl error", "TLS_HANDSHAKE_FAILED"),
+        ("ssl syscall", "TLS_HANDSHAKE_FAILED"),
+        ("tls handshake", "TLS_HANDSHAKE_FAILED"),
+    )
+    for needle, category in safe_patterns:
+        if needle in message:
+            return category
+    return "OPERATIONAL_ERROR_UNCLASSIFIED"
+
+
 def validate_dsn_metadata(secret_name: str, dsn: str) -> dict[str, str]:
     """Validate only non-secret DSN metadata; never include credentials in errors/results."""
     expected_role = EXPECTED_ROLE_BY_SECRET.get(secret_name)
@@ -407,8 +456,11 @@ def main() -> int:
         try:
             report = audit_connection(secret_name, dsn)
         except Exception as exc:
-            # Driver exceptions can include connection details; emit only the class.
+            # Driver exceptions can include DSN/connection details; emit only safe categories.
+            sqlstate = getattr(exc, "sqlstate", None)
             report = {"secret_name": secret_name, "status": "FAIL", "error_type": type(exc).__name__,
+                      "failure_class": classify_failure(exc),
+                      "sqlstate": sqlstate if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum() else None,
                       "error": "connection or acceptance check failed; details redacted"}
         reports.append(report)
     print(json.dumps({"mode": "READ_ONLY_PRODUCTION_DB_ACCEPTANCE", "results": reports}, indent=2, sort_keys=True))

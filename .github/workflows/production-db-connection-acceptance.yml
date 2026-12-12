@@ -42,6 +42,36 @@ jobs:
       - name: Install PostgreSQL client dependency
         run: python -m pip install --disable-pip-version-check -r requirements-announcement-importer.txt
 
+      - name: Verify production endpoint DNS and TCP reachability (no credentials)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import errno
+          import socket
+
+          host = "ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech"
+          try:
+              addresses = socket.getaddrinfo(host, 5432, type=socket.SOCK_STREAM)
+          except socket.gaierror:
+              print("PRODUCTION_ENDPOINT_DNS=FAIL; failure_class=DNS_RESOLUTION_FAILED")
+              raise SystemExit(2)
+          print(f"PRODUCTION_ENDPOINT_DNS=PASS; address_count={len({item[4][0] for item in addresses})}")
+          try:
+              with socket.create_connection((host, 5432), timeout=8):
+                  pass
+          except OSError as exc:
+              category = {
+                  errno.ETIMEDOUT: "NETWORK_TIMEOUT",
+                  errno.ECONNREFUSED: "TCP_CONNECTION_REFUSED",
+                  errno.EHOSTUNREACH: "NETWORK_UNREACHABLE",
+                  errno.ENETUNREACH: "NETWORK_UNREACHABLE",
+              }.get(exc.errno, "TCP_CONNECTION_ERROR")
+              print(f"PRODUCTION_ENDPOINT_TCP=FAIL; failure_class={category}; errno={exc.errno}")
+              raise SystemExit(2)
+          print("PRODUCTION_ENDPOINT_TCP=PASS")
+          PY
+
       - name: Run production database TLS, identity and least-privilege acceptance
         shell: bash
         env:

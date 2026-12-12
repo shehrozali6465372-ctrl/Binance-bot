@@ -1,3 +1,13 @@
+# 2026-12-12 external runner database acceptance — diagnostic checkpoint
+
+- GitHub Actions run `48970517398` dispatched the approved read-only production database acceptance workflow from `main`. All three DSNs passed metadata validation but failed at the connection/acceptance stage with driver class `OperationalError`; no database identity, TLS-session, role, or ACL result was established. No production writes, migrations, grants, deployment, ingestion, or publishing occurred.
+- Repository secret names `POSTGRES_DSN`, `ANNOUNCEMENT_DATABASE_URL`, and `BINANCE_ANNOUNCEMENT_DATABASE_URL` are present and show an update date of 2026-12-11. Secret values were not read or exposed.
+- Remote device DNS resolution and TCP connection to the dedicated Neon endpoint on port 5432 both PASS. This proves only remote-device network reachability, not GitHub-runner reachability or database authentication. `psql` 18.7 is installed on the remote device; `neonctl` is not installed.
+- The generic driver error output is being hardened to emit only safe failure categories (authentication, TLS, DNS, timeout, server policy, database/role, privilege, or unclassified) plus a standard SQLSTATE when available. A credential-free DNS/TCP preflight is being added to the workflow so runner network failures can be distinguished before secrets are used. Raw exception text and DSNs must never be logged.
+- Production remains NO-GO. Do not rotate credentials, alter Neon permissions, change allowlists, enable pooling, or enable publishing based only on this failed acceptance run. First identify the failure category, then make the smallest evidence-backed correction and rerun read-only acceptance.
+
+---
+
 # 2026-12-02 continuation — documentation reconciliation for XRPL public-provider selection
 
 - Updated `ONCHAIN_INTELLIGENCE.md` provider matrix to show the explicitly selected opt-in `xrplcluster` public endpoint rather than stale Chainstack-only selection. Chainstack remains a separate explicitly selected alternative, not a fallback.
