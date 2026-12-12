@@ -1,5 +1,6 @@
 """Least-privilege runtime grants for the production-only CMS importer role."""
 from __future__ import annotations
+import re
 import unittest
 from pathlib import Path
 from layer1.onchain_postgres import _split_sql_statements
@@ -12,7 +13,11 @@ class ProductionAnnouncementImporterGrantTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source = GRANTS_SQL.read_text(encoding="utf-8")
-        cls.statements = [" ".join(item.split()).upper() for item in _split_sql_statements(cls.source)]
+        # The generic migration splitter intentionally rejects procedural DO blocks.
+        # Parse the ordinary transaction statements separately and assert the DO guard
+        # directly against the raw SQL source in its dedicated test.
+        ordinary_sql = re.sub(r"(?is)\bDO\s+\$\$.*?\$\$\s*;", "", cls.source)
+        cls.statements = [" ".join(item.split()).upper() for item in _split_sql_statements(ordinary_sql)]
 
     def test_uses_migrator_owner_boundary_and_transaction(self):
         self.assertEqual(self.statements[0], "BEGIN")
@@ -41,6 +46,16 @@ class ProductionAnnouncementImporterGrantTests(unittest.TestCase):
         self.assertLess(schema_revoke, set_migrator)
         self.assertLess(schema_grant, set_migrator)
         self.assertLess(set_migrator, table_revoke)
+
+    def test_temporary_neondb_owner_migrator_membership_must_be_absent_before_commit(self):
+        normalized = " ".join(self.source.upper().split())
+        revoke = normalized.index("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM NEONDB_OWNER")
+        guard = normalized.index("DO $$")
+        commit = normalized.rindex("COMMIT;")
+        self.assertIn("PG_HAS_ROLE('NEONDB_OWNER', 'BINANCE_PUBLISHER_MIGRATOR', 'MEMBER')", normalized)
+        self.assertIn("RAISE EXCEPTION", normalized[guard:commit])
+        self.assertLess(revoke, guard)
+        self.assertLess(guard, commit)
 
     def test_only_grants_select_on_the_two_cms_importer_ledgers(self):
         grants = [item for item in self.statements if item.startswith("GRANT ") and "TO BINANCE_ANNOUNCEMENT_IMPORTER_PROD" in item]

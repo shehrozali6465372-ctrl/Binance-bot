@@ -10,7 +10,7 @@ def _preflight_row():
         "binance_publisher_migration_login",
         False, False, False, False, False, False, True,
         True, False, False, False, False, False, False,
-        True, True, False, False,
+        True, True, False, False, False, False,
     ]
 
 
@@ -270,6 +270,32 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         connection.execute.return_value.fetchone.side_effect = [tuple(row), None]
         with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
             with self.assertRaisesRegex(RuntimeError, "login role must not have elevated cluster privileges"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
+        connection.close.assert_called_once()
+
+    def test_migrator_must_not_be_a_member_of_any_other_role(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[19] = True
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), (None,)]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "migrator must not be a member of any other role"):
+                production._validate_production_migration_authority(
+                    "postgresql://example", "binance_publisher_production", "db.example.test",
+                    "binance_publisher_migrator",
+                )
+        connection.close.assert_called_once()
+
+    def test_migration_login_must_only_be_a_member_of_the_dedicated_migrator(self):
+        connection = MagicMock()
+        row = _preflight_row()
+        row[20] = True
+        connection.execute.return_value.fetchone.side_effect = [tuple(row), (None,)]
+        with patch.object(production, "_validate_target"), patch.object(production, "_connect_readonly", return_value=connection):
+            with self.assertRaisesRegex(RuntimeError, "migration login must not have other role memberships"):
                 production._validate_production_migration_authority(
                     "postgresql://example", "binance_publisher_production", "db.example.test",
                     "binance_publisher_migrator",

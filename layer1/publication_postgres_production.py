@@ -110,7 +110,11 @@ def _validate_production_migration_authority(
             "CASE WHEN legacy_owner.oid IS NULL THEN FALSE "
             "ELSE pg_has_role(r.oid,legacy_owner.oid,'MEMBER') END, "
             "CASE WHEN legacy_owner.oid IS NULL THEN FALSE "
-            "ELSE pg_has_role(legacy_owner.oid,r.oid,'MEMBER') END "
+            "ELSE pg_has_role(legacy_owner.oid,r.oid,'MEMBER') END, "
+            "EXISTS (SELECT 1 FROM pg_roles member_role WHERE member_role.oid<>r.oid "
+            "AND pg_has_role(r.oid,member_role.oid,'MEMBER')), "
+            "EXISTS (SELECT 1 FROM pg_roles member_role WHERE member_role.oid<>r.oid "
+            "AND pg_has_role(u.oid,member_role.oid,'MEMBER')) "
             "FROM pg_roles r JOIN pg_roles u ON u.rolname=current_user "
             "LEFT JOIN pg_roles legacy_owner ON legacy_owner.rolname='binance_publisher_owner' "
             "WHERE r.rolname=%s",
@@ -121,7 +125,8 @@ def _validate_production_migration_authority(
         (current_user, can_login, superuser, createdb, createrole, replication, bypassrls,
          can_set_role, login_can_login, login_superuser, login_createdb, login_createrole, login_replication, login_bypassrls, login_inherit,
          schema_usage, schema_create, member_of_legacy_owner,
-         legacy_owner_is_member_of_migrator) = row
+         legacy_owner_is_member_of_migrator, migrator_has_other_memberships,
+         login_has_other_memberships) = row
         if can_login or superuser or createdb or createrole or replication or bypassrls:
             raise RuntimeError("production migrator must be NOLOGIN and hold no elevated cluster attributes")
         if not can_set_role:
@@ -136,6 +141,10 @@ def _validate_production_migration_authority(
             raise RuntimeError("production migrator must not inherit the elevated legacy owner role")
         if legacy_owner_is_member_of_migrator:
             raise RuntimeError("elevated legacy owner must not be a member of the production migrator")
+        if migrator_has_other_memberships:
+            raise RuntimeError("production migrator must not be a member of any other role")
+        if login_has_other_memberships:
+            raise RuntimeError("production migration login must not have other role memberships")
         if not (schema_usage and schema_create):
             raise RuntimeError("production migrator is missing schema USAGE or CREATE privileges")
         _reject_disposable_only_migration(conn)
