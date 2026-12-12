@@ -65,6 +65,7 @@ jobs:
 
       - name: Run CMS listener for a bounded four-minute window
         env:
+          BINANCE_CMS_INGESTION_ENABLED: ${{ vars.BINANCE_CMS_INGESTION_ENABLED }}
           BINANCE_API_KEY: ${{ secrets.BINANCE_API_KEY }}
           BINANCE_API_SECRET: ${{ secrets.BINANCE_API_SECRET }}
           DATABASE_URL: ${{ secrets.BINANCE_ANNOUNCEMENT_DATABASE_URL }}
