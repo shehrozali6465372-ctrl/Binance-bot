@@ -16,6 +16,8 @@ from scripts.production_db_connection_acceptance import (
     cms_receipt_verification_errors,
     validate_dsn_metadata,
     runtime_membership_query,
+    migration_membership_query,
+    migration_membership_violations,
     column_privilege_violations,
     _collect_column_privileges,
     _collect_relation_privileges,
@@ -516,6 +518,11 @@ class AuditConnectionInventoryTests(unittest.TestCase):
         reporting = source.index("len(relation_owners)")
         self.assertLess(collection, validation)
         self.assertLess(collection, reporting)
+        migration_collection = source.index("connection.execute(migration_membership_query()).fetchall()")
+        migration_validation = source.index("migration_membership_violations(migration_membership_rows)")
+        migration_reporting = source.index('"migration_role_memberships": migration_membership_rows')
+        self.assertLess(migration_collection, migration_validation)
+        self.assertLess(migration_collection, migration_reporting)
 
 
 class PublisherAuditImportContextTests(unittest.TestCase):
@@ -596,6 +603,71 @@ class CmsReceiptConfigurationTests(unittest.TestCase):
         self.assertTrue(cms_receipt_verification_errors(
             {"cms-v1": b"k" * 32}, {"cms-v1"}, "missing"))
         self.assertTrue(cms_receipt_verification_errors({}, set(), "cms-v1"))
+
+
+class MigrationRoleGrantorAuditTests(unittest.TestCase):
+    def test_catalog_query_reports_direct_membership_grantor_and_options(self):
+        query = " ".join(migration_membership_query().split())
+        for fragment in (
+            "pg_auth_members", "roleid", "member", "grantor",
+            "admin_option", "inherit_option", "set_option",
+            "binance_publisher_migrator",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, query)
+
+    def test_rejects_owner_membership_even_when_grantor_is_cloud_admin(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_owner",
+            "grantor": "cloud_admin",
+            "admin_option": False, "inherit_option": True, "set_option": True,
+        }]
+        violations = migration_membership_violations(rows)
+        self.assertTrue(any("binance_publisher_owner" in item for item in violations))
+        self.assertTrue(any("cloud_admin" in item for item in violations))
+
+    def test_accepts_only_non_admin_set_only_migration_login_membership(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "binance_publisher_owner",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }]
+        self.assertEqual(migration_membership_violations(rows), [])
+
+    def test_rejects_migration_login_inherit_or_admin_membership(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "binance_publisher_owner",
+            "admin_option": True, "inherit_option": True, "set_option": True,
+        }]
+        violations = migration_membership_violations(rows)
+        self.assertTrue(any("admin" in item for item in violations))
+        self.assertTrue(any("inherit" in item for item in violations))
+
+    def test_rejects_unexpected_direct_member_and_missing_migration_login(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "neondb_owner",
+            "grantor": "cloud_admin",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }]
+        violations = migration_membership_violations(rows)
+        self.assertTrue(any("neondb_owner" in item for item in violations))
+        self.assertTrue(any("lacks direct migrator membership" in item for item in violations))
+
+    def test_rejects_multiple_direct_grantor_rows_for_migration_login(self):
+        row = {
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "cloud_admin",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }
+        rows = [row, {**row, "grantor": "neondb_owner"}]
+        violations = migration_membership_violations(rows)
+        self.assertTrue(any("duplicate direct migrator memberships" in item for item in violations))
 
 
 if __name__ == "__main__":

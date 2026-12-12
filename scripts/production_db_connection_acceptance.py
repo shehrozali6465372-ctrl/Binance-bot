@@ -455,6 +455,50 @@ def runtime_membership_query() -> str:
        ORDER BY r.rolname"""
 
 
+def migration_membership_query() -> str:
+    """Read direct migrator memberships and their grantor/options (PostgreSQL 16+)."""
+    return """SELECT granted.rolname AS role_name,
+              member.rolname AS member_name,
+              grantor.rolname AS grantor_name,
+              membership.admin_option,
+              membership.inherit_option,
+              membership.set_option
+       FROM pg_auth_members AS membership
+       JOIN pg_roles AS granted ON granted.oid = membership.roleid
+       JOIN pg_roles AS member ON member.oid = membership.member
+       JOIN pg_roles AS grantor ON grantor.oid = membership.grantor
+       WHERE granted.rolname = 'binance_publisher_migrator'
+       ORDER BY member.rolname, grantor.rolname"""
+
+
+def migration_membership_violations(rows: list[dict]) -> list[str]:
+    """Require a set-only, non-admin migration login and no owner membership."""
+    violations = []
+    login_rows = []
+    for row in rows:
+        member = row.get("member")
+        grantor = row.get("grantor") or "unknown"
+        if member == "binance_publisher_owner":
+            violations.append(
+                "binance_publisher_owner retains migrator membership (grantor: " + grantor + ")"
+            )
+        elif member == "binance_publisher_migration_login":
+            login_rows.append(row)
+            if row.get("admin_option") is not False:
+                violations.append("migration login migrator membership has admin option")
+            if row.get("inherit_option") is not False:
+                violations.append("migration login migrator membership unexpectedly inherits privileges")
+            if row.get("set_option") is not True:
+                violations.append("migration login cannot SET ROLE to the migrator")
+        else:
+            violations.append("unexpected direct migrator membership: " + str(member or "unknown"))
+    if not login_rows:
+        violations.append("dedicated migration login lacks direct migrator membership")
+    if len(login_rows) > 1:
+        violations.append("dedicated migration login has duplicate direct migrator memberships")
+    return violations
+
+
 def _collect_relation_privileges(connection, role: str) -> dict:
     table_rows = connection.execute(
         """SELECT c.relname, p.privilege_type
@@ -567,6 +611,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
                       has_schema_privilege(current_user, 'public', 'CREATE')"""
         ).fetchone()
         memberships = connection.execute(runtime_membership_query()).fetchall()
+        migration_memberships = connection.execute(migration_membership_query()).fetchall()
         relation_owners = _collect_relation_owners(connection)
         owns_relations = role in relation_owners.values()
         if role_row is None:
@@ -590,6 +635,15 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         if not client_tls_verified:
             violations.append("verified client TLS with required channel binding is not active")
         violations.extend(role_security_violations(role_snapshot))
+        migration_membership_rows = [
+            {
+                "role": row[0], "member": row[1], "grantor": row[2],
+                "admin_option": bool(row[3]), "inherit_option": bool(row[4]),
+                "set_option": bool(row[5]),
+            }
+            for row in migration_memberships
+        ]
+        violations.extend(migration_membership_violations(migration_membership_rows))
 
         relation_snapshot = _collect_relation_privileges(connection, role)
         relation_snapshot["column_privileges"] = _collect_column_privileges(connection, role)
@@ -616,6 +670,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             "connection_address_family": "IPv4",
             "ipv4_candidate_count": len(ipv4_addresses),
             "role_security": role_snapshot,
+            "migration_role_memberships": migration_membership_rows,
             "table_count_with_grants": len(relation_snapshot.get("tables", {})),
             "sequence_count_with_grants": len(relation_snapshot.get("sequences", {})),
             "public_relation_count": len(relation_owners),
