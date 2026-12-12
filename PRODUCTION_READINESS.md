@@ -1,4 +1,4 @@
-# Current production readiness — 2026-12-12
+# Current production readiness — 2026-12-13
 
 **Current verdict: NO-GO.** This checkpoint supersedes the earlier 2026-12-08 assessment below.
 
@@ -7,23 +7,25 @@
 
 ## Current continuation checkpoint — 2026-12-13 (supersedes earlier checkpoints)
 
-**Current main (verified):** 2759d3f8dbd7605bffd334dc6e788bec4129be2d
+**Current main (verified):** b2b05a3a3dffc66d2226afd6a871b1bb80cc7582
 **Overall status: PARTIAL / NOT PRODUCTION-READY / NO-GO.** Production publishing, CMS ingestion, and media recovery remain disabled. No production activation was performed.
 
-### PR #92 — exact-head verification (2026-12-13)
+### PR #92 — exact-head review and merge (2026-12-13)
 
-- PR #92 remains OPEN / unmerged. Current head: `d0c108248a081475eccd9bb19c0ae4385df145f1`; base `main` at `2759d3f8dbd7605bffd334dc6e788bec4129be2d`.
-- All seven required branch-protection contexts passed on this exact head: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, `mocked-safety-tests`, `mocked-announcement-tests`, `postgres-security-integration`, `pull-request-safety`, and `python-layer1-tests`. The PostgreSQL 16 and 18 matrix legs both passed beneath the aggregator. `run-agent` was intentionally skipped and is not a required context.
+- PR #92 merged successfully. Reviewed head: `8f2ad88de9ad7286f520cca128ba5c7235c8da12`; merge commit: `b2b05a3a3dffc66d2226afd6a871b1bb80cc7582`.
+- All seven required branch-protection contexts passed on the exact reviewed head: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, `mocked-safety-tests`, `mocked-announcement-tests`, `postgres-security-integration`, `pull-request-safety`, and `python-layer1-tests`. PostgreSQL 16 and 18 matrix legs both passed beneath the aggregator. `run-agent` was intentionally skipped and is not a required context.
 - Hosted PostgreSQL 16 and 18 each passed both membership integration tests: the Neon-style CREATEROLE bootstrap ADMIN-only row survives CMS grant reconciliation, and the legacy remediation removes only the explicit current-grantor row while preserving the bootstrap row.
 - Local focused suite: 104 passed, 2 PostgreSQL integration tests skipped because this remote sandbox cannot start a native server (`shmget` returns `Function not implemented`). Python compileall and `git diff --check` passed. Hosted PostgreSQL containers provide the real PG16/18 execution evidence.
-- Bounded GPT-6 review found and corrected an ambiguity in the legacy remediation template: with multiple grantors for one role/member pair, its old unordered `SELECT INTO` could select the bootstrap row. It now selects only the current grantor's explicit non-bootstrap row; the two-version integration test exercises the full template.
-- No production SQL, role/grant change, migration, secret change, deployment, publishing, CMS ingestion, or media recovery action was performed. A fresh read-only production DB acceptance remains required after PR #92 merges.
+- Bounded GPT-6 review found and corrected an ambiguity in the legacy remediation template: with multiple grantors for one role/member pair, its old unordered `SELECT INTO` could select the bootstrap row. The merged template selects only the current grantor's explicit non-bootstrap row. The AI review report was recorded in PR #92 under AI-CRMP-001; no GitHub APPROVE review was fabricated.
+- Post-merge read-only production acceptance run `49019869768` passed all three production DSNs and the CMS synthetic signer/verifier compatibility gate. See the following acceptance addendum for exact boundaries and TLS qualification.
+- No production SQL, role/grant change, migration, secret change, deployment, publishing, CMS ingestion, or media recovery action was performed by the merge or acceptance run.
 
 ### Merged and verified
 
 - PR #88 — documentation/hardening updates; merge commit `c81bf84a3dab4587c287317a254c00e2808d2ba5`.
 - PR #90 — read-only production DB migration-role grantor audit; merge commit `34f007b084d43f0eddb37eae9183c20d026e8bef`.
 - PR #91 — isolated Cloudflare backup scheduler staging configuration/tests; merge commit `2759d3f8dbd7605bffd334dc6e788bec4129be2d`.
+- PR #92 — PostgreSQL 16/18 bootstrap membership acceptance and grantor-specific remediation; merge commit `b2b05a3a3dffc66d2226afd6a871b1bb80cc7582`.
 - PR #75 — read-only media-upload backlog and Render Cron monitoring; merge commit ceefdf79cd0edb14e5c15f265e3ed64a84d320ae.
 - PR #76 — PostgreSQL runtime-role matrix and validation-result grants alignment; merge commit e5a99a565a64a2c85179c6b473fa5cc0b1acb12a.
 - PR #77 — deterministic provider quota sharing test; merge commit aaf79bd1c4b7d07ce90732f7f43b0667c987f915.
@@ -46,7 +48,24 @@ Hosted production DB acceptance run 48975009057 completed successfully. DNS/TCP,
 
 Follow-up external-runner acceptance `49002699980` on main commit `1a1e37697f8841eb39ef8721cfb5769dfbbca1af` re-ran the same read-only gate: IPv4 DNS resolved 3 candidates, TCP reached 3/3, TLS 1.3 certificate-chain and hostname verification passed, and all three production DSNs passed exact database/role identity, `sslmode=verify-full`, `channel_binding=require`, client TLS active/verified, read-only transaction, role/ACL, schema-boundary and migrator-ownership checks. Node CMS signer → Python importer HMAC compatibility also passed with active key `cms-render-2026-v1` and one trusted key. Neon proxy terminates client TLS; the run does not independently observe the proxy-to-PostgreSQL leg. No production writes or migrations occurred.
 
-Post-merge acceptance `49010531114` on merge commit `34f007b084d43f0eddb37eae9183c20d026e8bef` rechecked all three production DSNs read-only. DNS/TCP, TLS 1.3 client-to-Neon-proxy certificate/hostname verification, exact database/role identity, `sslmode=verify-full`, `channel_binding=require`, read-only transactions, CMS ACL/HMAC checks passed. The workflow correctly returned FAILURE only on the new migration-membership gate: each DSN observed `binance_publisher_migration_login` → `binance_publisher_migrator` granted by `neondb_owner` with `ADMIN=false`, `INHERIT=false`, `SET=true`, plus an unexpected direct `neondb_owner` → `binance_publisher_migrator` membership granted by `cloud_admin` with `ADMIN=true`, `INHERIT=false`, `SET=false`. This is the current dedicated production target and supersedes older historical notes naming `binance_publisher_owner`. The observed `neondb_owner` / `cloud_admin` / `ADMIN=true` / `INHERIT=false` / `SET=false` row matches PostgreSQL 16+ automatic CREATEROLE bootstrap membership, independently reproduced in isolated PostgreSQL 16 and 18 CI. It is an administrative capability, not a direct SET/INHERIT privilege path; do not ask Neon support to remove this expected row. PR #92 corrects the acceptance policy to allow only this exact owner edge while rejecting other grantors, duplicate rows, runtime memberships, and owner SET/INHERIT. A fresh read-only acceptance must pass after merge. No production writes, grants, revokes, migrations, or role changes were performed.
+Post-merge acceptance `49010531114` on merge commit `34f007b084d43f0eddb37eae9183c20d026e8bef` rechecked all three production DSNs read-only. DNS/TCP, TLS 1.3 client-to-Neon-proxy certificate/hostname verification, exact database/role identity, `sslmode=verify-full`, `channel_binding=require`, read-only transactions, CMS ACL/HMAC checks passed. The workflow correctly returned FAILURE only on the new migration-membership gate: each DSN observed `binance_publisher_migration_login` → `binance_publisher_migrator` granted by `neondb_owner` with `ADMIN=false`, `INHERIT=false`, `SET=true`, plus an unexpected direct `neondb_owner` → `binance_publisher_migrator` membership granted by `cloud_admin` with `ADMIN=true`, `INHERIT=false`, `SET=false`. This is the current dedicated production target and supersedes older historical notes naming `binance_publisher_owner`. The observed `neondb_owner` / `cloud_admin` / `ADMIN=true` / `INHERIT=false` / `SET=false` row matches PostgreSQL 16+ automatic CREATEROLE bootstrap membership, independently reproduced in isolated PostgreSQL 16 and 18 CI. It is an administrative capability, not a direct SET/INHERIT privilege path; do not ask Neon support to remove this expected row. PR #92 corrected the acceptance policy to allow only this exact owner edge while rejecting other grantors, duplicate rows, runtime memberships, and owner SET/INHERIT. This earlier failure is superseded by post-merge read-only acceptance run `49019869768` on main commit `b2b05a3`, which passed all three production DSNs. No provider removal is required for the exact bootstrap row. The acceptance still did not query the `rolcanlogin` and elevated-attribute flags of the migrator and migration-login roles; that narrower evidence gap is being closed by the follow-up read-only audit change. No production writes, grants, revokes, migrations, or role changes were performed.
+
+### Post-merge production DB acceptance — run 49019869768
+
+- Executed on merged `main` commit `b2b05a3a3dffc66d2226afd6a871b1bb80cc7582` using the existing read-only production acceptance workflow. All three DSNs passed DNS/TCP reachability, PostgreSQL identity, `sslmode=verify-full`, `channel_binding=require`, TLS 1.3 client-to-Neon-proxy certificate-chain/hostname verification, read-only transaction, runtime role attributes, schema boundaries, ACLs, ownership and migrator membership checks.
+- Each target reported the expected direct migrator memberships: `neondb_owner` granted by `cloud_admin` with `ADMIN=true`, `INHERIT=false`, `SET=false`; `binance_publisher_migration_login` granted by `neondb_owner` with `ADMIN=false`, `INHERIT=false`, `SET=true`. Runtime publisher/importer/worker roles had no unexpected memberships or elevated attributes.
+- The synthetic CMS Node signer → Python importer HMAC verification passed in the hosted runner. It did not invoke Binance providers or write to production CMS tables.
+- TLS terminates at the Neon proxy (`tls_termination_point=NEON_PROXY`); backend TLS was not independently observed. Do not describe this as end-to-end client-to-PostgreSQL TLS verification.
+- The current acceptance script still does not inspect the `pg_roles` flags for `binance_publisher_migrator` (`NOLOGIN`) and `binance_publisher_migration_login` (`LOGIN`) directly. A follow-up read-only code/test change adds those checks; until that change is merged and rerun against production, Blocker #4 remains PARTIAL.
+- No production writes, migrations, role/grant changes, credential changes or activation occurred.
+
+### Follow-up migrator role-attribute audit — in progress
+
+- The post-merge acceptance verified the exact membership options and grantors, but did not query `pg_roles` for the two migration-role attribute sets. The current follow-up branch `fix/production-db-migration-role-attributes-2026-12-13` adds a read-only `pg_roles` query for `binance_publisher_migrator` and `binance_publisher_migration_login`.
+- Required flags: migrator must be `NOLOGIN`; migration login must be `LOGIN`; neither may be SUPERUSER, CREATEDB, CREATEROLE, REPLICATION, or BYPASSRLS.
+- TDD: four focused unit tests were added first and failed because the query/validator did not exist; implementation and tests now pass. The existing real PostgreSQL 16/18 membership integration test also invokes the same query/validator against the roles it creates.
+- Local focused regression: 108 passed, 2 PostgreSQL integration tests skipped because the remote sandbox cannot start native PostgreSQL (`shmget` unavailable); `compileall` and `git diff --check` passed. Hosted PostgreSQL 16/18 CI and a fresh read-only production acceptance are required after merge before closing Blocker #4.
+- This change only reads `pg_roles`; it performs no production role/grant changes.
 
 ### Backup evidence and open recovery gates
 
@@ -95,8 +114,11 @@ The production DB acceptance verifies CMS table ACLs and runtime roles; it is no
 
 ### Remaining production NO-GO gates
 
-1. Continue read-only monitoring of the Render recovery Cron now deployed from `main`; verify missed-run grace/alert ownership and effective configuration without exposing values. Keep MEDIA_RECOVERY_ENABLED false.
-2. Cloudflare staging Worker and isolated SQLite Durable Object are deployed with no Cron and a non-production workflow ID. Still verify remote lock contention/one controlled staging cycle without production dispatch. Production Worker/Cron activation requires separate explicit approval.
+1. Merge the follow-up read-only migrator role-attribute audit, then rerun production acceptance to prove `binance_publisher_migrator` is NOLOGIN and `binance_publisher_migration_login` is LOGIN with no elevated attributes. No production role changes are authorized.
+2. Obtain the correct AGE identity from its custodian through an approved secure mount; restore the latest encrypted B2 backup in isolation, verify integrity, and measure RPO <= 1 hour / RTO <= 4 hours. Observe the actual 14-day lifecycle expiry.
+3. Continue read-only monitoring of the Render recovery Cron now deployed from `main`; resolve missed-run grace/alert ownership and the CMS always-on/network design with the service owner. Keep MEDIA_RECOVERY_ENABLED false and CMS ingestion disabled.
+4. Cloudflare staging Worker and isolated SQLite Durable Object are deployed with no Cron and a non-production workflow ID. Remote lock contention/one controlled staging cycle remain unverified; production Worker/Cron activation requires separate explicit approval.
+5. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false` until every gate passes and the user explicitly approves activation.
 3. Restore the latest B2 object into a disposable target, observe real 14-day lifecycle expiry, confirm PITR/WAL data-time semantics, and measure RPO <= 1 hour / RTO <= 4 hours.
 4. Reconcile Render CMS service branch, plan, health-check path, ingress allowlist, and env names. Keep ingestion disabled.
 5. Run end-to-end CMS integration against an approved disposable target: stream connection, TLS, schema ledger, least-privilege insert, receipt signing, importer HMAC verification, and no publisher invocation.
@@ -328,13 +350,13 @@ PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness,
 - Strict required status checks are enabled with these seven contexts: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, `mocked-safety-tests`, `mocked-announcement-tests`, `postgres-security-integration`, `pull-request-safety`, and `python-layer1-tests`.
 - Required approving review count is `0`, consistent with owner-approved AI-CRMP-001. Stale review dismissal is enabled, administrators are subject to enforcement, force pushes and branch deletion are disabled, and conversation resolution is required.
 - Repository rulesets endpoint remains empty; classic branch protection is active. No branch-protection write was needed in this audit.
-- Blocker #21 is CLOSED for current merge controls. This does not waive the AI exact-head review or any of the seven required status checks. PR #92 exact head `c0a12bd` has all seven required contexts passing; the PR remains open/unmerged pending the AI merge decision.
+- Blocker #21 is CLOSED for current merge controls. This does not waive the AI exact-head review or any of the seven required status checks. PR #92 exact head `8f2ad88` passed all seven required contexts and merged at `b2b05a3` under the AI-only merge policy.
 
 ### Current blocker disposition
 
 - **#14:** VERIFIED CLOSED — disabled-guard scheduled Render smoke evidence already recorded. Recovery remains disabled.
 - **#20:** PARTIAL — hosted PR CI passed 4/4 on PR #41; canonical-main CI acceptance and release governance still need verification.
-- **#21:** CLOSED — direct authenticated GitHub CLI audit on 2026-12-13 confirms classic `main` branch protection, strict seven-check enforcement, admin enforcement, no required human approvals (AI-CRMP-001), no force-push/deletion, and conversation resolution. PR #92 exact head `c0a12bd` has all seven required contexts passing and remains open/unmerged pending the AI merge decision.
+- **#21:** CLOSED — direct authenticated GitHub CLI audit on 2026-12-13 confirms classic `main` branch protection, strict seven-check enforcement, admin enforcement, no required human approvals (AI-CRMP-001), no force-push/deletion, and conversation resolution. PR #92 exact head `8f2ad88` passed all seven required contexts and merged at `b2b05a3` under the AI-only merge policy.
 - **#22:** PARTIAL — PR #41 and PR #53 are merged, but the complete release promotion/reconciliation is not yet complete.
 - **#1–#13, #15–#19, #23–#30:** retain their existing blocker-register statuses unless fresh evidence above explicitly updates them. Do not infer closure from code merges or unit tests.
 
@@ -382,19 +404,19 @@ These items are additional release gates beyond the backup/restore, Render servi
 
 
 
-## 30-blocker status reconciliation — 2026-12-12
+## 30-blocker status reconciliation — 2026-12-13
 
-This is a status reconciliation against the 30-blocker register dated 2026-12-09, not a claim that every blocker received a new live line-by-line test. Statuses are changed only where the 2026-12-12 production DB acceptance, merged CI, backup evidence, Render/Cloudflare inventory, or explicit owner decisions provide newer evidence. “Closed” is scoped to the named acceptance, not blanket production activation.
+This is a status reconciliation against the 30-blocker register dated 2026-12-09, not a claim that every blocker received a new live line-by-line test. Statuses are changed only where the 2026-12-13 post-merge production DB acceptance, merged CI, backup evidence, Render/Cloudflare inventory, or explicit owner decisions provide newer evidence. “Closed” is scoped to the named acceptance, not blanket production activation.
 
 | # | Blocker | Current status | Latest evidence / remaining closure |
 |---:|---|---|---|
-| 1 | Production PostgreSQL target approval | CLOSED for current target | Dedicated production-only Neon project/branch/database/host are recorded; external runner runs 48975009057 and 49002699980 passed identity/TLS/read-only gates. |
-| 2 | Production migration plan / backup / recovery | PARTIAL / OPEN | Manual 2026-12-12 B2 backup `49003152597` and freshness check `49003272490` pass; newest object still needs independent restore, PITR/WAL data-time proof, measured RPO <= 1h and RTO <= 4h, actual 14-day B2 expiry, scheduled-cadence proof, and separate production execution GO. |
+| 1 | Production PostgreSQL target approval | CLOSED for current target | Dedicated production-only Neon project/branch/database/host are recorded; post-merge external-runner acceptance `49019869768` passed identity/TLS/read-only gates for all three DSNs. |
+| 2 | Production migration plan / backup / recovery | PARTIAL / OPEN | Scheduled run `49012317386` skipped duplicate export; freshness run `49013346673` measured the latest object at 1.64h, exceeding RPO <= 1h. Latest-object restore, PITR/WAL data-time proof, RTO <= 4h, actual 14-day B2 expiry and separate production execution GO remain open. |
 | 3 | Media migrations 0006–0010 | VERIFIED on current dedicated target | Latest handoff records 54 tables, 10 sequences, and 31/31 migration checksums matching source. Do not apply migrations again. Recheck only after a new approved migration set. |
-| 4 | Database role separation | PARTIAL | Runtime publisher/importer/worker role identities and membership/least-privilege checks passed external acceptance. Dedicated migrator LOGIN/NOLOGIN and owner-to-migrator grantor boundary need their own current read-only evidence before claiming full closure. |
-| 5 | Complete least-privilege audit | CLOSED for current runtime ACL contract | External acceptance checks publisher ACLs, CMS table/column privileges, role memberships, relation ownership, and sequence grants for the three runtime roles; all passed. |
-| 6 | Production DB security acceptance | PARTIAL | Follow-up run 49002699980 verified client-to-Neon-proxy TLS 1.3, CA/hostname, and channel binding. Neon proxy terminates client TLS; do not use pg_stat_ssl as client-to-proxy proof. The proxy-to-PostgreSQL leg was not independently observed by this acceptance. |
-| 7 | Live PostgreSQL integration acceptance | CLOSED for isolated integration scope | Hosted PostgreSQL 16 and 18 integration legs and stable aggregator pass; production external read-only connection/role acceptance also passed. This is not live application publishing/ingestion acceptance. |
+| 4 | Database role separation | PARTIAL | Post-merge acceptance `49019869768` verified the exact owner bootstrap row and migration-login SET-only/non-admin/non-inheriting membership. The acceptance script does not yet query `pg_roles.rolcanlogin` and elevated attributes for `binance_publisher_migrator` (must be NOLOGIN) and `binance_publisher_migration_login` (must be LOGIN, non-elevated); a follow-up read-only audit/test change is in progress. |
+| 5 | Complete least-privilege audit | CLOSED for current runtime ACL contract | Post-merge acceptance `49019869768` passed publisher ACLs, CMS table/column privileges, role memberships, relation ownership, and sequence grants for all three runtime roles. |
+| 6 | Production DB security acceptance | PARTIAL | Post-merge acceptance `49019869768` passed TLS 1.3 client-to-Neon-proxy CA/hostname verification and channel binding. Neon proxy terminates client TLS; backend proxy-to-PostgreSQL encryption remains provider-managed and was not independently observed. |
+| 7 | Live PostgreSQL integration acceptance | CLOSED for isolated integration scope | Hosted PostgreSQL 16 and 18 membership integration legs and stable aggregator passed; post-merge production external read-only connection/role acceptance `49019869768` also passed. This is not live application publishing/ingestion acceptance. |
 | 8 | Production media-ticket key owner | OPEN | Owner must identify accountable key owner and approve the key source/custody model. No key generated or installed. |
 | 9 | Independent recovery custodian | OPEN | Name a recovery custodian independent of the key owner and define access/recovery responsibility. |
 | 10 | Secure key backup and restore | OPEN | Define protected key backup and recovery procedure; perform a controlled restore drill. No production key material was read or exported. |
@@ -407,9 +429,9 @@ This is a status reconciliation against the 30-blocker register dated 2026-12-09
 | 17 | Media upload acceptance | NOT TESTED LIVE | Requires separately authorized real storage upload, acknowledgement, receipt, and CDN byte-authenticity verification. |
 | 18 | Cron failure alert delivery | OPEN | Backup watchdog run 49003357669 submitted two emails for stale scheduled workflows, but this does not prove the Render Cron failure-alert route, recipient acknowledgement, or accountable ownership. |
 | 19 | Operational monitoring | PARTIAL | Recovery Cron now runs deployed `main` commit `2759d3f` (PR #75 monitoring code included), auto-deploy OFF, every 15 minutes; recent logs confirm the disabled guard. Missed-run grace/alert ownership and enabled recovery remain unaccepted. |
-| 20 | Hosted CI acceptance | CLOSED | Current main and exact PR heads passed all seven required branch-protection contexts; run-agent intentionally skipped. |
-| 21 | Branch protection / rulesets | CLOSED for current merge controls | Protected-main required-check enforcement has been exercised by merge-blocked PRs and successful exact-head merges. Do not weaken required checks or review policy. |
-| 22 | Release promotion to main | PARTIAL | Current continuation PRs #75–#86 were promoted or closed as superseded; full 21-module production release/deployed-SHA reconciliation remains open. |
+| 20 | Hosted CI acceptance | CLOSED | PR #92 exact head `8f2ad88` passed all seven required branch-protection contexts, including PostgreSQL 16/18 legs; run-agent intentionally skipped. |
+| 21 | Branch protection / rulesets | CLOSED for current merge controls | Protected-main required-check enforcement and AI-CRMP-001 exact-head review were exercised by PR #92; it merged at `b2b05a3` after all seven required checks passed. Do not weaken required checks or review policy. |
+| 22 | Release promotion to main | PARTIAL | PR #92 was promoted to `main` at `b2b05a3`; full 21-module production release/deployed-SHA reconciliation remains open. |
 | 23 | Final release verification | OPEN | Reconcile all module acceptance, deployed SHAs, monitoring, rollback/recovery and separate activation approvals. |
 | 24 | Live Binance provider acceptance | NOT ACCEPTED | No controlled live provider acceptance was performed in this continuation. |
 | 25 | Provider acceptance evidence | IMPLEMENTATION PRESENT; LIVE PROOF OPEN | Durable receipt/authorization snapshot code exists; live provider acceptance and exact authorization-snapshot evidence remain unproven. |
@@ -446,6 +468,6 @@ The post-merge read-only acceptance `49010531114` exposed two direct memberships
 
 This is not evidence that `neondb_owner` currently inherits migrator privileges or can `SET ROLE` to the migrator. It is, however, an administrative capability: a holder of ADMIN OPTION can grant membership to other roles, including a SET-enabled membership. Therefore the audit accepts this edge only for the trusted Neon database-owner role, with exact `cloud_admin` grantor, `ADMIN=true`, `INHERIT=false`, and `SET=false`; it continues to reject any runtime-role membership, any owner INHERIT/SET option, any other grantor, and any elevated migration-login option. The database owner remains a privileged administrative principal and must be protected accordingly. No production role change, SQL write, or Neon support intervention is required; this expected admin-only edge is accepted explicitly in the corrected policy.
 
-The initial failure in run `49010531114` was therefore an acceptance-policy false positive, not a live database configuration defect. A code correction and fresh read-only acceptance are required before this gate can be marked PASS. All other production readiness gates remain open as listed below.
+The initial failure in run `49010531114` was therefore an acceptance-policy false positive, not a live database configuration defect. PR #92 merged the code correction, and fresh read-only acceptance `49019869768` passed the three production DSNs. The remaining role-attribute audit for the migrator and migration-login roles is being added separately; all other production readiness gates remain open as listed below.
 
 The same PostgreSQL 16/18 correction also updates `scripts/production/announcement_importer_prod_runtime_grants.sql`: it no longer treats `pg_has_role(..., 'MEMBER')` as proof of usable migrator privileges. After revoking its own temporary SET grant, it verifies the exact single `cloud_admin` bootstrap row (`ADMIN=true`, `INHERIT=false`, `SET=false`) and requires both `SET` and `USAGE` checks to be false. The temporary grant now explicitly uses `INHERIT FALSE`. A new isolated PostgreSQL 16/18 integration test exercises this SQL end-to-end with `cloud_admin` as the bootstrap superuser, `neondb_owner` as the non-superuser CREATEROLE owner, and verifies the importer receives SELECT only on the two intended CMS tables. This CI test does not connect to or modify production.

@@ -733,6 +733,47 @@ class MigrationRoleGrantorAuditTests(unittest.TestCase):
         self.assertTrue(any("unexpected_runtime_role" in item for item in violations))
         self.assertTrue(any("lacks direct migrator membership" in item for item in violations))
 
+    def test_migration_role_attribute_query_covers_login_and_elevated_flags(self):
+        from scripts.production_db_connection_acceptance import migration_role_attribute_query
+        query = " ".join(migration_role_attribute_query().split())
+        for fragment in (
+            "FROM pg_roles", "rolcanlogin", "rolsuper", "rolcreatedb",
+            "rolcreaterole", "rolreplication", "rolbypassrls",
+            "binance_publisher_migrator", "binance_publisher_migration_login",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, query)
+
+    def test_accepts_only_no_login_migrator_and_unprivileged_login_role(self):
+        from scripts.production_db_connection_acceptance import migration_role_attribute_violations
+        rows = [
+            {"role": "binance_publisher_migrator", "can_login": False,
+             "superuser": False, "createdb": False, "createrole": False,
+             "replication": False, "bypassrls": False},
+            {"role": "binance_publisher_migration_login", "can_login": True,
+             "superuser": False, "createdb": False, "createrole": False,
+             "replication": False, "bypassrls": False},
+        ]
+        self.assertEqual(migration_role_attribute_violations(rows), [])
+
+    def test_rejects_login_migrator_and_elevated_migration_login_attributes(self):
+        from scripts.production_db_connection_acceptance import migration_role_attribute_violations
+        rows = [
+            {"role": "binance_publisher_migrator", "can_login": True,
+             "superuser": False, "createdb": False, "createrole": False,
+             "replication": False, "bypassrls": False},
+            {"role": "binance_publisher_migration_login", "can_login": True,
+             "superuser": False, "createdb": False, "createrole": True,
+             "replication": False, "bypassrls": False},
+        ]
+        violations = migration_role_attribute_violations(rows)
+        self.assertTrue(any("binance_publisher_migrator" in item and "LOGIN" in item for item in violations))
+        self.assertTrue(any("binance_publisher_migration_login" in item and "createrole" in item for item in violations))
+
+    def test_rejects_missing_migration_role_attribute_rows(self):
+        from scripts.production_db_connection_acceptance import migration_role_attribute_violations
+        self.assertTrue(migration_role_attribute_violations([]))
+
     def test_rejects_multiple_direct_grantor_rows_for_migration_login(self):
         row = {
             "role": "binance_publisher_migrator",
