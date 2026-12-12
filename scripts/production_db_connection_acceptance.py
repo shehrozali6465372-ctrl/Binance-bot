@@ -472,18 +472,34 @@ def migration_membership_query() -> str:
 
 
 def migration_membership_violations(rows: list[dict]) -> list[str]:
-    """Require a set-only, non-admin migration login and no owner membership."""
+    """Require a set-only migration login; allow only Neon's bootstrap ADMIN-only owner edge.
+
+    PostgreSQL 16+ automatically grants a role created by a non-superuser CREATEROLE
+    role back to its creator with ADMIN=true, INHERIT=false, SET=false. Neon records
+    the bootstrap grantor as cloud_admin. This ADMIN option lets the trusted database
+    owner administer membership (including granting SET/INHERIT to another role),
+    so it is explicitly accepted only for neondb_owner and never for runtime roles.
+    """
     violations = []
     login_rows = []
+    owner_rows = []
     for row in rows:
         member = row.get("member")
-        grantor = row.get("grantor") or "unknown"
-        if member == "binance_publisher_owner":
-            violations.append(
-                "binance_publisher_owner retains migrator membership (grantor: " + grantor + ")"
-            )
+        grantor = row.get("grantor")
+        if member == "neondb_owner":
+            owner_rows.append(row)
+            if grantor != "cloud_admin":
+                violations.append("database owner migrator membership has unexpected grantor")
+            if row.get("admin_option") is not True:
+                violations.append("database owner migrator membership lacks expected bootstrap admin option")
+            if row.get("inherit_option") is not False:
+                violations.append("database owner migrator membership unexpectedly inherits privileges")
+            if row.get("set_option") is not False:
+                violations.append("database owner can SET ROLE to the migrator")
         elif member == "binance_publisher_migration_login":
             login_rows.append(row)
+            if grantor != "neondb_owner":
+                violations.append("migration login migrator membership has unexpected grantor")
             if row.get("admin_option") is not False:
                 violations.append("migration login migrator membership has admin option")
             if row.get("inherit_option") is not False:
@@ -492,6 +508,8 @@ def migration_membership_violations(rows: list[dict]) -> list[str]:
                 violations.append("migration login cannot SET ROLE to the migrator")
         else:
             violations.append("unexpected direct migrator membership: " + str(member or "unknown"))
+    if len(owner_rows) > 1:
+        violations.append("database owner has duplicate direct migrator memberships")
     if not login_rows:
         violations.append("dedicated migration login lacks direct migrator membership")
     if len(login_rows) > 1:

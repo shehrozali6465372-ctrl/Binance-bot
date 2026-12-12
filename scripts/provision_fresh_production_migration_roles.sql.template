@@ -1,6 +1,9 @@
 -- FRESH DATABASE BOOTSTRAP ONLY. Execute as the approved database administrator.
 -- Do not use this template to transfer ownership of existing application tables.
 -- The application role is provisioned separately and never joins the migrator.
+-- On Neon PostgreSQL 16+, neondb_owner may retain the automatic bootstrap
+-- ADMIN-only membership (INHERIT=false, SET=false) created with the migrator.
+-- This is expected; do not treat pg_has_role(..., 'MEMBER') alone as privilege use.
 -- Set the migration-login password separately through the approved secret manager.
 -- Never commit a password or connection URI here.
 BEGIN;

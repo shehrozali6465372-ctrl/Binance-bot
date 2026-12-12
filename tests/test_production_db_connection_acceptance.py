@@ -616,25 +616,100 @@ class MigrationRoleGrantorAuditTests(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, query)
 
-    def test_rejects_owner_membership_even_when_grantor_is_cloud_admin(self):
+    def test_accepts_neon_bootstrap_admin_only_membership_for_database_owner(self):
         rows = [{
             "role": "binance_publisher_migrator",
-            "member": "binance_publisher_owner",
+            "member": "neondb_owner",
             "grantor": "cloud_admin",
-            "admin_option": False, "inherit_option": True, "set_option": True,
+            "admin_option": True, "inherit_option": False, "set_option": False,
+        }, {
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "neondb_owner",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }]
+        self.assertEqual(migration_membership_violations(rows), [])
+
+    def test_rejects_owner_membership_with_set_option_enabled(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "neondb_owner",
+            "grantor": "cloud_admin",
+            "admin_option": True, "inherit_option": False, "set_option": True,
+        }, {
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "neondb_owner",
+            "admin_option": False, "inherit_option": False, "set_option": True,
         }]
         violations = migration_membership_violations(rows)
-        self.assertTrue(any("binance_publisher_owner" in item for item in violations))
-        self.assertTrue(any("cloud_admin" in item for item in violations))
+        self.assertTrue(any("database owner can SET ROLE" in item for item in violations))
+
+    def test_rejects_duplicate_bootstrap_owner_membership_rows(self):
+        owner = {
+            "role": "binance_publisher_migrator",
+            "member": "neondb_owner",
+            "grantor": "cloud_admin",
+            "admin_option": True, "inherit_option": False, "set_option": False,
+        }
+        login = {
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "neondb_owner",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }
+        violations = migration_membership_violations([owner, owner.copy(), login])
+        self.assertTrue(any("duplicate direct migrator memberships" in item for item in violations))
+
+    def test_rejects_owner_membership_with_wrong_grantor_or_missing_admin_option(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "neondb_owner",
+            "grantor": "binance_publisher_owner",
+            "admin_option": False, "inherit_option": False, "set_option": False,
+        }, {
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "neondb_owner",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }]
+        violations = migration_membership_violations(rows)
+        self.assertTrue(any("unexpected grantor" in item for item in violations))
+        self.assertTrue(any("lacks expected bootstrap admin option" in item for item in violations))
+
+    def test_rejects_owner_membership_that_can_inherit_or_set_migrator(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "neondb_owner",
+            "grantor": "cloud_admin",
+            "admin_option": True, "inherit_option": True, "set_option": False,
+        }, {
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "neondb_owner",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }]
+        violations = migration_membership_violations(rows)
+        self.assertTrue(any("database owner" in item and "inherit" in item for item in violations))
 
     def test_accepts_only_non_admin_set_only_migration_login_membership(self):
         rows = [{
             "role": "binance_publisher_migrator",
             "member": "binance_publisher_migration_login",
-            "grantor": "binance_publisher_owner",
+            "grantor": "neondb_owner",
             "admin_option": False, "inherit_option": False, "set_option": True,
         }]
         self.assertEqual(migration_membership_violations(rows), [])
+
+    def test_rejects_migration_login_membership_with_unexpected_grantor(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "cloud_admin",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }]
+        violations = migration_membership_violations(rows)
+        self.assertTrue(any("migration login" in item and "unexpected grantor" in item for item in violations))
 
     def test_rejects_migration_login_inherit_or_admin_membership(self):
         rows = [{
@@ -650,12 +725,12 @@ class MigrationRoleGrantorAuditTests(unittest.TestCase):
     def test_rejects_unexpected_direct_member_and_missing_migration_login(self):
         rows = [{
             "role": "binance_publisher_migrator",
-            "member": "neondb_owner",
+            "member": "unexpected_runtime_role",
             "grantor": "cloud_admin",
             "admin_option": False, "inherit_option": False, "set_option": True,
         }]
         violations = migration_membership_violations(rows)
-        self.assertTrue(any("neondb_owner" in item for item in violations))
+        self.assertTrue(any("unexpected_runtime_role" in item for item in violations))
         self.assertTrue(any("lacks direct migrator membership" in item for item in violations))
 
     def test_rejects_multiple_direct_grantor_rows_for_migration_login(self):

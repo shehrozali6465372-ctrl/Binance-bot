@@ -69,6 +69,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         self.assertIn("ALTER TABLE CONTENT_DRAFT_VALIDATION_RESULTS OWNER TO BINANCE_PUBLISHER_MIGRATOR", sql)
         self.assertIn("ALTER TABLE VISUAL_VALIDATION_RESULTS OWNER TO BINANCE_PUBLISHER_MIGRATOR", sql)
         self.assertIn("ALTER TABLE LAYER1_SCHEMA_MIGRATIONS OWNER TO BINANCE_PUBLISHER_MIGRATOR", sql)
+        self.assertIn("GRANT BINANCE_PUBLISHER_MIGRATOR TO BINANCE_PUBLISHER_OWNER WITH SET TRUE, INHERIT FALSE", sql)
         self.assertIn("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM BINANCE_PUBLISHER_OWNER", sql)
         self.assertNotIn("PASSWORD", sql)
 
@@ -77,16 +78,33 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         sql = " ".join(" ".join(statement.split()) for statement in source.split(";") if statement.strip()).upper()
         compact = "".join(sql.split())
         self.assertIn("FROM PG_AUTH_MEMBERS", sql)
-        self.assertIn("PG_GET_USERBYID(GRANTOR)", compact)
+        self.assertIn("PG_GET_USERBYID(MEMBERSHIP.GRANTOR)", compact)
         self.assertIn("CURRENT_USER", sql)
         self.assertIn("NEON ADMINISTRATOR INTERVENTION REQUIRED", sql)
         self.assertLess(sql.index("FROM PG_AUTH_MEMBERS"), sql.index("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM BINANCE_PUBLISHER_OWNER"))
         self.assertIn("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM BINANCE_PUBLISHER_OWNER", sql)
-        self.assertIn("PG_HAS_ROLE('BINANCE_PUBLISHER_OWNER','BINANCE_PUBLISHER_MIGRATOR','MEMBER')", compact)
+        self.assertIn("PG_HAS_ROLE('BINANCE_PUBLISHER_OWNER','BINANCE_PUBLISHER_MIGRATOR','SET')", compact)
+        self.assertIn("PG_HAS_ROLE('BINANCE_PUBLISHER_OWNER','BINANCE_PUBLISHER_MIGRATOR','USAGE')", compact)
+        self.assertNotIn("PG_HAS_ROLE('BINANCE_PUBLISHER_OWNER','BINANCE_PUBLISHER_MIGRATOR','MEMBER')", compact)
         self.assertIn("RAISE EXCEPTION", sql)
         self.assertIn("BEGIN", sql)
         self.assertIn("COMMIT", sql)
         self.assertNotIn("PASSWORD", sql)
+
+    def test_owner_remediation_selects_only_the_current_grantors_membership_row(self):
+        source = Path("scripts/remediate_production_migrator_owner_membership.sql.template").read_text()
+        preflight = source.split("REVOKE binance_publisher_migrator FROM binance_publisher_owner", 1)[0]
+        compact = "".join(preflight.upper().split())
+        self.assertIn(
+            "ANDMEMBERSHIP.GRANTOR=CURRENT_USER::REGROLE",
+            compact,
+            "multiple grantors can own rows for the same role/member pair; target the executing grantor row",
+        )
+        self.assertIn(
+            "ANDNOT(MEMBERSHIP.ADMIN_OPTIONISTRUEANDMEMBERSHIP.INHERIT_OPTIONISFALSEANDMEMBERSHIP.SET_OPTIONISFALSE)",
+            compact,
+            "do not select the PostgreSQL bootstrap ADMIN-only row for remediation",
+        )
 
     def test_validation_result_runtime_grants_are_read_insert_only(self):
         from layer1.onchain_postgres import _split_sql_statements
@@ -471,7 +489,10 @@ class FreshProductionMigrationRoleTemplateTests(unittest.TestCase):
         source = Path("scripts/provision_fresh_production_migration_roles.sql.template")
         self.assertTrue(source.is_file(), "fresh-production role template must exist")
         from layer1.onchain_postgres import _split_sql_statements
-        sql = " ".join(" ".join(statement.split()) for statement in _split_sql_statements(source.read_text())).upper()
+        source_text = source.read_text()
+        sql = " ".join(" ".join(statement.split()) for statement in _split_sql_statements(source_text)).upper()
+        self.assertIn("ADMIN-ONLY MEMBERSHIP", source_text.upper())
+        self.assertIn("DO NOT TREAT PG_HAS_ROLE(..., 'MEMBER') ALONE AS PRIVILEGE USE", source_text.upper())
         self.assertIn("CREATE ROLE BINANCE_PUBLISHER_MIGRATOR", sql)
         self.assertIn("NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS", sql)
         self.assertIn("CREATE ROLE BINANCE_PUBLISHER_MIGRATION_LOGIN", sql)

@@ -106,6 +106,30 @@ jobs:
           tests.test_onchain_quarantine_keyset_postgres
           tests.test_onchain_provider_quota_postgres
           tests.test_onchain_provider_request_rate_postgres
+      - name: Start Neon-style PostgreSQL bootstrap superuser container
+        run: |
+          set -euo pipefail
+          docker run --detach --name binance-neon-bootstrap-test \
+            --publish 127.0.0.1:55433:5432 \
+            --env POSTGRES_USER=cloud_admin \
+            --env POSTGRES_PASSWORD=cloud-admin-password \
+            --env POSTGRES_DB=postgres \
+            postgres:${{ matrix.postgres-version }}
+          for attempt in $(seq 1 45); do
+            if docker exec binance-neon-bootstrap-test pg_isready -U cloud_admin -d postgres; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs binance-neon-bootstrap-test
+          exit 1
+      - name: Verify Neon PostgreSQL bootstrap ADMIN-only membership and CMS grants
+        env:
+          NEON_BOOTSTRAP_TEST_DSN: postgresql://cloud_admin:cloud-admin-password@localhost:55433/postgres
+        run: python -m unittest -v tests.test_neon_pg_bootstrap_membership_integration
+      - name: Remove Neon-style PostgreSQL bootstrap container
+        if: always()
+        run: docker rm --force binance-neon-bootstrap-test || true
 
   postgres-integration-acceptance:
     name: Isolated PostgreSQL integration acceptance
