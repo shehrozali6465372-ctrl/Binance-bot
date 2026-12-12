@@ -70,8 +70,12 @@ def safe_exception_diagnostics(exc: Exception) -> list[dict[str, object]]:
         message_terms = sorted(set(re.findall(r"[a-z0-9_]+", message)) & SAFE_ERROR_TERMS)
         candidate_count = getattr(current, "ipv4_candidate_count", None)
         attempted_count = getattr(current, "ipv4_attempted_count", None)
+        missing_module = getattr(current, "name", None)
+        if not (isinstance(missing_module, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,63}", missing_module)):
+            missing_module = None
         diagnostics.append({
             "exception_type": type(current).__name__,
+            "missing_module": missing_module,
             "errno": errno_value,
             "sqlstate": sqlstate,
             "ipv4_candidate_count": candidate_count if isinstance(candidate_count, int) else None,
@@ -541,12 +545,15 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         connection.execute("SET TRANSACTION READ ONLY")
         identity = connection.execute(
             """SELECT current_database(), current_user, current_schema(),
-                      current_setting('transaction_read_only'),
-                      COALESCE(s.ssl, false), s.version, s.cipher
-               FROM (SELECT 1) AS anchor
-               LEFT JOIN pg_stat_ssl s ON s.pid = pg_backend_pid()"""
+                      current_setting('transaction_read_only')"""
         ).fetchone()
-        database, role, schema, read_only, server_ssl, tls_version, tls_cipher = identity
+        database, role, schema, read_only = identity
+        client_tls_active = bool(connection.pgconn.ssl_in_use)
+        client_tls_verified = (
+            client_tls_active
+            and metadata["sslmode"] == "verify-full"
+            and metadata["channel_binding"] == "require"
+        )
         role_row = connection.execute(
             """SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
                       rolreplication, rolbypassrls
@@ -577,10 +584,8 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             violations.append("connected database, role, or schema identity mismatch")
         if read_only != "on":
             violations.append("connection transaction is not read-only")
-        if not bool(connection.pgconn.ssl_in_use) or not bool(server_ssl):
-            violations.append("verified TLS is not active on both client and server")
-        if not tls_version or not tls_cipher:
-            violations.append("server TLS protocol/cipher evidence is unavailable")
+        if not client_tls_verified:
+            violations.append("verified client TLS with required channel binding is not active")
         violations.extend(role_security_violations(role_snapshot))
 
         relation_snapshot = _collect_relation_privileges(connection, role)
@@ -599,10 +604,11 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         return {
             **metadata,
             "status": "PASS" if not violations else "FAIL",
-            "client_tls_active": bool(connection.pgconn.ssl_in_use),
-            "server_tls_active": bool(server_ssl),
-            "tls_version": tls_version,
-            "tls_cipher": tls_cipher,
+            "client_tls_active": client_tls_active,
+            "client_tls_verified": client_tls_verified,
+            "tls_termination_point": "NEON_PROXY",
+            "backend_tls_observation": "NOT_APPLICABLE_PROXY_TERMINATES_TLS",
+            "backend_transport_protection": "NEON_DOCUMENTED_CLOUD_NETWORK_ENCRYPTION",
             "read_only_transaction": read_only == "on",
             "connection_address_family": "IPv4",
             "ipv4_candidate_count": len(ipv4_addresses),
