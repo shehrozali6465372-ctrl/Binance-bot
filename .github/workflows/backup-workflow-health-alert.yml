@@ -45,4 +45,7 @@ jobs:
           ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
           ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
           ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_OWNER_ID: tea-db8u854s728c73b3pr60
+          RENDER_MEDIA_RECOVERY_SERVICE_ID: crn-dc67756c6qcc73bao9gg
         run: python scripts/check_backup_workflow_health.py

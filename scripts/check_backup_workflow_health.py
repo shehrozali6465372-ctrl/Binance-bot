@@ -19,6 +19,7 @@ WORKFLOWS = {
 }
 FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))
 FRESHNESS_SLOT_GRACE_HOURS = 2
+MAX_RENDER_EVENT_PAGES = 10
 SCHEDULES = {
     "daily-database-backup.yml": {
         "slots": ((3, 30),),
@@ -195,6 +196,228 @@ def collect_health(
     return results
 
 
+
+def _render_get(url: str, token: str) -> dict[str, Any]:
+    """Read-only GET against Render's public API."""
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if isinstance(payload, list):
+        return {"items": payload}
+    if not isinstance(payload, dict):
+        raise ValueError("Render API returned an unexpected response")
+    return payload
+
+
+def _unwrap_render_items(payload: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    items = payload.get(key, payload.get("items", []))
+    if not isinstance(items, list):
+        raise ValueError(f"Render API {key} response is invalid")
+    unwrapped = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError(f"Render API {key} item is invalid")
+        value = item.get("event", item.get("log", item))
+        if not isinstance(value, dict):
+            raise ValueError(f"Render API {key} item payload is invalid")
+        unwrapped.append(value)
+    return unwrapped
+
+
+def summarize_render_cron_events(
+    events: list[dict[str, Any]], *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Summarize observed Render Cron runs without guessing a missed-run grace period."""
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    completed = []
+    started = 0
+    failed = canceled = successful = unknown = 0
+    for event in events:
+        if not isinstance(event, dict):
+            raise ValueError("Render Cron event is invalid")
+        event_type = event.get("type")
+        if event_type == "cron_job_run_started":
+            started += 1
+            continue
+        if event_type != "cron_job_run_ended":
+            continue
+        timestamp = _timestamp(str(event.get("timestamp", "")))
+        details = event.get("details") or {}
+        if not isinstance(details, dict):
+            raise ValueError("Render Cron event details are invalid")
+        status = details.get("status")
+        completed.append(timestamp)
+        if status in {"successful", "succeeded"}:
+            successful += 1
+        elif status in {"failed", "unsuccessful"}:
+            failed += 1
+        elif status == "canceled":
+            canceled += 1
+        else:
+            unknown += 1
+    latest = max(completed) if completed else None
+    return {
+        "healthy": failed == 0 and canceled == 0 and unknown == 0,
+        "completed_count": len(completed),
+        "successful_count": successful,
+        "failed_count": failed,
+        "canceled_count": canceled,
+        "started_count": started,
+        "unknown_status_count": unknown,
+        "latest_completed_at": latest.isoformat() if latest else None,
+        "latest_completed_age_seconds": max(0, int((current - latest).total_seconds())) if latest else None,
+        "missed_run_status": "NOT_EVALUATED_NO_APPROVED_GRACE",
+    }
+
+
+def summarize_render_media_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count recovery errors from log metrics while never returning raw log messages."""
+    poll_error_run_count = poll_error_total = 0
+    terminal_failure_run_count = disabled_guard_log_count = monitoring_skipped_count = malformed_metric_log_count = 0
+    for entry in logs:
+        if not isinstance(entry, dict):
+            raise ValueError("Render application log entry is invalid")
+        message = str(entry.get("message") or entry.get("text") or "")
+        if "media recovery disabled:" in message:
+            disabled_guard_log_count += 1
+        if "media recovery monitoring skipped:" in message:
+            monitoring_skipped_count += 1
+        if "media recovery:" not in message:
+            continue
+        import re
+        poll_match = re.search(r"\bpoll_errors=(\d+)\b", message)
+        failed_match = re.search(r"\bfailed=(\d+)\b", message)
+        if not poll_match or not failed_match:
+            malformed_metric_log_count += 1
+            continue
+        poll_errors = int(poll_match.group(1))
+        failures = int(failed_match.group(1))
+        if poll_errors:
+            poll_error_run_count += 1
+            poll_error_total += poll_errors
+        if failures:
+            terminal_failure_run_count += 1
+    return {
+        "healthy": poll_error_run_count == 0 and terminal_failure_run_count == 0 and monitoring_skipped_count == 0 and malformed_metric_log_count == 0,
+        "poll_error_run_count": poll_error_run_count,
+        "poll_error_total": poll_error_total,
+        "terminal_failure_run_count": terminal_failure_run_count,
+        "disabled_guard_log_count": disabled_guard_log_count,
+        "monitoring_skipped_count": monitoring_skipped_count,
+        "malformed_metric_log_count": malformed_metric_log_count,
+    }
+
+
+def collect_render_media_health(
+    service_id: str,
+    token: str,
+    api_url: str,
+    *,
+    owner_id: str,
+    now: datetime | None = None,
+    window_hours: int = 24,
+) -> dict[str, Any]:
+    """Read Render Cron events and application logs for one bounded monitoring window."""
+    if not service_id or not token or not owner_id:
+        raise ValueError("Render service ID, API token, and workspace owner ID are required")
+    if not 1 <= window_hours <= 168:
+        raise ValueError("Render monitoring window must be between 1 and 168 hours")
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    start = (current - timedelta(hours=window_hours)).isoformat().replace("+00:00", "Z")
+    root = api_url.rstrip("/")
+    encoded_id = urllib.parse.quote(service_id, safe="")
+    event_url = (
+        f"{root}/services/{encoded_id}/events?"
+        + urllib.parse.urlencode([
+            ("type", "cron_job_run_ended"),
+            ("limit", "100"),
+            ("startTime", start),
+        ])
+    )
+    logs_url = (
+        f"{root}/logs?"
+        + urllib.parse.urlencode([
+            ("ownerId", owner_id),
+            ("resource", service_id),
+            ("startTime", start),
+            ("endTime", current.isoformat().replace("+00:00", "Z")),
+            ("type", "app"),
+            ("limit", "100"),
+            ("direction", "backward"),
+            ("text", "media recovery"),
+        ])
+    )
+    events = []
+    event_page_url = event_url
+    seen_event_cursors: set[str] = set()
+    for page_number in range(MAX_RENDER_EVENT_PAGES):
+        event_payload = _render_get(event_page_url, token)
+        page_items = event_payload.get("events", event_payload.get("items", []))
+        if not isinstance(page_items, list):
+            raise ValueError("Render API events response is invalid")
+        events.extend(_unwrap_render_items(event_payload, "events"))
+        if len(page_items) < 100:
+            break
+        last_item = page_items[-1]
+        cursor = last_item.get("cursor") if isinstance(last_item, dict) else None
+        if not isinstance(cursor, str) or not cursor.strip() or cursor in seen_event_cursors:
+            raise ValueError("Render Cron event pagination cursor is missing or repeated")
+        seen_event_cursors.add(cursor)
+        if page_number == MAX_RENDER_EVENT_PAGES - 1:
+            raise ValueError("Render Cron event pagination exceeded the safe page limit")
+        parsed_event_url = urllib.parse.urlsplit(event_url)
+        query = urllib.parse.parse_qsl(parsed_event_url.query, keep_blank_values=True)
+        query.append(("cursor", cursor))
+        event_page_url = urllib.parse.urlunsplit((
+            parsed_event_url.scheme,
+            parsed_event_url.netloc,
+            parsed_event_url.path,
+            urllib.parse.urlencode(query),
+            parsed_event_url.fragment,
+        ))
+    logs = []
+    page_url = logs_url
+    for page_number in range(10):
+        log_payload = _render_get(page_url, token)
+        logs.extend(_unwrap_render_items(log_payload, "logs"))
+        if not log_payload.get("hasMore", False):
+            break
+        next_start = log_payload.get("nextStartTime")
+        next_end = log_payload.get("nextEndTime")
+        if not next_start or not next_end:
+            raise ValueError("Render log pagination cursor is missing")
+        page_url = (
+            f"{root}/logs?"
+            + urllib.parse.urlencode([
+                ("ownerId", owner_id),
+                ("resource", service_id),
+                ("startTime", next_start),
+                ("endTime", next_end),
+                ("type", "app"),
+                ("limit", "100"),
+                ("direction", "backward"),
+                ("text", "media recovery"),
+            ])
+        )
+    else:
+        raise ValueError("Render log pagination exceeded the safe page limit")
+
+    event_summary = summarize_render_cron_events(events, now=current)
+    log_summary = summarize_render_media_logs(logs)
+    return {
+        "healthy": event_summary["healthy"] and log_summary["healthy"],
+        "window_hours": window_hours,
+        "event_summary": event_summary,
+        "log_summary": log_summary,
+    }
+
 def send_alert(results: list[dict[str, Any]]) -> None:
     username = os.environ["ALERT_SMTP_USERNAME"]
     password = os.environ["ALERT_SMTP_PASSWORD"].replace(" ", "")
@@ -238,6 +461,65 @@ def main() -> int:
             f"{'BACKUP_WORKFLOW=PASS' if item['healthy'] else 'BACKUP_WORKFLOW=ALERT'} "
             f"workflow={item['workflow']} reason={item['reason']} url={item.get('url', '')}"
         )
+
+    render_token = os.environ.get("RENDER_API_KEY", "").strip()
+    render_service_id = os.environ.get("RENDER_MEDIA_RECOVERY_SERVICE_ID", "").strip()
+    render_owner_id = os.environ.get("RENDER_OWNER_ID", "").strip()
+    if render_token and render_service_id and render_owner_id:
+        try:
+            render_health = collect_render_media_health(
+                render_service_id, render_token,
+                os.environ.get("RENDER_API_URL", "https://api.render.com/v1"),
+                owner_id=render_owner_id,
+            )
+        except Exception as exc:
+            results.append({
+                "workflow": "Render media recovery Cron",
+                "healthy": False,
+                "reason": f"Render read-only monitoring request failed: {type(exc).__name__}",
+                "url": "",
+            })
+            print(f"RENDER_MEDIA_MONITOR=ERROR error_type={type(exc).__name__}")
+        else:
+            event_metrics = render_health["event_summary"]
+            log_metrics = render_health["log_summary"]
+            print(
+                "RENDER_MEDIA_MONITOR "
+                f"healthy={render_health['healthy']} "
+                f"runs_completed={event_metrics['completed_count']} "
+                f"runs_failed={event_metrics['failed_count']} "
+                f"runs_canceled={event_metrics['canceled_count']} "
+                f"poll_error_runs={log_metrics['poll_error_run_count']} "
+                f"poll_error_total={log_metrics['poll_error_total']} "
+                f"terminal_failure_runs={log_metrics['terminal_failure_run_count']} "
+                f"monitoring_skipped={log_metrics['monitoring_skipped_count']} "
+                f"missed_run_status={event_metrics['missed_run_status']}"
+            )
+            if not render_health["healthy"]:
+                results.append({
+                    "workflow": "Render media recovery Cron",
+                    "healthy": False,
+                    "reason": (
+                        f"failed_runs={event_metrics['failed_count']}; "
+                        f"canceled_runs={event_metrics['canceled_count']}; "
+                        f"unknown_status_runs={event_metrics['unknown_status_count']}; "
+                        f"poll_error_runs={log_metrics['poll_error_run_count']}; "
+                        f"poll_error_total={log_metrics['poll_error_total']}; "
+                        f"terminal_failure_runs={log_metrics['terminal_failure_run_count']}; "
+                        f"monitoring_skipped={log_metrics['monitoring_skipped_count']}; "
+                        f"malformed_metric_logs={log_metrics['malformed_metric_log_count']}"
+                    ),
+                    "url": "",
+                })
+    else:
+        print("RENDER_MEDIA_MONITOR=NOT_CONFIGURED required=RENDER_API_KEY,RENDER_MEDIA_RECOVERY_SERVICE_ID,RENDER_OWNER_ID")
+        results.append({
+            "workflow": "Render media recovery Cron",
+            "healthy": False,
+            "reason": "Render monitoring configuration missing: RENDER_API_KEY, service ID, or workspace owner ID is not configured",
+            "url": "",
+        })
+
     unhealthy = [item for item in results if not item["healthy"]]
     if unhealthy:
         # A detected-and-delivered alert is a handled monitoring outcome.
