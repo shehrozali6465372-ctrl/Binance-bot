@@ -11,7 +11,7 @@ from scripts.production_db_connection_acceptance import (
     relation_ownership_violations,
     cms_receipt_verification_errors,
     validate_dsn_metadata,
-    elevated_membership_query,
+    runtime_membership_query,
     column_privilege_violations,
     _collect_column_privileges,
 )
@@ -87,7 +87,7 @@ class RuntimeRoleBoundaryTests(unittest.TestCase):
             "bypassrls": False,
             "schema_usage": True,
             "schema_create": False,
-            "elevated_memberships": [],
+            "role_memberships": [],
             "owns_relations": False,
         }
 
@@ -95,19 +95,18 @@ class RuntimeRoleBoundaryTests(unittest.TestCase):
         self.assertEqual(role_security_violations(self.safe_snapshot()), [])
 
     def test_membership_audit_includes_all_roles_with_elevated_attributes(self):
-        query = " ".join(elevated_membership_query().split())
-        for attribute in ("rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls"):
-            self.assertIn(attribute, query)
-        self.assertIn("cloud_admin", query)
-        self.assertIn("neon_superuser", query)
+        query = " ".join(runtime_membership_query().split())
         self.assertIn("pg_has_role(current_user, r.oid, 'MEMBER')", query)
+        self.assertIn("pg_has_role(current_user, r.oid, 'USAGE')", query)
+        self.assertIn("pg_has_role(current_user, r.oid, 'SET')", query)
+        self.assertNotIn("r.rolsuper OR", query)
 
     def test_rejects_elevated_role_schema_create_membership_and_ownership(self):
         snapshot = self.safe_snapshot()
         snapshot.update({
             "superuser": True,
             "schema_create": True,
-            "elevated_memberships": ["binance_publisher_migrator"],
+            "role_memberships": [{"role": "binance_publisher_migrator", "usage": False, "set": True}],
             "owns_relations": True,
         })
         violations = role_security_violations(snapshot)
@@ -115,6 +114,17 @@ class RuntimeRoleBoundaryTests(unittest.TestCase):
         self.assertTrue(any("schema CREATE" in item for item in violations))
         self.assertTrue(any("membership" in item for item in violations))
         self.assertTrue(any("ownership" in item for item in violations))
+
+    def test_rejects_non_elevated_settable_or_inherited_role_memberships(self):
+        for membership in (
+            {"role": "content_readers", "usage": False, "set": True},
+            {"role": "report_readers", "usage": True, "set": False},
+        ):
+            with self.subTest(membership=membership):
+                snapshot = self.safe_snapshot()
+                snapshot["role_memberships"] = [membership]
+                violations = role_security_violations(snapshot)
+                self.assertTrue(any("membership" in item for item in violations))
 
     def test_importer_is_select_only_on_two_cms_tables(self):
         snapshot = {

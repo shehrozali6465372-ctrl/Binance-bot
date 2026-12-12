@@ -85,8 +85,9 @@ def role_security_violations(snapshot: dict) -> list[str]:
         violations.append("runtime role lacks public schema USAGE")
     if snapshot.get("schema_create"):
         violations.append("runtime role has public schema CREATE")
-    if snapshot.get("elevated_memberships"):
-        violations.append("runtime role has migration/owner role membership")
+    for membership in snapshot.get("role_memberships", []):
+        role_name = membership.get("role", "unknown") if isinstance(membership, dict) else str(membership)
+        violations.append(f"runtime role has unexpected role membership: {role_name}")
     if snapshot.get("owns_relations"):
         violations.append("runtime role ownership of public tables or sequences is forbidden")
     return violations
@@ -219,13 +220,13 @@ def relation_ownership_violations(snapshot: dict) -> list[str]:
     ]
 
 
-def elevated_membership_query() -> str:
-    """Find inherited memberships in every role carrying elevated attributes."""
-    return """SELECT r.rolname FROM pg_roles r
-       WHERE (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
-              OR r.rolreplication OR r.rolbypassrls
-              OR r.rolname ILIKE '%migrat%' OR r.rolname ILIKE '%owner%'
-              OR r.rolname IN ('cloud_admin', 'neon_superuser'))
+def runtime_membership_query() -> str:
+    """Inventory every direct/indirect membership, including SET-only groups."""
+    return """SELECT r.rolname,
+              pg_has_role(current_user, r.oid, 'USAGE') AS privileges_inherited,
+              pg_has_role(current_user, r.oid, 'SET') AS can_set_role
+       FROM pg_roles r
+       WHERE r.rolname <> current_user
          AND pg_has_role(current_user, r.oid, 'MEMBER')
        ORDER BY r.rolname"""
 
@@ -335,7 +336,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             """SELECT has_schema_privilege(current_user, 'public', 'USAGE'),
                       has_schema_privilege(current_user, 'public', 'CREATE')"""
         ).fetchone()
-        memberships = connection.execute(elevated_membership_query()).fetchall()
+        memberships = connection.execute(runtime_membership_query()).fetchall()
         owns_relations = connection.execute(
             """SELECT EXISTS (
                  SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -350,7 +351,10 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             "createdb": bool(role_row[2]), "createrole": bool(role_row[3]),
             "replication": bool(role_row[4]), "bypassrls": bool(role_row[5]),
             "schema_usage": bool(schema_row[0]), "schema_create": bool(schema_row[1]),
-            "elevated_memberships": [row[0] for row in memberships],
+            "role_memberships": [
+                {"role": row[0], "usage": bool(row[1]), "set": bool(row[2])}
+                for row in memberships
+            ],
             "owns_relations": bool(owns_relations),
         }
         violations = []
