@@ -1,13 +1,14 @@
 -- OWNER-EXECUTED TEMPLATE ONLY. Do not run without the approved change window.
 -- The existing owner role temporarily grants the new migrator membership so
--- ownership can be transferred; that membership is revoked before commit.
+-- ownership can be transferred; that explicit SET-only membership is revoked before commit.
+-- PostgreSQL 16+ may retain its separate bootstrap ADMIN-only membership (INHERIT/SET false).
 BEGIN;
 
 CREATE ROLE binance_publisher_migrator
     NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
 
 GRANT USAGE, CREATE ON SCHEMA public TO binance_publisher_migrator;
-GRANT binance_publisher_migrator TO binance_publisher_owner;
+GRANT binance_publisher_migrator TO binance_publisher_owner WITH SET TRUE, INHERIT FALSE;
 
 ALTER TABLE content_draft_validation_results OWNER TO binance_publisher_migrator;
 ALTER TABLE visual_validation_results OWNER TO binance_publisher_migrator;

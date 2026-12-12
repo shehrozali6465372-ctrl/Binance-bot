@@ -1,5 +1,7 @@
 -- PROVIDER-EXECUTED REMEDIATION TEMPLATE ONLY.
--- Production audit found cloud_admin as the grantor of the owner-to-migrator membership.
+-- Legacy provider-executed template for an explicit owner-to-migrator membership.
+-- PostgreSQL 16+ may also retain a separate bootstrap ADMIN-only row (INHERIT=false, SET=false);
+-- that expected row is not a runtime privilege path and does not need remediation.
 -- Run only by the actual membership grantor (or a Neon administrator with authority)
 -- in an approved change window. Running as binance_publisher_owner must fail closed.
 -- Do not run the production migration profile until the postcondition passes.
@@ -35,10 +37,14 @@ BEGIN
     IF pg_has_role(
         'binance_publisher_owner',
         'binance_publisher_migrator',
-        'MEMBER'
+        'SET'
+    ) OR pg_has_role(
+        'binance_publisher_owner',
+        'binance_publisher_migrator',
+        'USAGE'
     ) THEN
         RAISE EXCEPTION
-            'production owner still has membership in the dedicated migrator role';
+            'production owner still can use or SET ROLE to the dedicated migrator role';
     END IF;
 END
 $verify$;

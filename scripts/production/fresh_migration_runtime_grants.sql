@@ -6,7 +6,8 @@
 -- Future migrator-owned objects must remain readable by the dedicated logical-backup role.
 -- Existing objects and future objects are both covered with SELECT-only backup access.
 -- No application write access or PUBLIC access is introduced.
--- No broad grants, PUBLIC grants, owner membership, or runtime DDL authority are introduced.
+-- No broad grants, PUBLIC grants, owner SET/INHERIT membership, or runtime DDL authority are introduced.
+-- Neon may retain the PostgreSQL 16+ bootstrap ADMIN-only membership for the trusted database owner.
 BEGIN;
 SET LOCAL ROLE binance_publisher_migrator;
 GRANT SELECT, INSERT ON TABLE public."content_draft_validation_results" TO binance_publisher_app;

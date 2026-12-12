@@ -21,7 +21,7 @@ class ProductionAnnouncementImporterGrantTests(unittest.TestCase):
 
     def test_uses_migrator_owner_boundary_and_transaction(self):
         self.assertEqual(self.statements[0], "BEGIN")
-        self.assertIn("GRANT BINANCE_PUBLISHER_MIGRATOR TO NEONDB_OWNER WITH SET TRUE", self.statements)
+        self.assertIn("GRANT BINANCE_PUBLISHER_MIGRATOR TO NEONDB_OWNER WITH SET TRUE, INHERIT FALSE", self.statements)
         self.assertIn("SET LOCAL ROLE BINANCE_PUBLISHER_MIGRATOR", self.statements)
         self.assertIn("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM NEONDB_OWNER", self.statements)
         self.assertEqual(self.statements[-1], "COMMIT")
@@ -47,12 +47,20 @@ class ProductionAnnouncementImporterGrantTests(unittest.TestCase):
         self.assertLess(schema_grant, set_migrator)
         self.assertLess(set_migrator, table_revoke)
 
-    def test_temporary_neondb_owner_migrator_membership_must_be_absent_before_commit(self):
+    def test_bootstrap_admin_only_membership_is_retained_without_owner_set_or_inherit(self):
         normalized = " ".join(self.source.upper().split())
+        compact = "".join(normalized.split())
         revoke = normalized.index("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM NEONDB_OWNER")
         guard = normalized.index("DO $$")
         commit = normalized.rindex("COMMIT;")
-        self.assertIn("PG_HAS_ROLE('NEONDB_OWNER', 'BINANCE_PUBLISHER_MIGRATOR', 'MEMBER')", normalized)
+        self.assertIn("FROM PG_AUTH_MEMBERS", normalized[guard:commit])
+        self.assertIn("GRANTOR.ROLNAME='CLOUD_ADMIN'", compact)
+        self.assertIn("ADMIN_OPTIONISTRUE", compact)
+        self.assertIn("INHERIT_OPTIONISFALSE", compact)
+        self.assertIn("SET_OPTIONISFALSE", compact)
+        self.assertIn("PG_HAS_ROLE('NEONDB_OWNER','BINANCE_PUBLISHER_MIGRATOR','SET')", compact)
+        self.assertIn("PG_HAS_ROLE('NEONDB_OWNER','BINANCE_PUBLISHER_MIGRATOR','USAGE')", compact)
+        self.assertNotIn("PG_HAS_ROLE('NEONDB_OWNER','BINANCE_PUBLISHER_MIGRATOR','MEMBER')", compact)
         self.assertIn("RAISE EXCEPTION", normalized[guard:commit])
         self.assertLess(revoke, guard)
         self.assertLess(guard, commit)
