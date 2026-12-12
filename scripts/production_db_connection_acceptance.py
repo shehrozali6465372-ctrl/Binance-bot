@@ -2,8 +2,10 @@
 """Read-only external-runner acceptance for the three production Neon runtime DSNs."""
 from __future__ import annotations
 
+import errno
 import json
 import os
+import re
 import socket
 import sys
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -30,6 +32,69 @@ CMS_RECEIPTS = "binance_announcement_receipt_observations"
 CMS_WORKER_STATE = "binance_announcement_worker_state"
 CMS_EVENT_SEQUENCE = "binance_announcement_events_id_seq"
 EXPECTED_RELATION_OWNER = "binance_publisher_migrator"
+SAFE_ERROR_TERMS = frozenset({
+    "address", "authentication", "binding", "certificate", "channel", "client",
+    "closed", "conf", "connect", "connecting", "connection", "could", "database", "denied",
+    "does", "eof", "error", "exist", "failed", "failure", "family", "host",
+    "hostaddr", "invalid", "many", "name", "network", "no", "not", "option",
+    "operation", "password", "permitted", "pg_hba", "policy", "port", "protocol",
+    "refused", "resolution", "reset", "role", "route", "server", "service",
+    "socket", "ssl", "supported", "temporary", "the", "timed", "timeout",
+    "tls", "to", "too", "translate", "unavailable", "unreachable", "unsupported",
+    "verify", "verification",
+    "assign", "requested", "resource", "exhausted", "buffer", "permitted",
+})
+
+
+def safe_exception_diagnostics(exc: Exception) -> list[dict[str, object]]:
+    """Return exception-chain types, numeric codes, and boolean message flags only."""
+    diagnostics: list[dict[str, object]] = []
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen and len(diagnostics) < 4:
+        seen.add(id(current))
+        messages = [str(current).lower()]
+        diag = getattr(current, "diag", None)
+        if diag is not None:
+            for attribute in ("message_primary", "message_detail", "message_hint", "context"):
+                value = getattr(diag, attribute, None)
+                if isinstance(value, str):
+                    messages.append(value.lower())
+        message = " ".join(messages)
+        errno_value = getattr(current, "errno", None)
+        if not isinstance(errno_value, int):
+            errno_value = None
+        sqlstate = getattr(current, "sqlstate", None)
+        if not (isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum()):
+            sqlstate = None
+        message_terms = sorted(set(re.findall(r"[a-z0-9_]+", message)) & SAFE_ERROR_TERMS)
+        candidate_count = getattr(current, "ipv4_candidate_count", None)
+        attempted_count = getattr(current, "ipv4_attempted_count", None)
+        diagnostics.append({
+            "exception_type": type(current).__name__,
+            "errno": errno_value,
+            "sqlstate": sqlstate,
+            "ipv4_candidate_count": candidate_count if isinstance(candidate_count, int) else None,
+            "ipv4_attempted_count": attempted_count if isinstance(attempted_count, int) else None,
+            "message_terms": message_terms,
+            "flags": {
+                "connection": "connection" in message or "connect" in message,
+                "network_unreachable": any(token in message for token in ("network is unreachable", "network unreachable", "no route to host")),
+                "timeout": any(token in message for token in ("timed out", "timeout expired", "operation timed out")),
+                "connection_refused": "connection refused" in message,
+                "tls": any(token in message for token in ("ssl", "tls", "certificate")),
+                "authentication": any(token in message for token in ("authentication", "password")),
+                "channel_binding": "channel binding" in message,
+                "dns": any(token in message for token in ("could not translate host name", "name or service not known", "name resolution")),
+                "server_policy": any(token in message for token in ("pg_hba.conf", "not allowed to connect")),
+                "permission": any(token in message for token in ("permission denied", "insufficient privilege")),
+                "operation_not_permitted": "operation not permitted" in message,
+                "connection_reset": any(token in message for token in ("connection reset", "server closed the connection", "eof detected")),
+                "invalid_option": any(token in message for token in ("invalid connection option", "unknown connection option")),
+            },
+        })
+        current = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+    return diagnostics
 
 
 def classify_failure(exc: Exception) -> str:
@@ -51,6 +116,52 @@ def classify_failure(exc: Exception) -> str:
             return "ACCEPTANCE_QUERY_OR_SCHEMA_FAILURE"
         if code.startswith("28"):
             return "AUTHENTICATION_OR_ROLE_FAILURE"
+
+    for item in safe_exception_diagnostics(exc):
+        code = item["errno"]
+        if code in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+            return "NETWORK_UNREACHABLE"
+        if code == errno.ETIMEDOUT:
+            return "NETWORK_TIMEOUT"
+        if code == errno.ECONNREFUSED:
+            return "TCP_CONNECTION_REFUSED"
+        if code == errno.ECONNRESET:
+            return "CONNECTION_RESET"
+        if code in (errno.EACCES, errno.EPERM):
+            return "NETWORK_POLICY_BLOCKED"
+        if code == errno.EADDRNOTAVAIL:
+            return "NETWORK_SOURCE_ADDRESS_UNAVAILABLE"
+        if code == errno.EAFNOSUPPORT:
+            return "ADDRESS_FAMILY_UNSUPPORTED"
+        if code == errno.ENOBUFS:
+            return "NETWORK_RESOURCE_EXHAUSTED"
+        flags = item["flags"]
+        if flags["network_unreachable"]:
+            return "NETWORK_UNREACHABLE"
+        if flags["timeout"]:
+            return "NETWORK_TIMEOUT"
+        if flags["connection_refused"]:
+            return "TCP_CONNECTION_REFUSED"
+        if flags["connection_reset"]:
+            return "CONNECTION_RESET"
+        if flags["tls"] and any(term in item["message_terms"] for term in ("certificate", "verify", "verification")):
+            return "TLS_CERTIFICATE_VERIFICATION_FAILED"
+        if flags["tls"]:
+            return "TLS_HANDSHAKE_FAILED"
+        if flags["authentication"]:
+            return "AUTHENTICATION_FAILED"
+        if flags["channel_binding"]:
+            return "CHANNEL_BINDING_FAILED"
+        if flags["dns"]:
+            return "DNS_RESOLUTION_FAILED"
+        if flags["server_policy"]:
+            return "SERVER_ACCESS_POLICY_REJECTED"
+        if flags["permission"]:
+            return "INSUFFICIENT_PRIVILEGE"
+        if flags["operation_not_permitted"]:
+            return "NETWORK_POLICY_BLOCKED"
+        if flags["invalid_option"]:
+            return "CLIENT_CONNECTION_OPTION_REJECTED"
 
     message = str(exc).lower()
     safe_patterns = (
@@ -103,13 +214,20 @@ def connect_with_ipv4_fallback(connect, dsn: str, addresses: list[str], **kwargs
         "CONNECTION_FAILURE",
     }
     last_error = None
+    attempted_count = 0
     for address in addresses:
+        attempted_count += 1
         try:
             # libpq defaults to ~/.postgresql/root.crt, which is not provisioned
             # on ephemeral GitHub runners. Use the OS trust store without weakening
             # sslmode=verify-full or changing the DSN hostname used for TLS identity.
             return connect(dsn, hostaddr=address, sslrootcert="system", **kwargs), address
         except Exception as exc:
+            try:
+                exc.ipv4_candidate_count = len(addresses)
+                exc.ipv4_attempted_count = attempted_count
+            except Exception:
+                pass
             if classify_failure(exc) not in retryable:
                 raise
             last_error = exc
@@ -503,6 +621,7 @@ def main() -> int:
             report = {"secret_name": secret_name, "status": "FAIL", "error_type": type(exc).__name__,
                       "failure_class": classify_failure(exc),
                       "sqlstate": sqlstate if isinstance(sqlstate, str) and len(sqlstate) == 5 and sqlstate.isalnum() else None,
+                      "failure_diagnostics": safe_exception_diagnostics(exc),
                       "error": "connection or acceptance check failed; details redacted"}
         reports.append(report)
     print(json.dumps({"mode": "READ_ONLY_PRODUCTION_DB_ACCEPTANCE", "results": reports}, indent=2, sort_keys=True))
