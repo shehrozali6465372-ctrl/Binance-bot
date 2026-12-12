@@ -60,6 +60,13 @@ Post-merge acceptance `49010531114` on merge commit `34f007b084d43f0eddb37eae918
 - The newest 2026-12-12 AGE-encrypted object has not been restored. No identity file was found in the checked standard locations and `AGE_IDENTITY_FILE`/`AGE_IDENTITIES` were unset; no private key was read. The authorized custodian must provide secure access through an approved mount/process. Never paste the identity into chat, GitHub, or logs.
 - Owner-approved targets remain RPO <= 1 hour and RTO <= 4 hours. Neither is proven by a timed end-to-end recovery drill. The 2026-12-12 read-only Neon recheck confirms a 6-hour PITR window and no automatic snapshot schedule. Daily B2 backups alone do not satisfy the one-hour RPO.
 
+### Backup / RPO recheck — 2026-12-12
+
+- Scheduled daily backup workflow run `49012317386` completed successfully at `2026-12-12T18:49:26Z`, but the backup script explicitly skipped a duplicate export because the UTC-day object already existed: `binance_publisher_production-20261212T172059Z.dump.age`.
+- Read-only freshness monitor run `49013346673` completed successfully at `2026-12-12T18:59:58Z`, reporting that same object modified at `2026-12-12T17:21:30Z` with `age_hours=1.64`. Its configured threshold is 36 hours, so `BACKUP_FRESHNESS=PASS` does **not** prove the owner-required RPO <= 1 hour; the observed object was already about 38 minutes beyond that target.
+- The scheduled backup's success therefore did not create a newer object and does not close the RPO gate. The current once-per-UTC-day duplicate guard, delayed scheduled-run behavior, and 18-hour Cloudflare fallback grace cannot establish one-hour RPO.
+- Do not change backup cadence, duplicate-slot policy, fallback grace, or production Cron without an explicit cost/retention/operations decision. A one-hour RPO needs an owner-approved higher-frequency backup/WAL/PITR design and corresponding alert threshold. Restore, RTO <= 4 hours, and real 14-day lifecycle expiry remain unproven.
+
 ### Render — selected third workspace
 
 Read-only Render CLI identity/workspace matched the user's selected third account/workspace.
