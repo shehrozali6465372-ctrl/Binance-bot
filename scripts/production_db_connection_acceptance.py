@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -66,6 +67,7 @@ def classify_failure(exc: Exception) -> str:
         ("connection refused", "TCP_CONNECTION_REFUSED"),
         ("no route to host", "NETWORK_UNREACHABLE"),
         ("network is unreachable", "NETWORK_UNREACHABLE"),
+        ("no ipv4 address", "DNS_RESOLUTION_FAILED"),
         ("no pg_hba.conf entry", "SERVER_ACCESS_POLICY_REJECTED"),
         ("not allowed to connect", "SERVER_ACCESS_POLICY_REJECTED"),
         ("database does not exist", "DATABASE_NOT_FOUND"),
@@ -78,6 +80,38 @@ def classify_failure(exc: Exception) -> str:
         if needle in message:
             return category
     return "OPERATIONAL_ERROR_UNCLASSIFIED"
+
+
+def resolve_ipv4_addresses(host: str) -> list[str]:
+    """Resolve the approved host to IPv4 only; the DSN hostname remains for TLS verification."""
+    entries = socket.getaddrinfo(
+        host, 5432, family=socket.AF_INET, type=socket.SOCK_STREAM
+    )
+    return sorted({entry[4][0] for entry in entries})
+
+
+def connect_with_ipv4_fallback(connect, dsn: str, addresses: list[str], **kwargs):
+    """Use hostaddr for routing while retaining the DSN host for verify-full TLS identity.
+
+    When libpq receives both host and hostaddr, hostaddr selects the network address
+    while host remains available for verify-full certificate hostname verification.
+    """
+    if not addresses:
+        raise OSError("approved production endpoint has no IPv4 address")
+    retryable = {
+        "NETWORK_UNREACHABLE", "NETWORK_TIMEOUT", "TCP_CONNECTION_REFUSED",
+        "CONNECTION_FAILURE",
+    }
+    last_error = None
+    for address in addresses:
+        try:
+            return connect(dsn, hostaddr=address, **kwargs), address
+        except Exception as exc:
+            if classify_failure(exc) not in retryable:
+                raise
+            last_error = exc
+    assert last_error is not None
+    raise last_error
 
 
 def validate_dsn_metadata(secret_name: str, dsn: str) -> dict[str, str]:
@@ -362,8 +396,11 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
     metadata = validate_dsn_metadata(secret_name, dsn)
     import psycopg
 
-    connection = psycopg.connect(
+    ipv4_addresses = resolve_ipv4_addresses(metadata["host"])
+    connection, _selected_ipv4 = connect_with_ipv4_fallback(
+        psycopg.connect,
         dsn,
+        ipv4_addresses,
         connect_timeout=15,
         options="-c default_transaction_read_only=on",
         application_name="binance_production_db_connection_acceptance",
@@ -435,6 +472,8 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             "tls_version": tls_version,
             "tls_cipher": tls_cipher,
             "read_only_transaction": read_only == "on",
+            "connection_address_family": "IPv4",
+            "ipv4_candidate_count": len(ipv4_addresses),
             "role_security": role_snapshot,
             "table_count_with_grants": len(relation_snapshot.get("tables", {})),
             "sequence_count_with_grants": len(relation_snapshot.get("sequences", {})),

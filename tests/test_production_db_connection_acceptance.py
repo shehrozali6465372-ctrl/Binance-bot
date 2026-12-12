@@ -23,6 +23,61 @@ from scripts.production_db_connection_acceptance import (
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
 
 
+class IPv4ConnectionFallbackTests(unittest.TestCase):
+    def test_retries_network_unreachable_addresses_without_changing_tls_hostname_dsn(self):
+        from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
+        dsn = "postgresql://binance_publisher_app:masked@approved-host.example/binance_publisher_production?sslmode=verify-full&channel_binding=require"
+        calls = []
+        sentinel = object()
+
+        def connect(actual_dsn, **kwargs):
+            calls.append((actual_dsn, kwargs))
+            if kwargs["hostaddr"] == "192.0.2.10":
+                raise RuntimeError("network is unreachable")
+            return sentinel
+
+        connection, selected_address = connect_with_ipv4_fallback(
+            connect, dsn, ["192.0.2.10", "192.0.2.11"],
+            connect_timeout=15, options="-c default_transaction_read_only=on",
+            application_name="acceptance-test",
+        )
+        self.assertIs(connection, sentinel)
+        self.assertEqual(selected_address, "192.0.2.11")
+        self.assertEqual([call[0] for call in calls], [dsn, dsn])
+        self.assertEqual([call[1]["hostaddr"] for call in calls], ["192.0.2.10", "192.0.2.11"])
+        self.assertIn("approved-host.example", calls[0][0])
+        self.assertEqual(calls[0][1]["options"], "-c default_transaction_read_only=on")
+
+    def test_does_not_retry_authentication_or_tls_failures(self):
+        from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
+        calls = []
+
+        def connect(_dsn, **kwargs):
+            calls.append(kwargs["hostaddr"])
+            raise RuntimeError("password authentication failed")
+
+        with self.assertRaisesRegex(RuntimeError, "password authentication failed"):
+            connect_with_ipv4_fallback(connect, "postgresql://approved-host/db", ["192.0.2.10", "192.0.2.11"])
+        self.assertEqual(calls, ["192.0.2.10"])
+
+    def test_rejects_empty_ipv4_resolution(self):
+        from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
+        with self.assertRaisesRegex(OSError, "no IPv4 address"):
+            connect_with_ipv4_fallback(lambda *_args, **_kwargs: object(), "postgresql://approved-host/db", [])
+
+    def test_ipv4_resolver_deduplicates_only_ipv4_stream_addresses(self):
+        import socket
+        from unittest.mock import patch
+        from scripts.production_db_connection_acceptance import resolve_ipv4_addresses
+        entries = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", 5432)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", 5432)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.11", 5432)),
+        ]
+        with patch("scripts.production_db_connection_acceptance.socket.getaddrinfo", return_value=entries) as resolver:
+            self.assertEqual(resolve_ipv4_addresses("approved-host.example"), ["192.0.2.10", "192.0.2.11"])
+        resolver.assert_called_once_with("approved-host.example", 5432, family=socket.AF_INET, type=socket.SOCK_STREAM)
+
 class ProductionAcceptanceWorkflowControlFlowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
