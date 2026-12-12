@@ -1,3 +1,50 @@
+# Current production readiness — 2026-12-12
+
+**Current verdict: NO-GO for production publishing, CMS ingestion, and media recovery activation.** This checkpoint supersedes the 2026-12-08 readiness summary below; older assessments are retained as historical evidence.
+
+**Repository:** `shehrozali6465372-ctrl/Binance-bot`
+**Main base SHA:** `4f44022df3167eb959daacc0f22ba7885228a784`
+
+## Newly verified PASS gates
+
+- GitHub production DB acceptance run `49002699980`: all three production DSNs passed external-runner DNS/TCP/TLS, exact database/role identity, read-only transaction, channel binding, client TLS, role/ACL and schema-ownership checks. TLS 1.3 certificate-chain and hostname verification passed. No production writes or migrations occurred.
+- CMS Node signer → Python importer HMAC compatibility: PASS; active key ID `cms-render-2026-v1`, trusted key count 1; no key material exposed.
+- Render CMS dependency fix is live in deployment `dep-dce80ptbedkc73eis3ag`, commit `4ee119dae58a965ff8bbf8fb15dca0697405af17`, with `ws@8.23.2`; `/health` HTTP 200. Exact deployed-commit Node suite: 71 passed, 1 skipped, 0 failed. Ingestion remains disabled; Render Free is not accepted as a reliable always-on ingestion plan.
+- Encrypted B2 backup run `49003152597`: uploaded and verified `binance_publisher_production-20261212T172059Z.dump.age` using `binance_backup_reader` and AGE encryption.
+- Freshness monitor run `49003272490`: PASS, object age 0.01 hours.
+- Watchdog run `49003357669`: workflow PASS; alert email submission confirmed for two stale scheduled workflows. Recipient acknowledgement remains unverified.
+- Render recovery Cron: 96 completed runs in the inspected 24-hour window, 0 failed/canceled, 0 poll errors and 0 terminal failures. The disabled guard is confirmed in application logs; recovery remains OFF.
+
+## Open production gates
+
+### PB-2 — backup restore and operational recovery
+
+- The newest 2026-12-12 B2 object has not been decrypted/restored. No identity file was found in the checked standard locations; `AGE_IDENTITY_FILE` and `AGE_IDENTITIES` were unset. No key contents were read. An authorized custodian must provide secure access without pasting the identity into chat or GitHub.
+- RPO <= 1 hour and RTO <= 4 hours remain unmeasured. Daily B2 backup and a 6-hour Neon PITR window do not, by themselves, prove the one-hour RPO.
+- Actual 14-day B2 lifecycle expiry has not been observed. Do not test expiry in the production backup bucket.
+- Scheduled freshness-monitor and watchdog runs exceeded their 8-hour freshness limits at the 2026-12-12 check; an alert email was submitted. The daily scheduled backup remained within its 30-hour watchdog limit. Manual backup success does not establish scheduled cadence.
+
+### PB-5 — Neon resilience and network exposure
+
+- Production project is on Neon Free; PITR history is 6 hours; automatic snapshot schedule is empty; only the `pre-bootstrap-baseline-2026-12-10` manual snapshot is listed; production branch is unprotected.
+- `block_public_connections=false` and `allowed_ips=[]`. This means the endpoint is publicly reachable subject to database authentication/TLS; no IP allowlist is configured.
+- Resolve by explicit owner risk acceptance or an approved paid-plan/security architecture change. No billing upgrade or network restriction was performed.
+
+### Runtime acceptance and activation
+
+- No end-to-end live publisher run, Square post, live CMS ingestion session, or live media recovery operation was performed. These remain separate acceptance gates and require a safe plan plus explicit owner activation approval.
+- Render CMS service is healthy but remains Free and ingestion-disabled; do not infer continuous production ingestion readiness from `/health` alone.
+- Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`.
+
+## Governance
+
+- Owner-approved `AI-CRMP-001` permits AI-only review/merge without third-party approval. Strict mode and all seven required CI checks remain enabled; administrator enforcement, stale-review dismissal, force-push prohibition and branch-deletion prohibition remain enabled. Required approving-review count is 0 by explicit owner policy.
+- PRs #41, #53, #62 and #63 are merged; PR #78 is merged at `4f44022df3167eb959daacc0f22ba7885228a784`.
+
+**Release decision:** Database-level identity/TLS/least-privilege acceptance and several operational checks now pass. Production is still **NO-GO** until the newest backup is independently restored, RPO/RTO and lifecycle evidence are established, Neon resilience risk is explicitly resolved, runtime acceptance passes, and the owner separately authorizes activation. A code merge or successful database preflight is not production release approval.
+
+---
+
 # Current production readiness — 2026-12-08
 
 **Current verdict: NO-GO.** This addendum supersedes the older assessment below. No production database migration, production privilege handoff, deployment, or Square publishing activation was performed in this verification cycle.

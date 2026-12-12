@@ -26,6 +26,65 @@
 
 ---
 
+# 2026-12-12 production acceptance update — safe gates passed; production remains NO-GO
+
+This update supersedes the earlier 2026-12-12 diagnostic checkpoint for the three production DSNs, CMS HMAC compatibility, and the live Render dependency deployment. Earlier failures remain historical evidence and must not be treated as the current result.
+
+## GitHub production database acceptance
+
+- Current `main` at the start of this update: `4f44022df3167eb959daacc0f22ba7885228a784` (PR #78 merge). The production acceptance workflow was run from default branch commit `1a1e37697f8841eb39ef8721cfb5769dfbbca1af`.
+- Workflow run `49002699980`, job `150722946435`: **PASS**. The three secret values were consumed only inside the hosted runner and were never retrieved or printed.
+- IPv4 DNS: 3 candidates resolved. TCP: 3/3 reachable. Endpoint TLS: TLS 1.3, certificate chain and hostname verification PASS.
+- All three production DSNs passed database/role identity, read-only transaction, `sslmode=verify-full`, `channel_binding=require`, client TLS active/verified, schema boundary, exact role-grant and ownership checks. Expected roles: `binance_publisher_app`, `binance_announcement_importer_prod`, and `binance_announcement_worker`; target database: `binance_publisher_production`.
+- Role/ACL audit passed; no runtime role was accepted with elevated attributes or unauthorized migrator/provider-role membership. The audit checked ownership of all public tables/sequences by `binance_publisher_migrator`.
+- Neon terminates client TLS at its proxy. The workflow correctly records `tls_termination_point=NEON_PROXY` and `backend_tls_observation=NOT_APPLICABLE_PROXY_TERMINATES_TLS`; do not interpret `pg_stat_ssl` on the backend as the client-to-proxy TLS result or claim this workflow independently observes the proxy-to-Postgres session.
+- This was a read-only acceptance run. No production SQL writes, migrations, grants, or role changes were performed.
+
+## CMS receipt HMAC acceptance
+
+- The same workflow verified Node CMS signer → Python importer compatibility with a synthetic receipt using the configured production keyring.
+- Result: **PASS**, active key ID `cms-render-2026-v1`, trusted key count 1. Key material was masked and never exposed. No Binance API request, CMS stream connection, database insert, or publication occurred.
+
+## Render live-service verification
+
+- CMS service `binance-cms-announcement-worker`, service `srv-dbrr6ctg1s2s73dbi0cg`, deployment `dep-dce80ptbedkc73eis3ag`, live commit `4ee119dae58a965ff8bbf8fb15dca0697405af17`.
+- The live commit contains the approved dependency fix `f028ada` and pins `ws@8.23.2`. `/health` returned HTTP 200. The service logs report ingestion disabled; the CMS ingestion flag remains false.
+- Exact deployed-commit Node regression suite: **71 passed, 1 skipped, 0 failed**. Historical/current dependency audit evidence for `ws@8.23.2`: **0 production vulnerabilities**.
+- The CMS web service remains on Render Free. A healthy endpoint does not prove a reliable always-on ingestion runtime; do not activate ingestion on this plan without an accepted runtime/plan decision.
+- Separate recovery Cron `binance-media-upload-recovery` remains on `work/module9-continuation-local`, auto-deploy OFF, schedule `*/15 * * * *`, not suspended. Read-only Render monitoring over 24 hours reported 96 completed runs, 0 failed/canceled runs, 0 polling errors, 0 terminal failures and 0 monitoring-skipped logs. Recent app logs explicitly say `MEDIA_RECOVERY_ENABLED is not true`. Recovery remains disabled. The monitor reports missed-run status as `NOT_EVALUATED_NO_APPROVED_GRACE`; do not claim missed-run detection from this result.
+
+## B2 backup and monitoring evidence
+
+- Manual encrypted backup run `49003152597` completed successfully. It read the production database with dedicated role `binance_backup_reader`, encrypted using the configured AGE recipient, uploaded to private B2 bucket `binance-w2e-db-backups-2026`, and verified the uploaded object.
+- Verified object: `binance_publisher_production-20261212T172059Z.dump.age` under `postgres/daily/`.
+- Freshness monitor run `49003272490`: **PASS**, object age `0.01 hours` at check time.
+- Watchdog run `49003357669`: workflow **PASS** and `BACKUP_ALERT_EMAIL_SENT count=2`. It flagged the scheduled freshness-monitor and watchdog runs as older than their 8-hour limits; the daily scheduled backup remained within its 30-hour age limit. Email submission was confirmed by the workflow, but recipient acknowledgement is not established.
+- The manual backup/freshness run does not prove daily schedule punctuality, a one-hour RPO, successful restore of this newest object, or measured RTO. No aged B2 object has yet been observed through the 14-day lifecycle expiry.
+
+## Neon production resilience snapshot
+
+- Project `billowing-wildflower-89660878`, production branch `br-damp-bird-bi3ouq70`, PostgreSQL 18, Free plan.
+- `history_retention_seconds=21600` (6 hours); automatic snapshot schedule is empty; one manual snapshot exists (`pre-bootstrap-baseline-2026-12-10`). Production branch is not protected. Project public connections are allowed (`block_public_connections=false`) and no IP allowlist is configured (`allowed_ips=[]`).
+- Free-plan resilience limits remain open: protected branches and automatic snapshots are unavailable. No billing/plan change or security-setting change was made. Owner decision is required: explicitly accept the documented risk or approve a paid-plan/security architecture change.
+
+## PR governance and current code integration
+
+- PRs #41, #53, #62 and #63 are merged. PR #78 is merged at `4f44022df3167eb959daacc0f22ba7885228a784`.
+- Owner-approved `AI-CRMP-001` permits AI-only technical review and merge; third-party human approval is not required. `main` retains strict mode and all seven required checks, administrator enforcement, stale-review dismissal, force-push prohibition and branch-deletion prohibition. Required approval count is 0 by explicit policy; this is not a claim of a human APPROVE review.
+
+## Remaining production gates — NO-GO
+
+1. Restore the newest B2 object in an isolated target using the authorized offline AGE identity. No identity file was found in the checked standard locations; `AGE_IDENTITY_FILE` and `AGE_IDENTITIES` were unset. No key contents were read. The authorized custodian must make it available through a secure, approved mount/process. Do not paste it into chat, GitHub secrets, or logs.
+2. Measure restore RTO and recovery point/RPO against the owner-approved targets (RPO <= 1 hour; RTO <= 4 hours). Current 6-hour Neon PITR and daily B2 backup alone do not prove these targets.
+3. Observe actual 14-day B2 lifecycle expiry on an aged object; do not create test objects in the production backup bucket.
+4. Resolve Neon Free-plan resilience/public-exposure risk through explicit owner risk acceptance or an approved plan/security change. No paid upgrade is authorized by this checkpoint.
+5. Complete production runtime/end-to-end publisher acceptance under a separate safe test plan. No live publishing, CMS ingestion, or recovery activation is authorized by this update.
+6. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false` until every gate passes and the owner separately approves activation.
+
+Overall verdict: **NO-GO for production publishing/ingestion**. Database identity/TLS/least-privilege acceptance, HMAC compatibility, current CMS dependency deployment, and a fresh encrypted B2 backup are verified; they do not constitute full application production readiness.
+
+---
+
 # 2026-12-02 continuation — documentation reconciliation for XRPL public-provider selection
 
 - Updated `ONCHAIN_INTELLIGENCE.md` provider matrix to show the explicitly selected opt-in `xrplcluster` public endpoint rather than stale Chainstack-only selection. Chainstack remains a separate explicitly selected alternative, not a fallback.
