@@ -571,8 +571,9 @@ def audit_migrator_role_boundary(connection) -> dict:
            JOIN pg_roles AS grantor_role ON grantor_role.oid = membership.grantor
            WHERE granted_role.rolname = %s
               OR member_role.rolname = %s
+              OR member_role.rolname = %s
            ORDER BY member_role.rolname""",
-        (MIGRATOR_ROLE_NAME, MIGRATION_LOGIN_ROLE_NAME),
+        (MIGRATOR_ROLE_NAME, MIGRATION_LOGIN_ROLE_NAME, MIGRATOR_ROLE_NAME),
     ).fetchall()
     memberships = [
         {
@@ -612,6 +613,12 @@ def audit_migrator_role_boundary(connection) -> dict:
         item for item in memberships
         if item["member_role"] == MIGRATION_LOGIN_ROLE_NAME
     ]
+    migrator_role_memberships = [
+        item for item in memberships
+        if item["member_role"] == MIGRATOR_ROLE_NAME
+    ]
+    if migrator_role_memberships:
+        violations.append("MIGRATOR_ROLE_MUST_NOT_BE_MEMBER_OF_ANY_OTHER_ROLE")
     expected_memberships = [
         item for item in migration_login_memberships
         if item["granted_role"] == MIGRATOR_ROLE_NAME
