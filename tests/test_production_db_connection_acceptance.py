@@ -60,6 +60,16 @@ class IPv4ConnectionFallbackTests(unittest.TestCase):
             connect_with_ipv4_fallback(connect, "postgresql://approved-host/db", ["192.0.2.10", "192.0.2.11"])
         self.assertEqual(calls, ["192.0.2.10"])
 
+    def test_libpq_hostaddr_override_preserves_hostname_and_verify_full(self):
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        dsn = "postgresql://binance_publisher_app:masked@approved-host.example/binance_publisher_production?sslmode=verify-full&channel_binding=require"
+        conninfo = make_conninfo(dsn, hostaddr="192.0.2.11")
+        params = conninfo_to_dict(conninfo)
+        self.assertEqual(params["host"], "approved-host.example")
+        self.assertEqual(params["hostaddr"], "192.0.2.11")
+        self.assertEqual(params["sslmode"], "verify-full")
+        self.assertEqual(params["channel_binding"], "require")
+
     def test_rejects_empty_ipv4_resolution(self):
         from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
         with self.assertRaisesRegex(OSError, "no IPv4 address"):
@@ -94,6 +104,8 @@ class ProductionAcceptanceWorkflowControlFlowTests(unittest.TestCase):
                 self.assertIn("continue-on-error: true", self.step_block(step_id))
         self.assertIn("if: steps.endpoint_network.outcome == 'success'", self.step_block("db_acceptance"))
         self.assertIn("if: always()", self.workflow)
+        self.assertIn("family=socket.AF_INET", self.workflow)
+        self.assertIn("PRODUCTION_ENDPOINT_IPV4_TCP=PASS", self.workflow)
         for outcome in ("steps.endpoint_network.outcome", "steps.db_acceptance.outcome",
                         "steps.cms_signer.outcome", "steps.cms_verifier.outcome"):
             self.assertIn(outcome, self.workflow)
