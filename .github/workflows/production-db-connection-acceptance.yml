@@ -54,24 +54,36 @@ jobs:
 
           host = "ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech"
           try:
-              addresses = socket.getaddrinfo(host, 5432, type=socket.SOCK_STREAM)
+              addresses = sorted({
+                  item[4][0] for item in socket.getaddrinfo(
+                      host, 5432, family=socket.AF_INET, type=socket.SOCK_STREAM
+                  )
+              })
           except socket.gaierror:
-              print("PRODUCTION_ENDPOINT_DNS=FAIL; failure_class=DNS_RESOLUTION_FAILED")
+              print("PRODUCTION_ENDPOINT_IPV4_DNS=FAIL; failure_class=DNS_RESOLUTION_FAILED")
               raise SystemExit(2)
-          print(f"PRODUCTION_ENDPOINT_DNS=PASS; address_count={len({item[4][0] for item in addresses})}")
-          try:
-              with socket.create_connection((host, 5432), timeout=8):
-                  pass
-          except OSError as exc:
+          if not addresses:
+              print("PRODUCTION_ENDPOINT_IPV4_DNS=FAIL; failure_class=DNS_RESOLUTION_FAILED")
+              raise SystemExit(2)
+          print(f"PRODUCTION_ENDPOINT_IPV4_DNS=PASS; address_count={len(addresses)}")
+          reachable = 0
+          last_error = None
+          for address in addresses:
+              try:
+                  with socket.create_connection((address, 5432), timeout=5):
+                      reachable += 1
+              except OSError as exc:
+                  last_error = exc
+          if not reachable:
               category = {
                   errno.ETIMEDOUT: "NETWORK_TIMEOUT",
                   errno.ECONNREFUSED: "TCP_CONNECTION_REFUSED",
                   errno.EHOSTUNREACH: "NETWORK_UNREACHABLE",
                   errno.ENETUNREACH: "NETWORK_UNREACHABLE",
-              }.get(exc.errno, "TCP_CONNECTION_ERROR")
-              print(f"PRODUCTION_ENDPOINT_TCP=FAIL; failure_class={category}; errno={exc.errno}")
+              }.get(getattr(last_error, "errno", None), "TCP_CONNECTION_ERROR")
+              print(f"PRODUCTION_ENDPOINT_IPV4_TCP=FAIL; failure_class={category}")
               raise SystemExit(2)
-          print("PRODUCTION_ENDPOINT_TCP=PASS")
+          print(f"PRODUCTION_ENDPOINT_IPV4_TCP=PASS; reachable_count={reachable}; address_count={len(addresses)}")
           PY
 
       - name: Run production database TLS, identity and least-privilege acceptance
