@@ -193,6 +193,17 @@ def classify_failure(exc: Exception) -> str:
     return "OPERATIONAL_ERROR_UNCLASSIFIED"
 
 
+def system_ca_bundle_path() -> str:
+    """Find the runner's OS-managed CA bundle for the bundled libpq client."""
+    for candidate in (
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/usr/lib/ssl/cert.pem",
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    raise RuntimeError("system CA certificate bundle is unavailable")
+
+
 def resolve_ipv4_addresses(host: str) -> list[str]:
     """Resolve the approved host to IPv4 only; the DSN hostname remains for TLS verification."""
     entries = socket.getaddrinfo(
@@ -221,7 +232,7 @@ def connect_with_ipv4_fallback(connect, dsn: str, addresses: list[str], **kwargs
             # libpq defaults to ~/.postgresql/root.crt, which is not provisioned
             # on ephemeral GitHub runners. Use the OS trust store without weakening
             # sslmode=verify-full or changing the DSN hostname used for TLS identity.
-            return connect(dsn, hostaddr=address, sslrootcert="system", **kwargs), address
+            return connect(dsn, hostaddr=address, sslrootcert=system_ca_bundle_path(), **kwargs), address
         except Exception as exc:
             try:
                 exc.ipv4_candidate_count = len(addresses)
