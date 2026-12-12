@@ -389,3 +389,14 @@ This is a status reconciliation against the 30-blocker register dated 2026-12-09
 - CMS worker code is health-only unless BINANCE_CMS_INGESTION_ENABLED is exactly true. Its Render service remains on the feature branch, Free plan, public allowlist 0.0.0.0/0, and no configured Render health-check path.
 
 The 30-blocker register is therefore still **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No green CI result closes live provider, live media, Square publication, key custody, restore/RPO/RTO, dedicated runtime or activation gates.
+
+
+
+
+## Backup schedule punctuality evidence — 2026-12-12
+
+The current daily backup workflow declares cron 03:30 UTC. Scheduled run 48864149602 reports event=schedule and created_at/run_started_at=2026-12-11T20:00:14Z, which is 16 hours 30 minutes 14 seconds after its configured slot. The same run completed successfully and uploaded the encrypted production object; freshness run 48896369192 subsequently verified that object at age 3.26 hours. The delayed run is therefore a successful backup, but not an on-time backup.
+
+The Cloudflare fallback implementation currently uses an 18-hour grace period after the 03:30 UTC slot. The 20:00Z run occurred before that grace deadline, so the fallback correctly would not dispatch for that slot. This mechanism does not provide a one-hour RPO and does not prove schedule punctuality. The Cloudflare Worker is also not deployed to production, as recorded above.
+
+Keep Blocker #2 PARTIAL / OPEN. Required evidence remains: a dependable missed/late-slot alert with verified delivery and owner, current PITR/WAL continuity and data-time proof, latest-object restore, real 14-day B2 expiry, and a full timed recovery/cutover rehearsal against the approved RPO <= 1 hour and RTO <= 4 hours. Do not shorten the fallback grace or activate the production Worker without reviewing duplicate-run behavior and obtaining the applicable approval.
