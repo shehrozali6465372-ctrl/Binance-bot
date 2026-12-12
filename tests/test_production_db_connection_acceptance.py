@@ -25,7 +25,40 @@ from scripts.production_db_connection_acceptance import (
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
 
 
+class SystemCABundleTests(unittest.TestCase):
+    def test_resolves_existing_system_ca_bundle(self):
+        from scripts.production_db_connection_acceptance import get_system_ca_bundle
+        self.assertTrue(Path(get_system_ca_bundle()).is_file())
+
+    def test_falls_back_to_openssl_cafile_when_cafile_is_unset(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from scripts.production_db_connection_acceptance import get_system_ca_bundle
+        with TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "system-ca.pem"
+            ca_file.write_text("test CA bundle placeholder")
+            paths = SimpleNamespace(cafile=None, openssl_cafile=str(ca_file))
+            with patch("scripts.production_db_connection_acceptance.ssl.get_default_verify_paths", return_value=paths):
+                self.assertEqual(get_system_ca_bundle(), str(ca_file))
+
+    def test_fails_closed_when_no_system_ca_bundle_exists(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from scripts.production_db_connection_acceptance import get_system_ca_bundle
+        missing = SimpleNamespace(cafile="/not-present/ca-bundle.pem", openssl_cafile="/also-not-present/ca-bundle.pem")
+        with patch("scripts.production_db_connection_acceptance.ssl.get_default_verify_paths", return_value=missing):
+            with self.assertRaisesRegex(RuntimeError, "system CA bundle unavailable"):
+                get_system_ca_bundle()
+
 class SafeExceptionDiagnosticTests(unittest.TestCase):
+    def test_classifies_missing_libpq_root_certificate_file(self):
+        from scripts.production_db_connection_acceptance import classify_failure
+        self.assertEqual(
+            classify_failure(RuntimeError("root certificate file does not exist")),
+            "TLS_ROOT_CERTIFICATE_FILE_MISSING",
+        )
+
     def test_classifies_safe_driver_diagnostic_fields(self):
         from scripts.production_db_connection_acceptance import classify_failure
         class Diagnostic:
@@ -107,7 +140,7 @@ class IPv4ConnectionFallbackTests(unittest.TestCase):
         connection, selected_address = connect_with_ipv4_fallback(
             connect, dsn, ["192.0.2.10", "192.0.2.11"],
             connect_timeout=15, options="-c default_transaction_read_only=on",
-            application_name="acceptance-test",
+            application_name="acceptance-test", sslrootcert="/system/ca-bundle.pem",
         )
         self.assertIs(connection, sentinel)
         self.assertEqual(selected_address, "192.0.2.11")
@@ -115,7 +148,7 @@ class IPv4ConnectionFallbackTests(unittest.TestCase):
         self.assertEqual([call[1]["hostaddr"] for call in calls], ["192.0.2.10", "192.0.2.11"])
         self.assertIn("approved-host.example", calls[0][0])
         self.assertEqual(calls[0][1]["options"], "-c default_transaction_read_only=on")
-        self.assertEqual(calls[0][1]["sslrootcert"], "system")
+        self.assertEqual(calls[0][1]["sslrootcert"], "/system/ca-bundle.pem")
 
     def test_unclassified_failure_records_candidate_count_without_retrying(self):
         from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
@@ -146,13 +179,13 @@ class IPv4ConnectionFallbackTests(unittest.TestCase):
     def test_libpq_hostaddr_override_preserves_hostname_and_verify_full(self):
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
         dsn = "postgresql://binance_publisher_app:masked@approved-host.example/binance_publisher_production?sslmode=verify-full&channel_binding=require"
-        conninfo = make_conninfo(dsn, hostaddr="192.0.2.11", sslrootcert="system")
+        conninfo = make_conninfo(dsn, hostaddr="192.0.2.11", sslrootcert="/system/ca-bundle.pem")
         params = conninfo_to_dict(conninfo)
         self.assertEqual(params["host"], "approved-host.example")
         self.assertEqual(params["hostaddr"], "192.0.2.11")
         self.assertEqual(params["sslmode"], "verify-full")
         self.assertEqual(params["channel_binding"], "require")
-        self.assertEqual(params["sslrootcert"], "system")
+        self.assertEqual(params["sslrootcert"], "/system/ca-bundle.pem")
 
     def test_rejects_empty_ipv4_resolution(self):
         from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
@@ -190,6 +223,8 @@ class ProductionAcceptanceWorkflowControlFlowTests(unittest.TestCase):
         self.assertIn("if: always()", self.workflow)
         self.assertIn("family=socket.AF_INET", self.workflow)
         self.assertIn("PRODUCTION_ENDPOINT_IPV4_TCP=PASS", self.workflow)
+        self.assertIn("SYSTEM_CA_BUNDLE=PASS", self.workflow)
+        self.assertIn("get_default_verify_paths", self.workflow)
         for outcome in ("steps.endpoint_network.outcome", "steps.db_acceptance.outcome",
                         "steps.cms_signer.outcome", "steps.cms_verifier.outcome"):
             self.assertIn(outcome, self.workflow)

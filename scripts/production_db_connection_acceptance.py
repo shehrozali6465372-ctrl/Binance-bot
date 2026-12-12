@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import sys
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -43,6 +44,7 @@ SAFE_ERROR_TERMS = frozenset({
     "tls", "to", "too", "translate", "unavailable", "unreachable", "unsupported",
     "verify", "verification",
     "assign", "requested", "resource", "exhausted", "buffer", "permitted",
+    "root", "file", "missing", "such", "directory", "ca",
 })
 
 
@@ -83,6 +85,11 @@ def safe_exception_diagnostics(exc: Exception) -> list[dict[str, object]]:
                 "timeout": any(token in message for token in ("timed out", "timeout expired", "operation timed out")),
                 "connection_refused": "connection refused" in message,
                 "tls": any(token in message for token in ("ssl", "tls", "certificate")),
+                "root_certificate_file_missing": (
+                    ("root certificate file" in message or "certificate file" in message)
+                    and ("does not exist" in message or "no such file or directory" in message)
+                ),
+                "system_ca_bundle_unavailable": "system ca bundle unavailable" in message,
                 "authentication": any(token in message for token in ("authentication", "password")),
                 "channel_binding": "channel binding" in message,
                 "dns": any(token in message for token in ("could not translate host name", "name or service not known", "name resolution")),
@@ -144,6 +151,10 @@ def classify_failure(exc: Exception) -> str:
             return "TCP_CONNECTION_REFUSED"
         if flags["connection_reset"]:
             return "CONNECTION_RESET"
+        if flags["root_certificate_file_missing"]:
+            return "TLS_ROOT_CERTIFICATE_FILE_MISSING"
+        if flags["system_ca_bundle_unavailable"]:
+            return "SYSTEM_CA_BUNDLE_UNAVAILABLE"
         if flags["tls"] and any(term in item["message_terms"] for term in ("certificate", "verify", "verification")):
             return "TLS_CERTIFICATE_VERIFICATION_FAILED"
         if flags["tls"]:
@@ -193,6 +204,15 @@ def classify_failure(exc: Exception) -> str:
     return "OPERATIONAL_ERROR_UNCLASSIFIED"
 
 
+def get_system_ca_bundle() -> str:
+    """Return an existing system-trust CA bundle file for libpq TLS verification."""
+    paths = ssl.get_default_verify_paths()
+    for candidate in (paths.cafile, paths.openssl_cafile):
+        if candidate and os.path.isfile(candidate):
+            return candidate
+    raise RuntimeError("system CA bundle unavailable")
+
+
 def resolve_ipv4_addresses(host: str) -> list[str]:
     """Resolve the approved host to IPv4 only; the DSN hostname remains for TLS verification."""
     entries = socket.getaddrinfo(
@@ -218,10 +238,9 @@ def connect_with_ipv4_fallback(connect, dsn: str, addresses: list[str], **kwargs
     for address in addresses:
         attempted_count += 1
         try:
-            # libpq defaults to ~/.postgresql/root.crt, which is not provisioned
-            # on ephemeral GitHub runners. Use the OS trust store without weakening
-            # sslmode=verify-full or changing the DSN hostname used for TLS identity.
-            return connect(dsn, hostaddr=address, sslrootcert="system", **kwargs), address
+            # Keep the DSN hostname for verify-full; use the explicit OS CA bundle
+            # because psycopg's bundled libpq did not validate sslrootcert=system.
+            return connect(dsn, hostaddr=address, **kwargs), address
         except Exception as exc:
             try:
                 exc.ipv4_candidate_count = len(addresses)
@@ -518,6 +537,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
     import psycopg
 
     ipv4_addresses = resolve_ipv4_addresses(metadata["host"])
+    system_ca_file = get_system_ca_bundle()
     connection, _selected_ipv4 = connect_with_ipv4_fallback(
         psycopg.connect,
         dsn,
@@ -525,6 +545,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         connect_timeout=15,
         options="-c default_transaction_read_only=on",
         application_name="binance_production_db_connection_acceptance",
+        sslrootcert=system_ca_file,
     )
     try:
         connection.execute("SET TRANSACTION READ ONLY")
@@ -595,6 +616,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             "read_only_transaction": read_only == "on",
             "connection_address_family": "IPv4",
             "ipv4_candidate_count": len(ipv4_addresses),
+            "tls_root_ca_source": "system_ca_bundle_file",
             "role_security": role_snapshot,
             "table_count_with_grants": len(relation_snapshot.get("tables", {})),
             "sequence_count_with_grants": len(relation_snapshot.get("sequences", {})),
