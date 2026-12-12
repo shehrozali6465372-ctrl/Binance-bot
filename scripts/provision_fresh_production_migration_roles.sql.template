@@ -1,5 +1,5 @@
--- FRESH DATABASE BOOTSTRAP ONLY. Execute as the approved database administrator.
--- Do not use this template to transfer ownership of existing application tables.
+-- FRESH DATABASE BOOTSTRAP ONLY. Execute as neondb_owner, never cloud_admin.
+-- The migrator membership grantor is verified by production acceptance; this must be neondb_owner.
 -- The application role is provisioned separately and never joins the migrator.
 -- Set the migration-login password separately through the approved secret manager.
 -- Never commit a password or connection URI here.
