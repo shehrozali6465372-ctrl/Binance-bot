@@ -86,9 +86,44 @@ jobs:
           print(f"PRODUCTION_ENDPOINT_IPV4_TCP=PASS; reachable_count={reachable}; address_count={len(addresses)}")
           PY
 
+      - name: Verify Neon client TLS certificate and hostname (no credentials)
+        id: endpoint_tls
+        if: steps.endpoint_network.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import re
+          import subprocess
+          from scripts.production_db_connection_acceptance import EXPECTED_HOST, system_ca_bundle_path
+
+          command = [
+              "openssl", "s_client", "-starttls", "postgres",
+              "-connect", f"{EXPECTED_HOST}:5432",
+              "-servername", EXPECTED_HOST,
+              "-verify_hostname", EXPECTED_HOST,
+              "-verify_return_error", "-min_protocol", "TLSv1.2",
+              "-CAfile", system_ca_bundle_path(), "-brief",
+          ]
+          try:
+              result = subprocess.run(command, input="", capture_output=True, text=True, timeout=20, check=False)
+          except subprocess.TimeoutExpired:
+              print("PRODUCTION_ENDPOINT_TLS=FAIL; failure_class=TLS_PROBE_TIMEOUT")
+              raise SystemExit(2)
+          output = result.stdout + result.stderr
+          protocol = re.search(r"^Protocol version: (TLSv[0-9.]+)$", output, re.MULTILINE)
+          cipher = re.search(r"^Ciphersuite: ([A-Za-z0-9_-]+)$", output, re.MULTILINE)
+          verified = "Verification: OK" in output and "Verified peername:" in output
+          if result.returncode != 0 or not protocol or not cipher or not verified:
+              print("PRODUCTION_ENDPOINT_TLS=FAIL; failure_class=TLS_CERTIFICATE_OR_HOSTNAME_VERIFICATION_FAILED")
+              raise SystemExit(2)
+          print(f"PRODUCTION_ENDPOINT_TLS=PASS; protocol={protocol.group(1)}; cipher={cipher.group(1)}; certificate_chain=PASS; hostname=PASS")
+          PY
+
       - name: Run production database TLS, identity and least-privilege acceptance
         id: db_acceptance
-        if: steps.endpoint_network.outcome == 'success'
+        if: steps.endpoint_network.outcome == 'success' && steps.endpoint_tls.outcome == 'success'
         continue-on-error: true
         shell: bash
         env:
@@ -188,13 +223,14 @@ jobs:
         shell: bash
         env:
           NETWORK_OUTCOME: ${{ steps.endpoint_network.outcome }}
+          TLS_OUTCOME: ${{ steps.endpoint_tls.outcome }}
           DATABASE_OUTCOME: ${{ steps.db_acceptance.outcome }}
           CMS_SIGNER_OUTCOME: ${{ steps.cms_signer.outcome }}
           CMS_VERIFIER_OUTCOME: ${{ steps.cms_verifier.outcome }}
         run: |
           set -euo pipefail
           failed=0
-          for name in NETWORK_OUTCOME DATABASE_OUTCOME CMS_SIGNER_OUTCOME CMS_VERIFIER_OUTCOME; do
+          for name in NETWORK_OUTCOME TLS_OUTCOME DATABASE_OUTCOME CMS_SIGNER_OUTCOME CMS_VERIFIER_OUTCOME; do
             outcome="${!name:-missing}"
             if [[ "$outcome" != "success" ]]; then
               echo "::error::$name did not pass (outcome=$outcome)"

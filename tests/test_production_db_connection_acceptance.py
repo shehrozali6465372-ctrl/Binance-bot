@@ -62,6 +62,14 @@ class SafeExceptionDiagnosticTests(unittest.TestCase):
         self.assertNotIn("private-password", serialized)
         self.assertNotIn("private-host", serialized)
 
+    def test_reports_safe_missing_module_name_for_module_not_found_errors(self):
+        from scripts.production_db_connection_acceptance import safe_exception_diagnostics
+        error = ModuleNotFoundError("No module named 'psycopg_pool'")
+        error.name = "psycopg_pool"
+        diagnostic = safe_exception_diagnostics(error)[0]
+        self.assertEqual(diagnostic["missing_module"], "psycopg_pool")
+        self.assertNotIn("No module named", json.dumps(diagnostic))
+
     def test_diagnostics_include_ipv4_candidate_and_attempt_counts(self):
         from scripts.production_db_connection_acceptance import safe_exception_diagnostics
         error = RuntimeError("connection failed")
@@ -206,14 +214,18 @@ class ProductionAcceptanceWorkflowControlFlowTests(unittest.TestCase):
         return self.workflow[start:next_step if next_step >= 0 else len(self.workflow)]
 
     def test_all_independent_acceptance_gates_run_and_final_gate_enforces_outcomes(self):
-        for step_id in ("endpoint_network", "db_acceptance", "cms_signer", "cms_verifier"):
+        for step_id in ("endpoint_network", "endpoint_tls", "db_acceptance", "cms_signer", "cms_verifier"):
             with self.subTest(step_id=step_id):
                 self.assertIn("continue-on-error: true", self.step_block(step_id))
-        self.assertIn("if: steps.endpoint_network.outcome == 'success'", self.step_block("db_acceptance"))
+        self.assertIn("\"openssl\", \"s_client\"", self.step_block("endpoint_tls"))
+        self.assertIn("-starttls", self.step_block("endpoint_tls"))
+        self.assertIn("\"postgres\"", self.step_block("endpoint_tls"))
+        self.assertIn("-verify_hostname", self.step_block("endpoint_tls"))
+        self.assertIn("if: steps.endpoint_network.outcome == 'success' && steps.endpoint_tls.outcome == 'success'", self.step_block("db_acceptance"))
         self.assertIn("if: always()", self.workflow)
         self.assertIn("family=socket.AF_INET", self.workflow)
         self.assertIn("PRODUCTION_ENDPOINT_IPV4_TCP=PASS", self.workflow)
-        for outcome in ("steps.endpoint_network.outcome", "steps.db_acceptance.outcome",
+        for outcome in ("steps.endpoint_network.outcome", "steps.endpoint_tls.outcome", "steps.db_acceptance.outcome",
                         "steps.cms_signer.outcome", "steps.cms_verifier.outcome"):
             self.assertIn(outcome, self.workflow)
 
@@ -486,6 +498,15 @@ class RelationInventoryTests(unittest.TestCase):
         self.assertIn("c.relkind IN ('r','p','v','m','f','S')", " ".join(connection.queries[-1].split()))
         self.assertEqual(owners["public_view"], "binance_publisher_migrator")
 
+
+class NeonTlsAcceptanceTests(unittest.TestCase):
+    def test_uses_client_tls_and_models_neon_proxy_termination(self):
+        source = inspect.getsource(audit_connection)
+        self.assertIn("connection.pgconn.ssl_in_use", source)
+        self.assertIn('"tls_termination_point": "NEON_PROXY"', source)
+        self.assertIn('"backend_tls_observation": "NOT_APPLICABLE_PROXY_TERMINATES_TLS"', source)
+        self.assertNotIn("pg_stat_ssl", source)
+        self.assertNotIn("server_tls_active", source)
 
 class AuditConnectionInventoryTests(unittest.TestCase):
     def test_owner_inventory_is_collected_before_validation_and_reporting(self):
