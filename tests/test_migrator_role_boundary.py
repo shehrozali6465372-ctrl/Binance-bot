@@ -148,7 +148,7 @@ class MigratorRoleGrantorBoundaryTests(unittest.TestCase):
         for query, _ in connection.queries:
             normalized = " ".join(query.split()).upper()
             self.assertTrue(normalized.startswith("SELECT"))
-            self.assertNotRegex(normalized, r"\\b(INSERT|UPDATE|DELETE|GRANT|REVOKE|ALTER|DROP)\\b")
+            self.assertNotRegex(normalized, r"\b(INSERT|UPDATE|DELETE|GRANT|REVOKE|ALTER|DROP)\b")
 
 
 if __name__ == "__main__":
