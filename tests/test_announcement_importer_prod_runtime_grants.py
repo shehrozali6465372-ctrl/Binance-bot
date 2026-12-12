@@ -27,6 +27,21 @@ class ProductionAnnouncementImporterGrantTests(unittest.TestCase):
         self.assertTrue(any("REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA PUBLIC FROM BINANCE_ANNOUNCEMENT_IMPORTER_PROD" in item for item in self.statements))
         self.assertTrue(any("GRANT USAGE ON SCHEMA PUBLIC TO BINANCE_ANNOUNCEMENT_IMPORTER_PROD" in item for item in self.statements))
 
+    def test_schema_acl_changes_run_as_database_owner_before_switching_to_migrator(self):
+        schema_revoke = self.statements.index(
+            "REVOKE ALL PRIVILEGES ON SCHEMA PUBLIC FROM BINANCE_ANNOUNCEMENT_IMPORTER_PROD"
+        )
+        schema_grant = self.statements.index(
+            "GRANT USAGE ON SCHEMA PUBLIC TO BINANCE_ANNOUNCEMENT_IMPORTER_PROD"
+        )
+        set_migrator = self.statements.index("SET LOCAL ROLE BINANCE_PUBLISHER_MIGRATOR")
+        table_revoke = self.statements.index(
+            "REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA PUBLIC FROM BINANCE_ANNOUNCEMENT_IMPORTER_PROD"
+        )
+        self.assertLess(schema_revoke, set_migrator)
+        self.assertLess(schema_grant, set_migrator)
+        self.assertLess(set_migrator, table_revoke)
+
     def test_only_grants_select_on_the_two_cms_importer_ledgers(self):
         grants = [item for item in self.statements if item.startswith("GRANT ") and "TO BINANCE_ANNOUNCEMENT_IMPORTER_PROD" in item]
         self.assertEqual(grants, [
