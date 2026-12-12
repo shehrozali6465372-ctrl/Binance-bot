@@ -218,7 +218,10 @@ def connect_with_ipv4_fallback(connect, dsn: str, addresses: list[str], **kwargs
     for address in addresses:
         attempted_count += 1
         try:
-            return connect(dsn, hostaddr=address, **kwargs), address
+            # libpq defaults to ~/.postgresql/root.crt, which is not provisioned
+            # on ephemeral GitHub runners. Use the OS trust store without weakening
+            # sslmode=verify-full or changing the DSN hostname used for TLS identity.
+            return connect(dsn, hostaddr=address, sslrootcert="system", **kwargs), address
         except Exception as exc:
             try:
                 exc.ipv4_candidate_count = len(addresses)
