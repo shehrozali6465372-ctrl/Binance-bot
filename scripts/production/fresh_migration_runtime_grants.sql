@@ -1,9 +1,13 @@
 -- Fresh migrator-owned PostgreSQL bootstrap: grant only the audited runtime matrix.
--- Run as binance_publisher_migration_login inside one transaction after all curated migrations.
+-- Run as a standalone psql script after all curated migrations; do not source it
+-- inside another transaction. The explicit transaction keeps SET LOCAL ROLE active
+-- for every grant and makes the complete ACL installation atomic.
+-- Invocation: psql "$PRODUCTION_DSN" --set=ON_ERROR_STOP=1 --file=scripts/production/fresh_migration_runtime_grants.sql
 -- Future migrator-owned objects must remain readable by the dedicated logical-backup role.
 -- Existing objects and future objects are both covered with SELECT-only backup access.
 -- No application write access or PUBLIC access is introduced.
 -- No broad grants, PUBLIC grants, owner membership, or runtime DDL authority are introduced.
+BEGIN;
 SET LOCAL ROLE binance_publisher_migrator;
 GRANT SELECT, INSERT ON TABLE public."content_draft_validation_results" TO binance_publisher_app;
 GRANT SELECT, INSERT ON TABLE public."content_draft_versions" TO binance_publisher_app;
@@ -57,3 +61,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE binance_publisher_migrator IN SCHEMA public
     GRANT SELECT ON TABLES TO binance_backup_reader;
 ALTER DEFAULT PRIVILEGES FOR ROLE binance_publisher_migrator IN SCHEMA public
     GRANT SELECT ON SEQUENCES TO binance_backup_reader;
+COMMIT;

@@ -50,6 +50,18 @@ class FreshMigrationRuntimeGrantTests(unittest.TestCase):
         self.assertIn("GRANT SELECT ON ALL TABLES IN SCHEMA PUBLIC TO BINANCE_BACKUP_READER", normalized)
         self.assertIn("GRANT SELECT ON ALL SEQUENCES IN SCHEMA PUBLIC TO BINANCE_BACKUP_READER", normalized)
 
+    def test_role_switch_and_all_grants_are_enclosed_in_one_explicit_transaction(self):
+        self.assertEqual(self.statements[0].upper(), "BEGIN")
+        self.assertEqual(self.statements[-1].upper(), "COMMIT")
+        role_switch = self.statements.index("SET LOCAL ROLE binance_publisher_migrator")
+        self.assertGreater(role_switch, 0)
+        self.assertLess(role_switch, len(self.statements) - 1)
+        self.assertTrue(all(
+            index > role_switch and index < len(self.statements) - 1
+            for index, statement in enumerate(self.statements)
+            if statement.upper().startswith(("GRANT ", "ALTER DEFAULT PRIVILEGES "))
+        ))
+
     def test_script_is_safe_for_fresh_migrator_owned_layout(self):
         upper = '\\n'.join(self.statements).upper()
         self.assertIn('SET LOCAL ROLE BINANCE_PUBLISHER_MIGRATOR', upper)
