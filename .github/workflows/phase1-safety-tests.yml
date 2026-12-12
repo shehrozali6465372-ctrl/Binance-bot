@@ -36,12 +36,16 @@ jobs:
         run: python -m unittest discover -s tests -v
 
   postgres-integration-tests:
-    name: Isolated PostgreSQL integration acceptance
+    name: Isolated PostgreSQL ${{ matrix.postgres-version }} integration acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres-version: [16, 18]
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres-version }}
         env:
           POSTGRES_DB: binance_onchain_test
           POSTGRES_USER: postgres
@@ -56,6 +60,7 @@ jobs:
     env:
       TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/binance_onchain_test
       TEST_POSTGRES_ALLOWED_HOST: localhost
+      EXPECTED_POSTGRES_MAJOR: ${{ matrix.postgres-version }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -76,7 +81,13 @@ jobs:
               os.environ["TEST_POSTGRES_DSN"],
               os.environ["TEST_POSTGRES_ALLOWED_HOST"],
           )
-          print("Isolated PostgreSQL target guard: PASS")
+          import psycopg
+          with psycopg.connect(os.environ["TEST_POSTGRES_DSN"]) as connection:
+              actual_major = int(connection.execute("SHOW server_version_num").fetchone()[0]) // 10000
+          expected_major = int(os.environ["EXPECTED_POSTGRES_MAJOR"])
+          if actual_major != expected_major:
+              raise SystemExit(f"Expected PostgreSQL {expected_major}, got {actual_major}")
+          print(f"Isolated PostgreSQL {actual_major} target guard: PASS")
           PY
       - name: Run real PostgreSQL adapter and recovery integration tests
         run: >-
