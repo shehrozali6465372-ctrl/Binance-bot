@@ -11,6 +11,8 @@ on:
       - "layer1/**"
       - "tests/**"
       - "main.py"
+      - "PROJECT_CONTEXT.md"
+      - "AI-CRMP-001_AI_ONLY_CODE_REVIEW_AND_MERGE_POLICY.md"
       - ".github/workflows/announcement-worker-tests.yml"
       - ".github/workflows/binance-cms-announcement-ingestion.yml"
   pull_request:
@@ -19,6 +21,8 @@ on:
       - "layer1/**"
       - "tests/**"
       - "main.py"
+      - "PROJECT_CONTEXT.md"
+      - "AI-CRMP-001_AI_ONLY_CODE_REVIEW_AND_MERGE_POLICY.md"
       - ".github/workflows/announcement-worker-tests.yml"
       - ".github/workflows/binance-cms-announcement-ingestion.yml"
   workflow_dispatch:

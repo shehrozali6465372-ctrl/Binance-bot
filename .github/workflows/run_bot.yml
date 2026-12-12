@@ -11,6 +11,8 @@ on:
       - "image_engine.py"
       - "layer1/**"
       - "tests/**"
+      - "PROJECT_CONTEXT.md"
+      - "AI-CRMP-001_AI_ONLY_CODE_REVIEW_AND_MERGE_POLICY.md"
       - ".github/workflows/**"
 
 permissions:
