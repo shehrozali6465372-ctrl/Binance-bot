@@ -58,6 +58,8 @@ The repository may operate without a required third-party approving review under
 - Branch deletion remains disabled.
 - Required CI checks must not be removed or weakened to make a PR mergeable.
 
+GitHub branch protection does not natively attest that a conversational ChatGPT review occurred. The AI-review requirement is therefore an operational merge-control rule for ChatGPT, not a GitHub-enforced identity check. Keep repository write access restricted to the project owner and authorized automation; ChatGPT must not merge without its own recorded exact-SHA review, even though GitHub no longer requires a human approval.
+
 Any future change to these protections must be explicit, narrowly scoped, and recorded. Removing the human approval requirement is not permission to bypass failed checks, merge conflicts, or unresolved blocking findings.
 
 ## 6. Production safety boundary
