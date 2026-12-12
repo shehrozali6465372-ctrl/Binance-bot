@@ -105,7 +105,10 @@ def connect_with_ipv4_fallback(connect, dsn: str, addresses: list[str], **kwargs
     last_error = None
     for address in addresses:
         try:
-            return connect(dsn, hostaddr=address, **kwargs), address
+            # libpq defaults to ~/.postgresql/root.crt, which is not provisioned
+            # on ephemeral GitHub runners. Use the OS trust store without weakening
+            # sslmode=verify-full or changing the DSN hostname used for TLS identity.
+            return connect(dsn, hostaddr=address, sslrootcert="system", **kwargs), address
         except Exception as exc:
             if classify_failure(exc) not in retryable:
                 raise

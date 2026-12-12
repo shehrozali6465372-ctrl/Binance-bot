@@ -47,6 +47,7 @@ class IPv4ConnectionFallbackTests(unittest.TestCase):
         self.assertEqual([call[1]["hostaddr"] for call in calls], ["192.0.2.10", "192.0.2.11"])
         self.assertIn("approved-host.example", calls[0][0])
         self.assertEqual(calls[0][1]["options"], "-c default_transaction_read_only=on")
+        self.assertEqual(calls[0][1]["sslrootcert"], "system")
 
     def test_does_not_retry_authentication_or_tls_failures(self):
         from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
@@ -63,12 +64,13 @@ class IPv4ConnectionFallbackTests(unittest.TestCase):
     def test_libpq_hostaddr_override_preserves_hostname_and_verify_full(self):
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
         dsn = "postgresql://binance_publisher_app:masked@approved-host.example/binance_publisher_production?sslmode=verify-full&channel_binding=require"
-        conninfo = make_conninfo(dsn, hostaddr="192.0.2.11")
+        conninfo = make_conninfo(dsn, hostaddr="192.0.2.11", sslrootcert="system")
         params = conninfo_to_dict(conninfo)
         self.assertEqual(params["host"], "approved-host.example")
         self.assertEqual(params["hostaddr"], "192.0.2.11")
         self.assertEqual(params["sslmode"], "verify-full")
         self.assertEqual(params["channel_binding"], "require")
+        self.assertEqual(params["sslrootcert"], "system")
 
     def test_rejects_empty_ipv4_resolution(self):
         from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
