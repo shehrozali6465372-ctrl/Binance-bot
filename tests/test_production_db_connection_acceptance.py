@@ -518,6 +518,25 @@ class AuditConnectionInventoryTests(unittest.TestCase):
         self.assertLess(collection, reporting)
 
 
+class PublisherAuditImportContextTests(unittest.TestCase):
+    def test_publisher_audit_imports_sibling_module_when_executed_as_script(self):
+        import subprocess
+        import sys
+        repo_root = str(Path(__file__).resolve().parents[1])
+        scripts_dir = str(Path(repo_root) / "scripts")
+        source = (
+            "import sys; "
+            "sys.path = [sys.argv[1]] + [p for p in sys.path if p != sys.argv[2]]; "
+            "import production_db_connection_acceptance as module; "
+            "module.publisher_privilege_violations({})"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", source, scripts_dir, repo_root],
+            cwd="/tmp", capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ColumnPrivilegeAuditTests(unittest.TestCase):
     def test_rejects_column_acl_for_any_public_relation_and_privilege(self):
         safe = {

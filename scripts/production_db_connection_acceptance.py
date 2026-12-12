@@ -381,7 +381,10 @@ def cms_receipt_verification_errors(keyring: dict, trusted_ids: set, active_id: 
 
 def publisher_privilege_violations(snapshot: dict) -> list[str]:
     """Compare the publisher role to the repository's checked-in exact ACL contract."""
-    from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, AUDIT_TABLES, REQUIRED_TABLE_PRIVILEGES
+    if __package__:
+        from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, AUDIT_TABLES, REQUIRED_TABLE_PRIVILEGES
+    else:
+        from audit_onchain_postgres_roles import AUDIT_SEQUENCES, AUDIT_TABLES, REQUIRED_TABLE_PRIVILEGES
 
     violations = []
     actual_tables = snapshot.get("tables", {})
