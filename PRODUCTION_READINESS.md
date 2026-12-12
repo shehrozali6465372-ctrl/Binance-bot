@@ -339,3 +339,53 @@ The backup/Render/Cloudflare/CMS gates above are not the entire 21-module releas
 - **Square publishing and live Binance operations remain separate gates.** No live media upload, Square publication, or Binance posting was performed in this continuation. Do not infer publisher readiness from the read-only database acceptance or green CI.
 
 These items are additional release gates beyond the backup/restore, Render service reconciliation, Cloudflare scheduler deployment, CMS stream acceptance, and explicit activation approvals listed above. Overall project status remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+
+
+## 30-blocker status reconciliation — 2026-12-12
+
+This is a status reconciliation against the 30-blocker register dated 2026-12-09, not a claim that every blocker received a new live line-by-line test. Statuses are changed only where the 2026-12-12 production DB acceptance, merged CI, backup evidence, Render/Cloudflare inventory, or explicit owner decisions provide newer evidence. “Closed” is scoped to the named acceptance, not blanket production activation.
+
+| # | Blocker | Current status | Latest evidence / remaining closure |
+|---:|---|---|---|
+| 1 | Production PostgreSQL target approval | CLOSED for current target | Dedicated production-only Neon project/branch/database/host are recorded; external runner acceptance 48975009057 passed identity/TLS/read-only gates. |
+| 2 | Production migration plan / backup / recovery | PARTIAL / OPEN | Daily encrypted backup and freshness checks pass; newest 2026-12-11 object still needs independent restore, PITR/WAL data-time proof, measured RPO <= 1h and RTO <= 4h, actual 14-day B2 expiry, and separate production execution GO. |
+| 3 | Media migrations 0006–0010 | VERIFIED on current dedicated target | Latest handoff records 54 tables, 10 sequences, and 31/31 migration checksums matching source. Do not apply migrations again. Recheck only after a new approved migration set. |
+| 4 | Database role separation | PARTIAL | Runtime publisher/importer/worker role identities and membership/least-privilege checks passed external acceptance. Dedicated migrator LOGIN/NOLOGIN and owner-to-migrator grantor boundary need their own current read-only evidence before claiming full closure. |
+| 5 | Complete least-privilege audit | CLOSED for current runtime ACL contract | External acceptance checks publisher ACLs, CMS table/column privileges, role memberships, relation ownership, and sequence grants for the three runtime roles; all passed. |
+| 6 | Production DB security acceptance | PARTIAL | Client-to-Neon-proxy TLS CA/hostname verification and channel binding passed. Do not use pg_stat_ssl as client-to-proxy proof; Neon proxy terminates client TLS. Backend proxy-to-PostgreSQL encryption is provider-managed and was not independently demonstrated by this acceptance. |
+| 7 | Live PostgreSQL integration acceptance | CLOSED for isolated integration scope | Hosted PostgreSQL 16 and 18 integration legs and stable aggregator pass; production external read-only connection/role acceptance also passed. This is not live application publishing/ingestion acceptance. |
+| 8 | Production media-ticket key owner | OPEN | Owner must identify accountable key owner and approve the key source/custody model. No key generated or installed. |
+| 9 | Independent recovery custodian | OPEN | Name a recovery custodian independent of the key owner and define access/recovery responsibility. |
+| 10 | Secure key backup and restore | OPEN | Define protected key backup and recovery procedure; perform a controlled restore drill. No production key material was read or exported. |
+| 11 | Render production secrets provisioning | NOT VERIFIED | Render CLI service inventory was read-only; effective environment-group variables and secret custody were not established. Do not infer absence/presence from repository secret names. |
+| 12 | Key rotation acceptance | CODE EXISTS; OPERATIONS OPEN | Keyring/envelope code exists; prove controlled rotation, old-key compatibility, outstanding-ticket inventory and recovery ownership. |
+| 13 | Key retirement proof | OPEN | Prove no persisted encrypted ticket depends on a retiring key before retirement. |
+| 14 | Post-deploy scheduled disabled-path smoke | CLOSED for disabled guard only | Historical Render Cron scheduled runs confirmed MEDIA_RECOVERY_ENABLED is not true and completed successfully. This does not accept enabled recovery. |
+| 15 | Recovery enablement | INTENTIONALLY DISABLED | Keep MEDIA_RECOVERY_ENABLED false until DB, key custody, alerting, live provider acceptance and separate activation approval pass. |
+| 16 | Production recovery execution | NOT ACCEPTED | No controlled production-like persisted-ticket polling/recovery execution has been accepted. |
+| 17 | Media upload acceptance | NOT TESTED LIVE | Requires separately authorized real storage upload, acknowledgement, receipt, and CDN byte-authenticity verification. |
+| 18 | Cron failure alert delivery | OPEN | Alert SMTP/destination secret names exist, but actual delivery, operator acknowledgement and accountable ownership are not proven. |
+| 19 | Operational monitoring | PARTIAL | PR #75 monitoring code/tests merged; the Render Cron still runs from an older work branch with auto-deploy off, so deployment/live metric coverage is not accepted. |
+| 20 | Hosted CI acceptance | CLOSED | Current main and exact PR heads passed all seven required branch-protection contexts; run-agent intentionally skipped. |
+| 21 | Branch protection / rulesets | CLOSED for current merge controls | Protected-main required-check enforcement has been exercised by merge-blocked PRs and successful exact-head merges. Do not weaken required checks or review policy. |
+| 22 | Release promotion to main | PARTIAL | Current continuation PRs #75–#84 were promoted or closed as superseded; full 21-module production release/deployed-SHA reconciliation remains open. |
+| 23 | Final release verification | OPEN | Reconcile all module acceptance, deployed SHAs, monitoring, rollback/recovery and separate activation approvals. |
+| 24 | Live Binance provider acceptance | NOT ACCEPTED | No controlled live provider acceptance was performed in this continuation. |
+| 25 | Provider acceptance evidence | IMPLEMENTATION PRESENT; LIVE PROOF OPEN | Durable receipt/authorization snapshot code exists; live provider acceptance and exact authorization-snapshot evidence remain unproven. |
+| 26 | Live publication DB receipts | PARTIAL / NOT ACCEPTED | Production DB acceptance verifies runtime roles and CMS event/receipt ACLs; it does not prove the full live publisher receipt lifecycle and reconciliation. |
+| 27 | Square API credential provisioning | NOT VERIFIED FOR PRODUCTION | A repository secret name is not proof of correct production credential scope, ownership or rotation. |
+| 28 | Square publication acceptance | NOT TESTED LIVE | No authorized live Square post/receipt/reconciliation test was run. |
+| 29 | Publication authorization boundary | CODE PRESENT; LIVE ACCEPTANCE OPEN | Authorization snapshot, evidence verification and publication gates have implementation/CI coverage; live end-to-end acceptance remains open. |
+| 30 | End-to-end failure/retry acceptance | OPEN | Requires a separately authorized controlled provider failure, duplicate, timeout, retry, terminal-failure and quota/receipt reconciliation drill with operator-visible evidence. |
+
+### Additional cross-cutting gates not reducible to the 30 rows
+
+- Module 9's four-chain ingestion runtime is not deployed; no dedicated EVM/Bitcoin/Solana/XRPL worker service exists in the selected Render workspace. Owner-controlled mapping authority, seeds/start positions, provider budgets, shared bucket IDs, resource limits and operational alert thresholds remain unapproved.
+- The owner previously declined the approximately $7/month always-on Render Background Worker. Do not create it, incur that charge, or substitute a Free Web Service/Cron Job without a changed owner decision.
+- Media-ticket encryption key custody, independent recovery custodian, rotation/retirement and secure backup/restore remain unresolved.
+- Cloudflare's only deployed backup scheduler is a staging Worker without Cron or Durable Object binding; the production scheduler configured in wrangler.toml is not deployed.
+- CMS worker code is health-only unless BINANCE_CMS_INGESTION_ENABLED is exactly true. Its Render service remains on the feature branch, Free plan, public allowlist 0.0.0.0/0, and no configured Render health-check path.
+
+The 30-blocker register is therefore still **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No green CI result closes live provider, live media, Square publication, key custody, restore/RPO/RTO, dedicated runtime or activation gates.
