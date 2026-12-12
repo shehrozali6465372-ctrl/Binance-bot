@@ -517,6 +517,61 @@ def migration_membership_violations(rows: list[dict]) -> list[str]:
     return violations
 
 
+def migration_role_attribute_query() -> str:
+    """Read the dedicated migrator and login role flags without reading secrets."""
+    return """SELECT rolname, rolcanlogin, rolsuper, rolcreatedb,
+              rolcreaterole, rolreplication, rolbypassrls
+       FROM pg_roles
+       WHERE rolname IN ('binance_publisher_migrator', 'binance_publisher_migration_login')
+       ORDER BY rolname"""
+
+
+def migration_role_attribute_violations(rows: list[dict]) -> list[str]:
+    """Require a NOLOGIN migrator and a non-elevated dedicated LOGIN role."""
+    expected = {
+        "binance_publisher_migrator": {
+            "can_login": False,
+            "superuser": False,
+            "createdb": False,
+            "createrole": False,
+            "replication": False,
+            "bypassrls": False,
+        },
+        "binance_publisher_migration_login": {
+            "can_login": True,
+            "superuser": False,
+            "createdb": False,
+            "createrole": False,
+            "replication": False,
+            "bypassrls": False,
+        },
+    }
+    violations = []
+    by_name = {}
+    for row in rows:
+        role = row.get("role")
+        if role not in expected:
+            violations.append("unexpected migration role attribute row: " + str(role or "unknown"))
+            continue
+        if role in by_name:
+            violations.append("duplicate migration role attribute row: " + role)
+            continue
+        by_name[role] = row
+
+    for role, expected_flags in expected.items():
+        actual = by_name.get(role)
+        if actual is None:
+            violations.append("required migration role is missing: " + role)
+            continue
+        if actual.get("can_login") is not expected_flags["can_login"]:
+            expected_login = "LOGIN" if expected_flags["can_login"] else "NOLOGIN"
+            violations.append(role + " must be " + expected_login)
+        for field in ("superuser", "createdb", "createrole", "replication", "bypassrls"):
+            if actual.get(field) is not False:
+                violations.append(role + " has unexpected elevated attribute: " + field)
+    return violations
+
+
 def _collect_relation_privileges(connection, role: str) -> dict:
     table_rows = connection.execute(
         """SELECT c.relname, p.privilege_type
@@ -630,6 +685,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         ).fetchone()
         memberships = connection.execute(runtime_membership_query()).fetchall()
         migration_memberships = connection.execute(migration_membership_query()).fetchall()
+        migration_role_attributes = connection.execute(migration_role_attribute_query()).fetchall()
         relation_owners = _collect_relation_owners(connection)
         owns_relations = role in relation_owners.values()
         if role_row is None:
@@ -662,6 +718,16 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             for row in migration_memberships
         ]
         violations.extend(migration_membership_violations(migration_membership_rows))
+        migration_role_attribute_rows = [
+            {
+                "role": row[0], "can_login": bool(row[1]),
+                "superuser": bool(row[2]), "createdb": bool(row[3]),
+                "createrole": bool(row[4]), "replication": bool(row[5]),
+                "bypassrls": bool(row[6]),
+            }
+            for row in migration_role_attributes
+        ]
+        violations.extend(migration_role_attribute_violations(migration_role_attribute_rows))
 
         relation_snapshot = _collect_relation_privileges(connection, role)
         relation_snapshot["column_privileges"] = _collect_column_privileges(connection, role)
@@ -689,6 +755,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             "ipv4_candidate_count": len(ipv4_addresses),
             "role_security": role_snapshot,
             "migration_role_memberships": migration_membership_rows,
+            "migration_role_attributes": migration_role_attribute_rows,
             "table_count_with_grants": len(relation_snapshot.get("tables", {})),
             "sequence_count_with_grants": len(relation_snapshot.get("sequences", {})),
             "public_relation_count": len(relation_owners),

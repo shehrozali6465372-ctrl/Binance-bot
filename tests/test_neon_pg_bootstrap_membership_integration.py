@@ -8,6 +8,10 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from scripts.production_db_connection_acceptance import (
+    migration_role_attribute_query,
+    migration_role_attribute_violations,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 GRANTS_SQL = ROOT / "scripts" / "production" / "announcement_importer_prod_runtime_grants.sql"
@@ -58,6 +62,17 @@ class NeonBootstrapMembershipIntegrationTests(unittest.TestCase):
                     "GRANT binance_publisher_migrator TO binance_publisher_migration_login "
                     "WITH INHERIT FALSE, SET TRUE"
                 )
+                role_attribute_rows = owner.execute(migration_role_attribute_query()).fetchall()
+                role_attribute_snapshot = [
+                    {
+                        "role": row[0], "can_login": bool(row[1]),
+                        "superuser": bool(row[2]), "createdb": bool(row[3]),
+                        "createrole": bool(row[4]), "replication": bool(row[5]),
+                        "bypassrls": bool(row[6]),
+                    }
+                    for row in role_attribute_rows
+                ]
+                self.assertEqual(migration_role_attribute_violations(role_attribute_snapshot), [])
                 owner.execute(
                     "GRANT binance_publisher_migrator TO neondb_owner "
                     "WITH SET TRUE, INHERIT FALSE"
