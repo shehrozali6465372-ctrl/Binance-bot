@@ -106,3 +106,21 @@ jobs:
           tests.test_onchain_quarantine_keyset_postgres
           tests.test_onchain_provider_quota_postgres
           tests.test_onchain_provider_request_rate_postgres
+
+  postgres-integration-acceptance:
+    name: Isolated PostgreSQL integration acceptance
+    needs: postgres-integration-tests
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require PostgreSQL 16 and 18 matrix success
+        env:
+          MATRIX_RESULT: ${{ needs.postgres-integration-tests.result }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_RESULT" != "success" ]; then
+            echo "PostgreSQL version matrix did not pass: $MATRIX_RESULT"
+            exit 1
+          fi
+          echo "PostgreSQL 16 and 18 integration matrix: PASS"
