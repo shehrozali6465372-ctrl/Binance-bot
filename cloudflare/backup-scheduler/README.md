@@ -26,7 +26,13 @@ to read workflow run history and dispatch the existing backup workflow. Do not
 use a classic PAT or a token with repository contents, administration, or
 deployment permissions.
 
-Non-secret repository/workflow settings are in `wrangler.toml`.
+Non-secret production repository/workflow settings are in `wrangler.toml`.
+
+## Isolated staging configuration
+
+`wrangler.staging.toml` targets the existing `binance-backup-fallback-scheduler-staging` Worker in the verified Cloudflare account. It provisions its own `BACKUP_DISPATCH_LOCK` Durable Object migration, uses a non-production workflow identifier/branch, and deliberately has **no Cron Trigger**. It introduces no new secret; the existing staging secret bindings are preserved without reading their values. The `GITHUB_BACKUP_WORKFLOW_ID=0` and `GITHUB_DEFAULT_BRANCH=staging` settings fail closed against production dispatch. This lets us verify the staging Worker and isolated Durable Object binding without dispatching the production backup workflow.
+
+Validate and deploy staging only with the explicit config: `npm ci`, `npm test`, `npx wrangler deploy --dry-run --config wrangler.staging.toml`, then (for the staging proof) `npx wrangler deploy --config wrangler.staging.toml`. Never omit `--config wrangler.staging.toml` when targeting staging. The production `wrangler.toml` remains separate; deploying it would activate the production `*/15 * * * *` Cron and still requires separate owner approval.
 
 ## Verification before activation
 

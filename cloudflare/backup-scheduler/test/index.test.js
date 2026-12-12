@@ -39,6 +39,18 @@ function jsonResponse(payload, status = 200, headers = {}) {
   });
 }
 
+test("staging Wrangler config is isolated and cannot schedule production dispatch", () => {
+  const config = readFileSync(new URL("../wrangler.staging.toml", import.meta.url), "utf8");
+  assert.match(config, /name = "binance-backup-fallback-scheduler-staging"/);
+  assert.match(config, /account_id = "81d020cda41d9d2ac3b1af88fbe286f4"/);
+  assert.match(config, /GITHUB_BACKUP_WORKFLOW_ID = "0"/);
+  assert.match(config, /GITHUB_DEFAULT_BRANCH = "staging"/);
+  assert.match(config, /name = "BACKUP_DISPATCH_LOCK"/);
+  assert.match(config, /new_sqlite_classes = \["BackupDispatchLock"\]/);
+  assert.doesNotMatch(config, /^\s*\[triggers\]/m);
+  assert.doesNotMatch(config, /^\s*crons\s*=/m);
+});
+
 test("durable dispatch lock atomically rejects duplicate claims and records observed runs", async () => {
   const values = new Map();
   const state = {
