@@ -1,3 +1,12 @@
+# 2026-12-12 governance update — AI-only review and merge policy approved
+
+- Project owner approved `AI-CRMP-001_AI_ONLY_CODE_REVIEW_AND_MERGE_POLICY.md`. ChatGPT is authorized to perform exact-head technical reviews and execute PR merges after all required CI, security, mergeability, and conversation-resolution gates pass. Third-party human approval is no longer required; this supersedes earlier handoff text requiring independent human review.
+- GitHub `main` branch protection was updated through authenticated remote GitHub CLI: `required_approving_review_count=0`. Verification confirmed strict mode and all seven existing required checks remain enabled; administrator enforcement, stale-review dismissal, force-push prohibition, and branch-deletion prohibition remain enabled. No status check was removed.
+- This governance change does not authorize production migrations, deployment, CMS ingestion, or publishing. `BINANCE_AGENT_ENABLED=false` and `BINANCE_CMS_INGESTION_ENABLED=false` remain mandatory until all production gates pass and the project owner separately authorizes activation.
+- Remote device `c710055c-862c-4d39-8eee-c66ecadd8c9d` is online. The existing `/root/Binance-bot` checkout contains untracked `.agents/`, `.claude/`, `.codex/`, and `skills-lock.json`; preserve them. An isolated policy worktree was created at `/tmp/binance-ai-crmp-policy` from the recorded `main` SHA.
+
+---
+
 # 2026-12-12 external runner database acceptance — diagnostic checkpoint
 
 - GitHub Actions run `48970517398` dispatched the approved read-only production database acceptance workflow from `main`. All three DSNs passed metadata validation but failed at the connection/acceptance stage with driver class `OperationalError`; no database identity, TLS-session, role, or ACL result was established. No production writes, migrations, grants, deployment, ingestion, or publishing occurred.
