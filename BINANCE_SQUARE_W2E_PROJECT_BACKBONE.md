@@ -1291,3 +1291,16 @@ Hosting audit found a mismatch: the unactivated GitHub Actions recovery workflow
 - User approved all remaining blocker fixes. Opaque cursor budgets are now standardized: 4 KiB per marker/token, 1 MiB serialized checkpoint, 10,000 cumulative seen markers/tokens. New shared `MAX_ONCHAIN_OPAQUE_CURSOR_HISTORY_ENTRIES` is enforced in both XRPL and Solana; persisted over-limit histories fail before provider calls and newly over-limit tokens fail before page/checkpoint commit.
 - TDD: four new XRPL/Solana history-limit regressions; combined XRPL/Solana/SQLite ingestion suites 147 passed. PostgreSQL + SQLite 1 MiB checkpoint contract tests 2 passed. Full suite after these latest changes remains pending.
 - Over-limit fixed ranges are left unchanged and require reviewed operator recovery/replay; no automatic cursor reset/skip. AUD-ONCHAIN-030/032 partially remediated, not closed. Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## 2026-12-12 — Production database topology supersession (PR #62/#63)
+
+The 2026-11-29 audit sections above describe the then-existing split topology (binance_bot_production for CMS and a separate publisher candidate). That topology is historical and is superseded by the 2026-12-11 production-only bootstrap recorded in PR #62: the production-only Neon project Binance-bot-production-only (billowing-wildflower-89660878), primary branch br-damp-bird-bi3ouq70, database binance_publisher_production, now contains both the publisher schema and the CMS announcement-worker ledger schema. The CMS worker and importer production roles were provisioned in this same database; the Render CMS worker was moved to its production worker role on this target.
+
+For the read-only production DB connection acceptance workflow, each secret has its own explicit approved target entry even though the current intended database and direct endpoint are the same for all three roles:
+
+- POSTGRES_DSN → binance_publisher_app on binance_publisher_production.
+- ANNOUNCEMENT_DATABASE_URL → binance_announcement_importer_prod on binance_publisher_production.
+- BINANCE_ANNOUNCEMENT_DATABASE_URL → binance_announcement_worker on binance_publisher_production.
+
+The ANNOUNCEMENT_DATABASE_URL repository secret was previously recorded as still pointing at its older target and requiring replacement. Its current value is not read or assumed by this audit; acceptance must fail closed until the secret is confirmed to target the production-only database and exact approved host. Do not expose connection strings in logs or documentation. This topology note does not authorize secret changes, database writes, publishing, or CMS ingestion.

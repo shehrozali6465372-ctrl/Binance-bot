@@ -14,6 +14,14 @@ EXPECTED_ROLE_BY_SECRET = {
     "ANNOUNCEMENT_DATABASE_URL": "binance_announcement_importer_prod",
     "BINANCE_ANNOUNCEMENT_DATABASE_URL": "binance_announcement_worker",
 }
+# Explicit per-secret targets prevent an implicit assumption that all runtime
+# roles share one endpoint. The 2026-12-11 production bootstrap consolidated
+# the publisher and CMS ledgers into this production-only database.
+EXPECTED_TARGET_BY_SECRET = {
+    "POSTGRES_DSN": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
+    "ANNOUNCEMENT_DATABASE_URL": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
+    "BINANCE_ANNOUNCEMENT_DATABASE_URL": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
+}
 TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 SEQUENCE_PRIVILEGES = ("USAGE", "SELECT", "UPDATE")
 CMS_EVENTS = "binance_announcement_events"
@@ -26,7 +34,8 @@ EXPECTED_RELATION_OWNER = "binance_publisher_migrator"
 def validate_dsn_metadata(secret_name: str, dsn: str) -> dict[str, str]:
     """Validate only non-secret DSN metadata; never include credentials in errors/results."""
     expected_role = EXPECTED_ROLE_BY_SECRET.get(secret_name)
-    if expected_role is None or not isinstance(dsn, str) or not dsn.strip():
+    expected_target = EXPECTED_TARGET_BY_SECRET.get(secret_name)
+    if expected_role is None or expected_target is None or not isinstance(dsn, str) or not dsn.strip():
         raise ValueError("required production PostgreSQL DSN is missing")
     try:
         parsed = urlsplit(dsn.strip())
@@ -39,12 +48,18 @@ def validate_dsn_metadata(secret_name: str, dsn: str) -> dict[str, str]:
         raise ValueError("production PostgreSQL DSN metadata is malformed") from None
     if parsed.scheme not in {"postgres", "postgresql"} or parsed.fragment:
         raise ValueError("production DSN must be a PostgreSQL URL without fragments or parameters")
-    if username != expected_role or database != EXPECTED_DATABASE or host != EXPECTED_HOST:
+    if (username != expected_role or database != expected_target["database"]
+            or host != expected_target["host"]):
         raise ValueError("production DSN role, database, or direct host does not match its approved target")
     if port not in {None, 5432}:
         raise ValueError("production DSN must use the standard PostgreSQL port")
-    if "-pooler" in host or any(name in query for name in ("hostaddr", "service")):
-        raise ValueError("production DSN must use the approved direct Neon endpoint")
+    # libpq URI query parameters override authority components. Reject all
+    # identity/routing aliases so the validated authority is the one used.
+    routing_or_identity_keys = {"host", "port", "hostaddr", "service", "user", "dbname"}
+    if "-pooler" in host or routing_or_identity_keys.intersection(
+        name.lower() for name in query
+    ):
+        raise ValueError("production DSN must use the approved direct Neon endpoint and URI identity")
     if query.get("sslmode") != ["verify-full"]:
         raise ValueError("production DSN must require sslmode=verify-full")
     if query.get("channel_binding") != ["require"]:
@@ -163,6 +178,35 @@ def publisher_privilege_violations(snapshot: dict) -> list[str]:
     return violations
 
 
+def column_privilege_violations(role: str, actual: dict[str, dict[str, set[str]]]) -> list[str]:
+    """Require an exact column ACL allowlist across every public relation."""
+    if role == "binance_announcement_worker":
+        expected = {
+            CMS_EVENTS: {
+                "id": {"SELECT"}, "content_hash": {"SELECT"},
+                "source_id": {"SELECT"}, "observed_at": {"SELECT"},
+            },
+            CMS_RECEIPTS: {
+                "content_hash": {"SELECT"}, "observation_id": {"SELECT"},
+            },
+        }
+    elif role in {"binance_publisher_app", "binance_announcement_importer_prod"}:
+        expected = {}
+    else:
+        return ["column privilege policy does not recognize this runtime role"]
+
+    violations = []
+    for relation in set(expected) | set(actual):
+        actual_columns = actual.get(relation, {})
+        expected_columns = expected.get(relation, {})
+        for column in set(expected_columns) | set(actual_columns):
+            actual_privileges = set(actual_columns.get(column, set()))
+            expected_privileges = set(expected_columns.get(column, set()))
+            if actual_privileges != expected_privileges:
+                violations.append(f"column privilege mismatch: {relation}.{column}")
+    return violations
+
+
 def relation_ownership_violations(snapshot: dict) -> list[str]:
     """Require every public table and sequence to remain owned by the migrator role."""
     owners = snapshot.get("owners", {})
@@ -222,6 +266,27 @@ def _collect_relation_owners(connection) -> dict[str, str]:
            ORDER BY c.relname"""
     ).fetchall()
     return {name: owner for name, owner in rows}
+
+
+def _collect_column_privileges(connection, role: str) -> dict[str, dict[str, set[str]]]:
+    """Collect explicit column ACLs, including PUBLIC and inherited role grants."""
+    rows = connection.execute(
+        """SELECT c.relname, a.attname, acl.privilege_type, acl.is_grantable
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_attribute a ON a.attrelid = c.oid
+           CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
+           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f')
+             AND a.attnum > 0 AND NOT a.attisdropped
+             AND CASE WHEN acl.grantee = 0 THEN true
+                      ELSE pg_has_role(%s, acl.grantee, 'USAGE') END
+           ORDER BY c.relname, a.attnum, acl.privilege_type""",
+        (role,),
+    ).fetchall()
+    privileges: dict[str, dict[str, set[str]]] = {}
+    for relation, column, privilege, is_grantable in rows:
+        recorded_privilege = f"{privilege}:GRANT_OPTION" if is_grantable else privilege
+        privileges.setdefault(relation, {}).setdefault(column, set()).add(recorded_privilege)
+    return privileges
 
 
 def _collect_cms_column_privileges(connection, role: str) -> dict[str, set[str]]:
@@ -300,6 +365,10 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         violations.extend(role_security_violations(role_snapshot))
 
         relation_snapshot = _collect_relation_privileges(connection, role)
+        relation_snapshot["column_privileges"] = _collect_column_privileges(connection, role)
+        violations.extend(column_privilege_violations(
+            role, relation_snapshot["column_privileges"]
+        ))
         relation_owners = _collect_relation_owners(connection)
         violations.extend(relation_ownership_violations({"owners": relation_owners}))
         if role == "binance_publisher_app":

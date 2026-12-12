@@ -4,6 +4,7 @@ from scripts.production_db_connection_acceptance import (
     EXPECTED_DATABASE,
     EXPECTED_HOST,
     EXPECTED_ROLE_BY_SECRET,
+    EXPECTED_TARGET_BY_SECRET,
     cms_privilege_violations,
     role_security_violations,
     publisher_privilege_violations,
@@ -11,6 +12,8 @@ from scripts.production_db_connection_acceptance import (
     cms_receipt_verification_errors,
     validate_dsn_metadata,
     elevated_membership_query,
+    column_privilege_violations,
+    _collect_column_privileges,
 )
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
 
@@ -28,8 +31,8 @@ class ProductionDatabaseDsnTests(unittest.TestCase):
             with self.subTest(secret=secret_name):
                 metadata = validate_dsn_metadata(secret_name, self.make_dsn(expected_role))
                 self.assertEqual(metadata["role"], expected_role)
-                self.assertEqual(metadata["database"], EXPECTED_DATABASE)
-                self.assertEqual(metadata["host"], EXPECTED_HOST)
+                self.assertEqual(metadata["database"], EXPECTED_TARGET_BY_SECRET[secret_name]["database"])
+                self.assertEqual(metadata["host"], EXPECTED_TARGET_BY_SECRET[secret_name]["host"])
                 self.assertEqual(metadata["sslmode"], "verify-full")
                 self.assertEqual(metadata["channel_binding"], "require")
                 self.assertNotIn("password", metadata)
@@ -44,6 +47,15 @@ class ProductionDatabaseDsnTests(unittest.TestCase):
             with self.subTest(dsn=dsn.split("@")[1]):
                 with self.assertRaises(ValueError):
                     validate_dsn_metadata(secret_name, dsn)
+
+    def test_rejects_query_string_host_and_port_overrides(self):
+        role = "binance_publisher_app"
+        for override in ("host=attacker.example", "port=6543",
+                         "HOST=attacker.example", "host=&port=5432"):
+            dsn = self.make_dsn(role) + "&" + override
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    validate_dsn_metadata("POSTGRES_DSN", dsn)
 
     def test_requires_hostname_verifying_tls_and_channel_binding(self):
         for dsn in (
@@ -183,6 +195,56 @@ class RuntimeRoleBoundaryTests(unittest.TestCase):
         violations = relation_ownership_violations(wrong_owner)
         self.assertTrue(any("binance_announcement_events" in item for item in violations))
         self.assertTrue(relation_ownership_violations({"owners": {}}))
+
+
+class ColumnPrivilegeAuditTests(unittest.TestCase):
+    def test_rejects_column_acl_for_any_public_relation_and_privilege(self):
+        safe = {
+            "binance_announcement_events": {
+                "id": {"SELECT"}, "content_hash": {"SELECT"},
+                "source_id": {"SELECT"}, "observed_at": {"SELECT"},
+            },
+            "binance_announcement_receipt_observations": {
+                "content_hash": {"SELECT"}, "observation_id": {"SELECT"},
+            },
+        }
+        self.assertEqual(column_privilege_violations("binance_announcement_worker", safe), [])
+        unsafe = dict(safe)
+        unsafe["posts"] = {"content_hash": {"UPDATE"}}
+        violations = column_privilege_violations("binance_announcement_worker", unsafe)
+        self.assertTrue(any("posts.content_hash" in item for item in violations))
+        self.assertTrue(column_privilege_violations("binance_announcement_importer_prod", {
+            "binance_announcement_events": {"title": {"UPDATE"}}
+        }))
+        self.assertTrue(column_privilege_violations("binance_publisher_app", {
+            "posts": {"body": {"SELECT"}}
+        }))
+        self.assertTrue(column_privilege_violations("binance_announcement_worker", {
+            "binance_announcement_events": {"id": {"SELECT:GRANT_OPTION"}}
+        }))
+
+    def test_column_acl_inventory_queries_every_public_relation_and_acl_privilege(self):
+        class FakeConnection:
+            def __init__(self):
+                self.query = ""
+            def execute(self, query, params):
+                self.query = query
+                self.params = params
+                return self
+            def fetchall(self):
+                return [("unrelated_public_table", "secret_column", "UPDATE", False), ("grantable_table", "column_a", "SELECT", True)]
+
+        connection = FakeConnection()
+        result = _collect_column_privileges(connection, "binance_publisher_app")
+        self.assertEqual(result, {
+            "unrelated_public_table": {"secret_column": {"UPDATE"}},
+            "grantable_table": {"column_a": {"SELECT:GRANT_OPTION"}},
+        })
+        normalized = " ".join(connection.query.split())
+        for token in ("pg_attribute", "attacl", "aclexplode", "public",
+                      "pg_has_role", "acl.is_grantable", "c.relkind IN ('r','p','v','m','f')"):
+            self.assertIn(token, normalized)
+        self.assertEqual(connection.params, ("binance_publisher_app",))
 
 
 class CmsReceiptConfigurationTests(unittest.TestCase):
