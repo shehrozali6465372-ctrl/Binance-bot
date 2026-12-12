@@ -570,8 +570,9 @@ def audit_migrator_role_boundary(connection) -> dict:
            JOIN pg_roles AS granted_role ON granted_role.oid = membership.roleid
            JOIN pg_roles AS grantor_role ON grantor_role.oid = membership.grantor
            WHERE granted_role.rolname = %s
+              OR member_role.rolname = %s
            ORDER BY member_role.rolname""",
-        (MIGRATOR_ROLE_NAME,),
+        (MIGRATOR_ROLE_NAME, MIGRATION_LOGIN_ROLE_NAME),
     ).fetchall()
     memberships = [
         {
@@ -607,14 +608,21 @@ def audit_migrator_role_boundary(connection) -> dict:
     if application is not None and not application["can_login"]:
         violations.append("APPLICATION_ROLE_MUST_LOGIN")
 
-    expected_memberships = [
+    migration_login_memberships = [
         item for item in memberships
         if item["member_role"] == MIGRATION_LOGIN_ROLE_NAME
     ]
-    if len(expected_memberships) != 1:
-        violations.append("MIGRATION_LOGIN_MUST_HAVE_EXACTLY_ONE_MIGRATOR_MEMBERSHIP")
+    expected_memberships = [
+        item for item in migration_login_memberships
+        if item["granted_role"] == MIGRATOR_ROLE_NAME
+    ]
+    if len(migration_login_memberships) != 1 or len(expected_memberships) != 1:
+        violations.append("MIGRATION_LOGIN_MUST_ONLY_BE_MEMBER_OF_MIGRATOR")
     for membership in memberships:
-        if membership["member_role"] != MIGRATION_LOGIN_ROLE_NAME:
+        if (
+            membership["granted_role"] == MIGRATOR_ROLE_NAME
+            and membership["member_role"] != MIGRATION_LOGIN_ROLE_NAME
+        ):
             violations.append(f"UNEXPECTED_MIGRATOR_MEMBER:{membership['member_role']}")
     if expected_memberships:
         membership = expected_memberships[0]
@@ -635,7 +643,7 @@ def audit_migrator_role_boundary(connection) -> dict:
         "status": "PASS" if not violations else "FAIL",
         "roles": role_attributes,
         "memberships": memberships,
-        "membership_grantor": memberships[0]["grantor_role"] if len(memberships) == 1 else None,
+        "membership_grantor": expected_memberships[0]["grantor_role"] if len(expected_memberships) == 1 else None,
         "approved_grantor_role": APPROVED_MIGRATOR_GRANTOR_ROLE,
         "violations": violations,
     }
