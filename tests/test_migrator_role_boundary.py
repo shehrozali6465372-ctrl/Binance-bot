@@ -186,6 +186,7 @@ class MigratorRoleGrantorBoundaryTests(unittest.TestCase):
     def test_publisher_acceptance_includes_migrator_boundary_report(self):
         source = inspect.getsource(audit_connection)
         self.assertIn("audit_migrator_role_boundary(connection)", source)
+        self.assertIn('violations.extend(migrator_role_boundary["violations"])', source)
         self.assertIn('"migrator_role_boundary": migrator_role_boundary', source)
 
     def test_audit_uses_read_only_role_catalog_selects(self):
