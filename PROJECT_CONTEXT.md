@@ -9813,3 +9813,10 @@ Keep Blocker #2 PARTIAL / OPEN. Required evidence remains: a dependable missed/l
 
 - The CMS runtime-grants SQL previously used `pg_has_role(..., 'MEMBER')` as its postcondition. PostgreSQL 18 defines MEMBER as membership regardless of whether privileges are conferred; the expected bootstrap ADMIN-only row therefore made that postcondition fail. The script now verifies the exact `cloud_admin` ADMIN-only row and requires `SET=false` and `USAGE=false`; its temporary owner grant is explicitly `SET TRUE, INHERIT FALSE` and is revoked before commit.
 - A dedicated CI integration test now provisions an isolated PostgreSQL 16/18 cluster with `cloud_admin` as the bootstrap superuser, creates `neondb_owner` with CREATEROLE, executes the CMS runtime-grants SQL, and verifies the retained bootstrap row plus SELECT-only importer ACLs. It is not run against production.
+
+
+## 2026-12-13 — Direct branch-protection verification supersedes stale blocker #21 record
+
+- Direct authenticated GitHub CLI `GET /repos/shehrozali6465372-ctrl/Binance-bot/branches/main/protection` confirms `main` is protected. Strict status checks are required for: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, `mocked-safety-tests`, `mocked-announcement-tests`, `postgres-security-integration`, `pull-request-safety`, and `python-layer1-tests`.
+- Required approving review count is 0, consistent with owner-approved AI-CRMP-001; stale review dismissal, admin enforcement, and conversation resolution are enabled; force pushes and branch deletion are disabled. Repository rulesets list is empty because classic branch protection is used.
+- This direct CLI evidence supersedes older notes claiming `main.protected=false` or requiring an administrator to configure protection. Blocker #21 is CLOSED for current merge controls. It does not authorize bypassing CI or the exact-head AI review. PR #92 still has no GitHub check runs and cannot be merged until the seven required checks execute and pass.

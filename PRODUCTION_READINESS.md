@@ -301,18 +301,19 @@ Latest schedule-triggered workflow runs found on the default branch:
 
 PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness, the next due scheduled daily backup and freshness-monitor runs, confirmed email delivery and operator acknowledgement, independent restore of the newest backup, measured RTO, PITR/WAL continuity against RPO, and observed aged-object lifecycle expiry. The historical 6 Dec restore does not close these gates.
 
-### Branch protection — Blocker #21
+### Branch protection — Blocker #21 (superseded by direct GitHub CLI audit, 2026-12-13)
 
-- GitHub branch metadata for `main` reports `protected=false`.
-- Repository rulesets endpoint returned an empty list.
-- The connected GitHub integration cannot read the branch-protection detail endpoint (403 Resource not accessible by integration), but the branch metadata is sufficient to establish that the main branch is currently not protected.
-- No branch-protection write action is available through the connected GitHub integration. An authorized repository administrator must configure required CI checks and appropriate review/release rules without making a single-maintainer repository impossible to merge.
+- Direct authenticated GitHub CLI `GET /repos/{owner}/{repo}/branches/main/protection` returned a protected branch configuration; the older `protected=false` observation and integration 403 are stale/incomplete.
+- Strict required status checks are enabled with these seven contexts: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, `mocked-safety-tests`, `mocked-announcement-tests`, `postgres-security-integration`, `pull-request-safety`, and `python-layer1-tests`.
+- Required approving review count is `0`, consistent with owner-approved AI-CRMP-001. Stale review dismissal is enabled, administrators are subject to enforcement, force pushes and branch deletion are disabled, and conversation resolution is required.
+- Repository rulesets endpoint remains empty; classic branch protection is active. No branch-protection write was needed in this audit.
+- Blocker #21 is CLOSED for current merge controls. This does not waive the AI exact-head review or any of the seven required status checks. PR #92 currently reports no check runs and is not merge-eligible until required checks execute and pass.
 
 ### Current blocker disposition
 
 - **#14:** VERIFIED CLOSED — disabled-guard scheduled Render smoke evidence already recorded. Recovery remains disabled.
 - **#20:** PARTIAL — hosted PR CI passed 4/4 on PR #41; canonical-main CI acceptance and release governance still need verification.
-- **#21:** OPEN — `main.protected=false`; no repository rulesets found. Requires repository administrator action.
+- **#21:** CLOSED — direct authenticated GitHub CLI audit on 2026-12-13 confirms classic `main` branch protection, strict seven-check enforcement, admin enforcement, no required human approvals (AI-CRMP-001), no force-push/deletion, and conversation resolution. PR #92 currently has no check runs and remains unmergeable.
 - **#22:** PARTIAL — PR #41 and PR #53 are merged, but the complete release promotion/reconciliation is not yet complete.
 - **#1–#13, #15–#19, #23–#30:** retain their existing blocker-register statuses unless fresh evidence above explicitly updates them. Do not infer closure from code merges or unit tests.
 
