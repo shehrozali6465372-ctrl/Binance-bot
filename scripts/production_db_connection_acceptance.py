@@ -337,13 +337,8 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
                       has_schema_privilege(current_user, 'public', 'CREATE')"""
         ).fetchone()
         memberships = connection.execute(runtime_membership_query()).fetchall()
-        owns_relations = connection.execute(
-            """SELECT EXISTS (
-                 SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f','S')
-                   AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
-               )"""
-        ).fetchone()[0]
+        relation_owners = _collect_relation_owners(connection)
+        owns_relations = role in relation_owners.values()
         if role_row is None:
             raise RuntimeError("connected runtime role is absent from pg_roles")
         role_snapshot = {

@@ -1,4 +1,5 @@
 import unittest
+import inspect
 
 from scripts.production_db_connection_acceptance import (
     EXPECTED_DATABASE,
@@ -16,6 +17,7 @@ from scripts.production_db_connection_acceptance import (
     _collect_column_privileges,
     _collect_relation_privileges,
     _collect_relation_owners,
+    audit_connection,
 )
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
 
@@ -235,6 +237,16 @@ class RelationInventoryTests(unittest.TestCase):
         owners = _collect_relation_owners(connection)
         self.assertIn("c.relkind IN ('r','p','v','m','f','S')", " ".join(connection.queries[-1].split()))
         self.assertEqual(owners["public_view"], "binance_publisher_migrator")
+
+
+class AuditConnectionInventoryTests(unittest.TestCase):
+    def test_owner_inventory_is_collected_before_validation_and_reporting(self):
+        source = inspect.getsource(audit_connection)
+        collection = source.index("relation_owners = _collect_relation_owners(connection)")
+        validation = source.index("relation_ownership_violations({\"owners\": relation_owners})")
+        reporting = source.index("len(relation_owners)")
+        self.assertLess(collection, validation)
+        self.assertLess(collection, reporting)
 
 
 class ColumnPrivilegeAuditTests(unittest.TestCase):
