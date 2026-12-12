@@ -1,5 +1,6 @@
 import unittest
 import inspect
+from pathlib import Path
 
 from scripts.production_db_connection_acceptance import (
     EXPECTED_DATABASE,
@@ -21,6 +22,65 @@ from scripts.production_db_connection_acceptance import (
 )
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
 
+
+class ProductionAcceptanceWorkflowControlFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/production-db-connection-acceptance.yml").read_text()
+
+    def step_block(self, step_id):
+        start = self.workflow.index(f"id: {step_id}")
+        next_step = self.workflow.find("\n      - name:", start)
+        return self.workflow[start:next_step if next_step >= 0 else len(self.workflow)]
+
+    def test_all_independent_acceptance_gates_run_and_final_gate_enforces_outcomes(self):
+        for step_id in ("endpoint_network", "db_acceptance", "cms_signer", "cms_verifier"):
+            with self.subTest(step_id=step_id):
+                self.assertIn("continue-on-error: true", self.step_block(step_id))
+        self.assertIn("if: steps.endpoint_network.outcome == 'success'", self.step_block("db_acceptance"))
+        self.assertIn("if: always()", self.workflow)
+        for outcome in ("steps.endpoint_network.outcome", "steps.db_acceptance.outcome",
+                        "steps.cms_signer.outcome", "steps.cms_verifier.outcome"):
+            self.assertIn(outcome, self.workflow)
+
+class SafeFailureClassificationTests(unittest.TestCase):
+    def test_classifies_authentication_failure_without_echoing_exception_details(self):
+        from scripts.production_db_connection_acceptance import classify_failure
+        secret = "never-print-this-password"
+        error = RuntimeError(f"password authentication failed for user app with password {secret}")
+        result = classify_failure(error)
+        self.assertEqual(result, "AUTHENTICATION_FAILED")
+        self.assertNotIn(secret, result)
+
+    def test_classifies_tls_dns_and_network_failures(self):
+        from scripts.production_db_connection_acceptance import classify_failure
+        cases = (
+            ("certificate verify failed: private endpoint details", "TLS_CERTIFICATE_VERIFICATION_FAILED"),
+            ("could not translate host name private-host", "DNS_RESOLUTION_FAILED"),
+            ("connection timed out for private-host", "NETWORK_TIMEOUT"),
+            ("connection refused by private-host", "TCP_CONNECTION_REFUSED"),
+            ("no pg_hba.conf entry for host", "SERVER_ACCESS_POLICY_REJECTED"),
+        )
+        for message, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(classify_failure(RuntimeError(message)), expected)
+
+    def test_classifies_postgresql_sqlstates_without_returning_server_text(self):
+        from scripts.production_db_connection_acceptance import classify_failure
+        cases = (("28P01", "AUTHENTICATION_FAILED"), ("3D000", "DATABASE_NOT_FOUND"),
+                 ("42501", "INSUFFICIENT_PRIVILEGE"), ("08006", "CONNECTION_FAILURE"))
+        for sqlstate, expected in cases:
+            error = RuntimeError("server response contains no safe text")
+            error.sqlstate = sqlstate
+            with self.subTest(sqlstate=sqlstate):
+                self.assertEqual(classify_failure(error), expected)
+
+    def test_unknown_failure_is_redacted_and_stable(self):
+        from scripts.production_db_connection_acceptance import classify_failure
+        self.assertEqual(
+            classify_failure(RuntimeError("secret-bearing unexpected failure")),
+            "OPERATIONAL_ERROR_UNCLASSIFIED",
+        )
 
 class ProductionDatabaseDsnTests(unittest.TestCase):
     def make_dsn(self, role, *, host=EXPECTED_HOST, database=EXPECTED_DATABASE,
