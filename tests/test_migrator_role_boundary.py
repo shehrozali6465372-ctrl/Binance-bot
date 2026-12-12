@@ -51,7 +51,7 @@ class FakeRoleCatalogConnection:
         normalized = " ".join(query.split())
         if "FROM pg_roles" in normalized and "rolinherit" in normalized:
             return FakeResult(self.roles)
-        if "FROM pg_auth_members" in normalized and "m.grantor" in normalized:
+        if "FROM pg_auth_members" in normalized and "membership.grantor" in normalized:
             return FakeResult(self.memberships)
         raise AssertionError(f"unexpected role-boundary query: {normalized}")
 
@@ -67,7 +67,7 @@ class MigratorRoleGrantorBoundaryTests(unittest.TestCase):
         self.assertEqual(report["violations"], [])
         self.assertEqual(report["membership_grantor"], "neondb_owner")
         self.assertTrue(any(
-            "pg_auth_members" in query and "m.grantor" in query
+            "pg_auth_members" in query and "membership.grantor" in query
             for query, _ in connection.queries
         ))
 
