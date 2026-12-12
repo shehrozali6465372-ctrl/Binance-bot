@@ -86,6 +86,29 @@ class MigratorRoleGrantorBoundaryTests(unittest.TestCase):
             report["violations"],
         )
 
+    def test_rejects_migrator_membership_in_any_other_role(self):
+        memberships = [
+            (
+                "binance_publisher_migration_login",
+                "binance_publisher_migrator",
+                "neondb_owner",
+                False,
+                False,
+                True,
+            ),
+            (
+                "binance_publisher_migrator",
+                "cloud_admin",
+                "neondb_owner",
+                False,
+                False,
+                True,
+            ),
+        ]
+        report, _ = self.audit(memberships=memberships)
+        self.assertEqual(report["status"], "FAIL")
+        self.assertIn("MIGRATOR_ROLE_MUST_NOT_BE_MEMBER_OF_ANY_OTHER_ROLE", report["violations"])
+
     def test_rejects_migration_login_membership_in_any_other_role(self):
         memberships = [
             (
