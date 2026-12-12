@@ -21,3 +21,5 @@ agent.db
 *.jsonl.lock
 
 announcement-worker/node_modules/
+
+cloudflare/backup-scheduler/node_modules/
