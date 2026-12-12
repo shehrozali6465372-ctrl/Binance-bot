@@ -9581,3 +9581,36 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - GitHub branch metadata now confirms `main.protected=false`; repository rulesets list is empty. Blocker #21 is OPEN and needs an authorized repository administrator to configure required checks and safe review/release rules. The connected GitHub integration cannot write branch-protection settings.
 - Blocker #14 remains VERIFIED CLOSED for the disabled Render guard smoke only; #15 recovery remains intentionally disabled.
 - Production migrations, role/grant handoff, Render deployment, recovery activation, live provider/media calls, Square credential activation and publishing remain NOT PERFORMED. Overall production verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+# 2026-12-12 continuation — production acceptance and live-service verification
+
+## GitHub production database acceptance
+
+- The three repository Actions secret names are present: `POSTGRES_DSN`, `ANNOUNCEMENT_DATABASE_URL`, and `BINANCE_ANNOUNCEMENT_DATABASE_URL`. Presence was independently checked with GitHub CLI; encrypted values were not read or printed. Expected role mapping remains publisher app, announcement importer, and announcement worker respectively.
+- Repository variables were read-only verified: `BINANCE_AGENT_ENABLED=false` and `BINANCE_CMS_INGESTION_ENABLED=false`. Both remain disabled.
+- PR #62 current head `4992e565836cea3f03b86bb8e24c4c435d449d68` and PR #63 current head `c72a95d21f6e99d60e89126c605badc6e86ba3ac` are OPEN / UNMERGED. Codex code review completed on both exact heads and reported no major issues. Separate security-review requests were posted; no security-review receipt was available at this checkpoint.
+- Both PRs show `REVIEW_REQUIRED`; main requires one approving review, and no reviewer is currently requested. Do not self-approve or bypass branch protection.
+- `.github/workflows/production-db-connection-acceptance.yml` and `scripts/production_db_connection_acceptance.py` are on PR #63 only. The current default branch `main` at `5fd02674dedcbb4ab3fdcdcc133adac5253a20a1` does not contain this workflow; it is absent from the default-branch workflow list. Therefore no GitHub-hosted production DSN/TLS/role acceptance has yet been run. Do not dispatch publisher, ingestion, or other broad live workflows as a substitute.
+- PR #62 and PR #63 hosted validation on their current heads completed successfully: full Python suite 2,010 passed, 105 skipped, 0 failures; all four executable PR workflows passed. PR #63 focused production-acceptance tests passed 19/19. These are code/CI tests, not external production DB connectivity evidence.
+
+## Render CMS worker
+
+- Read-only Render inspection in workspace `tea-db8u854s728c73b3pr60` found service `binance-cms-announcement-worker` configured for `feature/binance-cms-announcement-worker`.
+- Current live deployment is `dep-dce80ptbedkc73eis3ag`, commit `4ee119dae58a965ff8bbf8fb15dca0697405af17`. Its history includes dependency-fix commit `f028ada`; the deployed package lock pins `ws@8.23.2`.
+- On an isolated detached worktree at the exact live commit, `npm ci` and `npm audit --omit=dev` reported zero vulnerabilities; Node tests reported 71 passed, 1 skipped, 0 failed. The live health endpoint returned HTTP 200 with `status=ok` and `ingestion=disabled`.
+- The service remains on Render Free. Do not treat it as an accepted always-on ingestion runtime; any future always-on use requires a suitable plan and separate approval.
+
+## Backups and recovery
+
+- Scheduled B2 backup run `48864149602` completed successfully on 2026-12-11; the latest object observed by the read-only freshness check was `binance_publisher_production-20261211T200029Z.dump.age`.
+- A manual, read-only freshness-monitor run `48953559727` on main commit `5fd02674dedcbb4ab3fdcdcc133adac5253a20a1` completed successfully. Its output reported the latest object age as 12.68 hours. This manual run does not count as a scheduled-monitor execution.
+- Latest scheduled freshness-monitor run observed: `48896369192` (2026-12-11 23:16:07 UTC, success). Latest scheduled watchdog run observed: `48918866309` (2026-12-12 02:23:24 UTC, success).
+- Existing `BACKBLAZE_BACKUP_SETUP.md` records a full independent restore of the 2026-12-06 latest backup into a disposable target, with matching schema fingerprints and selected row counts. That historical restore is PASS; the newer 2026-12-11 object has not yet been separately restored.
+- The B2 lifecycle rule was configured for `postgres/daily/` to hide after 14 days and delete hidden versions after one additional day. Actual expiry of an aged production backup has not been observed.
+- Current Neon read-only metadata: organization/project plan Free; production branch `br-damp-bird-bi3ouq70` is READY but unprotected; PITR history window is 21,600 seconds (6 hours); automatic snapshot schedule is empty. Owner-approved targets recorded in the backup runbook are RPO <= 1 hour and RTO <= 4 hours; neither has been measured/proven. Daily B2 backups alone do not satisfy the one-hour RPO.
+
+## Production disposition and next gates
+
+- Production publishing and CMS ingestion remain disabled. No production DB write, migration, role/grant change, secret mutation, or deployment was performed during this continuation.
+- Overall remains **NO-GO**. Next required gates: obtain one independent reviewer approval for PRs #62 and #63; merge only through protected-branch checks; then run PR #63's default-branch-only read-only acceptance for all three DB secrets and the synthetic Node-to-Python HMAC compatibility check. Separately restore the newest B2 object using the authorized offline AGE identity, measure RPO/RTO, observe real 14-day lifecycle expiry, and resolve Neon Free-plan resilience risk through an approved plan change or explicit risk acceptance.
+- Do not enable publishing, CMS ingestion, migrations, or production recovery until all applicable gates pass and the owner explicitly approves activation.
