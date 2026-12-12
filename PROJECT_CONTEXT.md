@@ -9712,3 +9712,18 @@ The production DB acceptance verifies CMS table ACLs and runtime roles; it is no
 7. Only after all gates pass, request explicit owner approval for each production activation: CMS ingestion, media recovery, backup fallback Cron, and Square publishing.
 
 Never infer production readiness from green CI alone. No publishing, CMS ingestion, media recovery, production migration, role/grant mutation, secret rotation, or production deployment is authorized by this checkpoint.
+
+
+## Additional cross-module production blockers — 2026-12-12
+
+The backup/Render/Cloudflare/CMS gates above are not the entire 21-module release checklist. The following older Module 9 and media-ticket findings remain open unless separately closed by newer evidence:
+
+- **Module 9 ingestion runtime is not deployed.** The four-chain worker launcher and aggregation runtime exist in source, but the selected Render workspace inventory contains no dedicated EVM/Bitcoin/Solana/XRPL ingestion runtime. The existing media-recovery Cron and CMS worker are not substitutes. The scheduled publisher workflow runs main.py and does not activate the four-chain ingestion workers.
+- **Module 9 source/mapping authority remains fail-closed.** OFFICIAL_PROJECT mappings require a durable, evidence-backed, revocable association registry. Owner-controlled mapping IDs, monitored account seeds, start-ledger positions and source-authority evidence must be supplied/approved; do not invent or infer these inputs.
+- **Module 9 deployment policy is not approved.** Shared Alchemy rate limiting requires all chain workers using the same account to share one bucket identity and method-cost fingerprint. XRPL request-rate controls require a shared egress bucket identity. Per-run request/time/concurrency limits, scratch-disk capacity, freshness/finality, backlog/recovery/retention/compaction and alert thresholds require explicit owner policy; CI tests are not live provider acceptance.
+- **Dedicated always-on runtime cost remains an owner gate.** The owner previously declined the smallest Render Background Worker at approximately $7/month. Do not create it, incur the charge, or substitute a Free Web Service/Cron Job. A dedicated Module 9 runtime cannot be marked ready until the owner changes this decision or approves another architecture.
+- **Media-ticket encryption key custody remains unresolved.** Production key source, key owner, independent recovery custodian, rotation/recovery process and secure backup are not accepted. Do not generate or install a production key, mutate Render secrets, or treat the CMS receipt HMAC keyring as the media-ticket encryption key. The current media-ticket cipher does not provide a complete multi-key decrypt/rotation lifecycle.
+- **Media recovery is not production accepted.** The read-only monitoring and recovery code is present, but no approved production key custody, always-on recovery operator, restore/restart drill, real Binance media PUT/poll acceptance, or CDN byte-authenticity acceptance has been demonstrated. Keep MEDIA_RECOVERY_ENABLED false.
+- **Square publishing and live Binance operations remain separate gates.** No live media upload, Square publication, or Binance posting was performed in this continuation. Do not infer publisher readiness from the read-only database acceptance or green CI.
+
+These items are additional release gates beyond the backup/restore, Render service reconciliation, Cloudflare scheduler deployment, CMS stream acceptance, and explicit activation approvals listed above. Overall project status remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
