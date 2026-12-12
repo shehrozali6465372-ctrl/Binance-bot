@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Read-only external-runner acceptance for the three production Neon runtime DSNs."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from urllib.parse import parse_qs, unquote, urlsplit
+
+EXPECTED_DATABASE = "binance_publisher_production"
+EXPECTED_HOST = "ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech"
+EXPECTED_ROLE_BY_SECRET = {
+    "POSTGRES_DSN": "binance_publisher_app",
+    "ANNOUNCEMENT_DATABASE_URL": "binance_announcement_importer_prod",
+    "BINANCE_ANNOUNCEMENT_DATABASE_URL": "binance_announcement_worker",
+}
+# Explicit per-secret targets prevent an implicit assumption that all runtime
+# roles share one endpoint. The 2026-12-11 production bootstrap consolidated
+# the publisher and CMS ledgers into this production-only database.
+EXPECTED_TARGET_BY_SECRET = {
+    "POSTGRES_DSN": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
+    "ANNOUNCEMENT_DATABASE_URL": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
+    "BINANCE_ANNOUNCEMENT_DATABASE_URL": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
+}
+TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+SEQUENCE_PRIVILEGES = ("USAGE", "SELECT", "UPDATE")
+CMS_EVENTS = "binance_announcement_events"
+CMS_RECEIPTS = "binance_announcement_receipt_observations"
+CMS_WORKER_STATE = "binance_announcement_worker_state"
+CMS_EVENT_SEQUENCE = "binance_announcement_events_id_seq"
+EXPECTED_RELATION_OWNER = "binance_publisher_migrator"
+
+
+def validate_dsn_metadata(secret_name: str, dsn: str) -> dict[str, str]:
+    """Validate only non-secret DSN metadata; never include credentials in errors/results."""
+    expected_role = EXPECTED_ROLE_BY_SECRET.get(secret_name)
+    expected_target = EXPECTED_TARGET_BY_SECRET.get(secret_name)
+    if expected_role is None or expected_target is None or not isinstance(dsn, str) or not dsn.strip():
+        raise ValueError("required production PostgreSQL DSN is missing")
+    try:
+        parsed = urlsplit(dsn.strip())
+        query = parse_qs(parsed.query, keep_blank_values=True, strict_parsing=True)
+        username = unquote(parsed.username or "")
+        database = unquote(parsed.path.lstrip("/"))
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except Exception:
+        raise ValueError("production PostgreSQL DSN metadata is malformed") from None
+    if parsed.scheme not in {"postgres", "postgresql"} or parsed.fragment:
+        raise ValueError("production DSN must be a PostgreSQL URL without fragments")
+    if (username != expected_role or database != expected_target["database"]
+            or host != expected_target["host"]):
+        raise ValueError("production DSN role, database, or direct host does not match its approved target")
+    if port not in {None, 5432}:
+        raise ValueError("production DSN must use the standard PostgreSQL port")
+    # libpq URI query parameters override authority components. Reject all
+    # identity/routing aliases so the validated authority is the one used.
+    routing_or_identity_keys = {"host", "port", "hostaddr", "service", "user", "dbname"}
+    query_keys = {name.lower() for name in query}
+    allowed_query_keys = {"sslmode", "channel_binding"}
+    if ("-pooler" in host
+            or routing_or_identity_keys.intersection(query_keys)
+            or query_keys - allowed_query_keys):
+        raise ValueError("production DSN contains an unapproved routing, identity, or connection override")
+    if query.get("sslmode") != ["verify-full"]:
+        raise ValueError("production DSN must require sslmode=verify-full")
+    if query.get("channel_binding") != ["require"]:
+        raise ValueError("production DSN must require channel_binding=require")
+    return {
+        "secret_name": secret_name,
+        "role": expected_role,
+        "database": database,
+        "host": host,
+        "sslmode": "verify-full",
+        "channel_binding": "require",
+    }
+
+
+def role_security_violations(snapshot: dict) -> list[str]:
+    violations = []
+    if not snapshot.get("can_login"):
+        violations.append("runtime role cannot LOGIN")
+    for field in ("superuser", "createdb", "createrole", "replication", "bypassrls"):
+        if snapshot.get(field):
+            violations.append(f"runtime role has elevated attribute: {field}")
+    if not snapshot.get("schema_usage"):
+        violations.append("runtime role lacks public schema USAGE")
+    if snapshot.get("schema_create"):
+        violations.append("runtime role has public schema CREATE")
+    for membership in snapshot.get("role_memberships", []):
+        role_name = membership.get("role", "unknown") if isinstance(membership, dict) else str(membership)
+        violations.append(f"runtime role has unexpected role membership: {role_name}")
+    if snapshot.get("owns_relations"):
+        violations.append("runtime role ownership of public tables or sequences is forbidden")
+    return violations
+
+
+def cms_privilege_violations(role: str, snapshot: dict) -> list[str]:
+    if role == "binance_announcement_importer_prod":
+        expected_tables = {
+            CMS_EVENTS: {"SELECT"},
+            CMS_RECEIPTS: {"SELECT"},
+        }
+        # Importer receives table-level SELECT on the complete two CMS ledgers;
+        # column grants are therefore not a separate boundary for this role.
+        expected_columns = None
+        expected_sequences = {}
+    elif role == "binance_announcement_worker":
+        expected_tables = {
+            CMS_EVENTS: {"INSERT"},
+            CMS_RECEIPTS: {"INSERT"},
+            CMS_WORKER_STATE: {"SELECT", "INSERT", "UPDATE"},
+        }
+        expected_columns = {
+            CMS_EVENTS: {"id", "content_hash", "source_id", "observed_at"},
+            CMS_RECEIPTS: {"content_hash", "observation_id"},
+        }
+        expected_sequences = {CMS_EVENT_SEQUENCE: {"USAGE"}}
+    else:
+        return ["CMS privilege policy does not recognize this runtime role"]
+
+    violations = []
+    actual_tables = snapshot.get("tables", {})
+    for name in set(expected_tables) | set(actual_tables):
+        actual = set(actual_tables.get(name, set()))
+        expected = set(expected_tables.get(name, set()))
+        if actual != expected:
+            violations.append(f"CMS table privilege mismatch: {name}")
+    actual_columns = snapshot.get("columns", {})
+    if expected_columns is not None:
+        for name in set(expected_columns) | set(actual_columns):
+            actual = set(actual_columns.get(name, set()))
+            expected = set(expected_columns.get(name, set()))
+            if actual != expected:
+                violations.append(f"CMS column SELECT mismatch: {name}")
+    actual_sequences = snapshot.get("sequences", {})
+    for name in set(expected_sequences) | set(actual_sequences):
+        actual = set(actual_sequences.get(name, set()))
+        expected = set(expected_sequences.get(name, set()))
+        if actual != expected:
+            violations.append(f"CMS sequence privilege mismatch: {name}")
+    return violations
+
+
+def cms_receipt_verification_errors(keyring: dict, trusted_ids: set, active_id: str) -> list[str]:
+    """Check Node signer and importer verifier share a provisioned active key, without exposing it."""
+    errors = []
+    if not keyring:
+        errors.append("CMS receipt keyring is empty")
+    if not active_id or active_id not in keyring:
+        errors.append("CMS active receipt key is absent from the keyring")
+    if active_id not in trusted_ids:
+        errors.append("CMS active receipt key is not trusted by the importer")
+    if not trusted_ids.issubset(keyring):
+        errors.append("CMS trusted receipt IDs include unprovisioned keys")
+    for key_id, key in keyring.items():
+        if not isinstance(key_id, str) or not key_id or not isinstance(key, bytes) or len(key) < 32:
+            errors.append("CMS receipt keyring contains an invalid key entry")
+            break
+    return errors
+
+
+def publisher_privilege_violations(snapshot: dict) -> list[str]:
+    """Compare the publisher role to the repository's checked-in exact ACL contract."""
+    from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, AUDIT_TABLES, REQUIRED_TABLE_PRIVILEGES
+
+    violations = []
+    actual_tables = snapshot.get("tables", {})
+    for name in set(AUDIT_TABLES) | set(actual_tables):
+        actual = set(actual_tables.get(name, set()))
+        expected = set(REQUIRED_TABLE_PRIVILEGES.get(name, set()))
+        if actual != expected:
+            violations.append(f"publisher table privilege mismatch: {name}")
+    actual_sequences = snapshot.get("sequences", {})
+    expected_sequences = {name: {"SELECT", "USAGE"} for name in AUDIT_SEQUENCES}
+    for name in set(expected_sequences) | set(actual_sequences):
+        actual = set(actual_sequences.get(name, set()))
+        expected = set(expected_sequences.get(name, set()))
+        if actual != expected:
+            violations.append(f"publisher sequence privilege mismatch: {name}")
+    return violations
+
+
+def column_privilege_violations(role: str, actual: dict[str, dict[str, set[str]]]) -> list[str]:
+    """Require an exact column ACL allowlist across every public relation."""
+    if role == "binance_announcement_worker":
+        expected = {
+            CMS_EVENTS: {
+                "id": {"SELECT"}, "content_hash": {"SELECT"},
+                "source_id": {"SELECT"}, "observed_at": {"SELECT"},
+            },
+            CMS_RECEIPTS: {
+                "content_hash": {"SELECT"}, "observation_id": {"SELECT"},
+            },
+        }
+    elif role in {"binance_publisher_app", "binance_announcement_importer_prod"}:
+        expected = {}
+    else:
+        return ["column privilege policy does not recognize this runtime role"]
+
+    violations = []
+    for relation in set(expected) | set(actual):
+        actual_columns = actual.get(relation, {})
+        expected_columns = expected.get(relation, {})
+        for column in set(expected_columns) | set(actual_columns):
+            actual_privileges = set(actual_columns.get(column, set()))
+            expected_privileges = set(expected_columns.get(column, set()))
+            if actual_privileges != expected_privileges:
+                violations.append(f"column privilege mismatch: {relation}.{column}")
+    return violations
+
+
+def relation_ownership_violations(snapshot: dict) -> list[str]:
+    """Require every public table and sequence to remain owned by the migrator role."""
+    owners = snapshot.get("owners", {})
+    if not owners:
+        return ["public relation ownership inventory is empty"]
+    return [
+        f"public relation owner mismatch: {name}"
+        for name, owner in sorted(owners.items())
+        if owner != EXPECTED_RELATION_OWNER
+    ]
+
+
+def runtime_membership_query() -> str:
+    """Inventory every direct/indirect membership, including SET-only groups."""
+    return """SELECT r.rolname,
+              pg_has_role(current_user, r.oid, 'USAGE') AS privileges_inherited,
+              pg_has_role(current_user, r.oid, 'SET') AS can_set_role
+       FROM pg_roles r
+       WHERE r.rolname <> current_user
+         AND pg_has_role(current_user, r.oid, 'MEMBER')
+       ORDER BY r.rolname"""
+
+
+def _collect_relation_privileges(connection, role: str) -> dict:
+    table_rows = connection.execute(
+        """SELECT c.relname, p.privilege_type
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p(privilege_type)
+           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f')
+             AND has_table_privilege(%s, c.oid, p.privilege_type)
+           ORDER BY c.relname, p.privilege_type""",
+        (role,),
+    ).fetchall()
+    sequence_rows = connection.execute(
+        """SELECT c.relname, p.privilege_type
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           CROSS JOIN unnest(ARRAY['USAGE','SELECT','UPDATE']) AS p(privilege_type)
+           WHERE n.nspname = 'public' AND c.relkind = 'S'
+             AND has_sequence_privilege(%s, c.oid, p.privilege_type)
+           ORDER BY c.relname, p.privilege_type""",
+        (role,),
+    ).fetchall()
+    tables: dict[str, set[str]] = {}
+    sequences: dict[str, set[str]] = {}
+    for name, privilege in table_rows:
+        tables.setdefault(name, set()).add(privilege)
+    for name, privilege in sequence_rows:
+        sequences.setdefault(name, set()).add(privilege)
+    return {"tables": tables, "sequences": sequences}
+
+
+def _collect_relation_owners(connection) -> dict[str, str]:
+    rows = connection.execute(
+        """SELECT c.relname, pg_get_userbyid(c.relowner)
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f','S')
+           ORDER BY c.relname"""
+    ).fetchall()
+    return {name: owner for name, owner in rows}
+
+
+def _collect_column_privileges(connection, role: str) -> dict[str, dict[str, set[str]]]:
+    """Collect explicit column ACLs, including PUBLIC and inherited role grants."""
+    rows = connection.execute(
+        """SELECT c.relname, a.attname, acl.privilege_type, acl.is_grantable
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_attribute a ON a.attrelid = c.oid
+           CROSS JOIN LATERAL aclexplode(a.attacl) AS acl
+           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f')
+             AND a.attnum > 0 AND NOT a.attisdropped
+             AND CASE WHEN acl.grantee = 0 THEN true
+                      ELSE pg_has_role(%s, acl.grantee, 'USAGE') END
+           ORDER BY c.relname, a.attnum, acl.privilege_type""",
+        (role,),
+    ).fetchall()
+    privileges: dict[str, dict[str, set[str]]] = {}
+    for relation, column, privilege, is_grantable in rows:
+        recorded_privilege = f"{privilege}:GRANT_OPTION" if is_grantable else privilege
+        privileges.setdefault(relation, {}).setdefault(column, set()).add(recorded_privilege)
+    return privileges
+
+
+def _collect_cms_column_privileges(connection, role: str) -> dict[str, set[str]]:
+    rows = connection.execute(
+        """SELECT c.relname, a.attname
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           JOIN pg_attribute a ON a.attrelid = c.oid
+           WHERE n.nspname = 'public' AND c.relkind IN ('r','p')
+             AND c.relname = ANY(%s) AND a.attnum > 0 AND NOT a.attisdropped
+             AND has_column_privilege(%s, c.oid, a.attnum, 'SELECT')
+           ORDER BY c.relname, a.attnum""",
+        ([CMS_EVENTS, CMS_RECEIPTS], role),
+    ).fetchall()
+    columns: dict[str, set[str]] = {}
+    for name, column in rows:
+        columns.setdefault(name, set()).add(column)
+    return columns
+
+
+def audit_connection(secret_name: str, dsn: str) -> dict:
+    metadata = validate_dsn_metadata(secret_name, dsn)
+    import psycopg
+
+    connection = psycopg.connect(
+        dsn,
+        connect_timeout=15,
+        options="-c default_transaction_read_only=on",
+        application_name="binance_production_db_connection_acceptance",
+    )
+    try:
+        connection.execute("SET TRANSACTION READ ONLY")
+        identity = connection.execute(
+            """SELECT current_database(), current_user, current_schema(),
+                      current_setting('transaction_read_only'),
+                      COALESCE(s.ssl, false), s.version, s.cipher
+               FROM (SELECT 1) AS anchor
+               LEFT JOIN pg_stat_ssl s ON s.pid = pg_backend_pid()"""
+        ).fetchone()
+        database, role, schema, read_only, server_ssl, tls_version, tls_cipher = identity
+        role_row = connection.execute(
+            """SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole,
+                      rolreplication, rolbypassrls
+               FROM pg_roles WHERE rolname = current_user"""
+        ).fetchone()
+        schema_row = connection.execute(
+            """SELECT has_schema_privilege(current_user, 'public', 'USAGE'),
+                      has_schema_privilege(current_user, 'public', 'CREATE')"""
+        ).fetchone()
+        memberships = connection.execute(runtime_membership_query()).fetchall()
+        relation_owners = _collect_relation_owners(connection)
+        owns_relations = role in relation_owners.values()
+        if role_row is None:
+            raise RuntimeError("connected runtime role is absent from pg_roles")
+        role_snapshot = {
+            "can_login": bool(role_row[0]), "superuser": bool(role_row[1]),
+            "createdb": bool(role_row[2]), "createrole": bool(role_row[3]),
+            "replication": bool(role_row[4]), "bypassrls": bool(role_row[5]),
+            "schema_usage": bool(schema_row[0]), "schema_create": bool(schema_row[1]),
+            "role_memberships": [
+                {"role": row[0], "usage": bool(row[1]), "set": bool(row[2])}
+                for row in memberships
+            ],
+            "owns_relations": bool(owns_relations),
+        }
+        violations = []
+        if database != metadata["database"] or role != metadata["role"] or schema != "public":
+            violations.append("connected database, role, or schema identity mismatch")
+        if read_only != "on":
+            violations.append("connection transaction is not read-only")
+        if not bool(connection.pgconn.ssl_in_use) or not bool(server_ssl):
+            violations.append("verified TLS is not active on both client and server")
+        if not tls_version or not tls_cipher:
+            violations.append("server TLS protocol/cipher evidence is unavailable")
+        violations.extend(role_security_violations(role_snapshot))
+
+        relation_snapshot = _collect_relation_privileges(connection, role)
+        relation_snapshot["column_privileges"] = _collect_column_privileges(connection, role)
+        violations.extend(column_privilege_violations(
+            role, relation_snapshot["column_privileges"]
+        ))
+        violations.extend(relation_ownership_violations({"owners": relation_owners}))
+        if role == "binance_publisher_app":
+            violations.extend(publisher_privilege_violations(relation_snapshot))
+        else:
+            if role == "binance_announcement_worker":
+                relation_snapshot["columns"] = _collect_cms_column_privileges(connection, role)
+            violations.extend(cms_privilege_violations(role, relation_snapshot))
+
+        return {
+            **metadata,
+            "status": "PASS" if not violations else "FAIL",
+            "client_tls_active": bool(connection.pgconn.ssl_in_use),
+            "server_tls_active": bool(server_ssl),
+            "tls_version": tls_version,
+            "tls_cipher": tls_cipher,
+            "read_only_transaction": read_only == "on",
+            "role_security": role_snapshot,
+            "table_count_with_grants": len(relation_snapshot.get("tables", {})),
+            "sequence_count_with_grants": len(relation_snapshot.get("sequences", {})),
+            "public_relation_count": len(relation_owners),
+            "public_relation_owner": EXPECTED_RELATION_OWNER,
+            "violations": violations,
+        }
+    finally:
+        connection.close()
+
+
+def main() -> int:
+    reports = []
+    for secret_name in EXPECTED_ROLE_BY_SECRET:
+        dsn = os.environ.get(secret_name, "")
+        if not dsn.strip():
+            reports.append({"secret_name": secret_name, "status": "FAIL", "error": "required secret is missing"})
+            continue
+        try:
+            report = audit_connection(secret_name, dsn)
+        except Exception as exc:
+            # Driver exceptions can include connection details; emit only the class.
+            report = {"secret_name": secret_name, "status": "FAIL", "error_type": type(exc).__name__,
+                      "error": "connection or acceptance check failed; details redacted"}
+        reports.append(report)
+    print(json.dumps({"mode": "READ_ONLY_PRODUCTION_DB_ACCEPTANCE", "results": reports}, indent=2, sort_keys=True))
+    return 0 if all(item["status"] == "PASS" for item in reports) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
