@@ -111,6 +111,26 @@ class BackupWorkflowHealthTests(unittest.TestCase):
         result = evaluate_latest_run([self.run_record()], now=self.now, max_age_hours=30)
         self.assertTrue(result["healthy"])
 
+    def test_requested_waiting_and_pending_workflow_runs_are_healthy_in_flight_states(self):
+        for status in ("requested", "waiting", "pending"):
+            with self.subTest(status=status):
+                result = evaluate_latest_run(
+                    [self.run_record(status=status, conclusion=None)],
+                    now=self.now,
+                    max_age_hours=30,
+                )
+                self.assertTrue(result["healthy"], result["reason"])
+                self.assertIn("in-flight", result["reason"])
+
+    def test_unknown_workflow_run_status_fails_closed(self):
+        result = evaluate_latest_run(
+            [self.run_record(status="unexpected_status", conclusion=None)],
+            now=self.now,
+            max_age_hours=30,
+        )
+        self.assertFalse(result["healthy"])
+        self.assertIn("unknown workflow run status", result["reason"])
+
     def test_recent_in_progress_run_is_not_reported_as_failed(self):
         result = evaluate_latest_run(
             [self.run_record(status="in_progress", conclusion=None)],
@@ -164,9 +184,9 @@ class BackupWorkflowScheduleCoverageTests(unittest.TestCase):
 
         now = datetime(2026, 12, 7, 21, 37, tzinfo=timezone.utc)
         workflows = [
-            {"id": 441503108, "path": ".github/workflows/daily-database-backup.yml"},
-            {"id": 442927671, "path": ".github/workflows/monitor-database-backup-freshness.yml"},
-            {"id": 443455756, "path": ".github/workflows/backup-workflow-health-alert.yml"},
+            {"id": 441503108, "path": ".github/workflows/daily-database-backup.yml", "state": "active"},
+            {"id": 442927671, "path": ".github/workflows/monitor-database-backup-freshness.yml", "state": "active"},
+            {"id": 443455756, "path": ".github/workflows/backup-workflow-health-alert.yml", "state": "active"},
         ]
         responses = {
             "workflows": {"workflows": workflows},
@@ -262,9 +282,9 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
 
         now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
         workflows = [
-            {"id": 1, "path": ".github/workflows/daily-database-backup.yml"},
-            {"id": 2, "path": ".github/workflows/monitor-database-backup-freshness.yml"},
-            {"id": 3, "path": ".github/workflows/backup-workflow-health-alert.yml"},
+            {"id": 1, "path": ".github/workflows/daily-database-backup.yml", "state": "active"},
+            {"id": 2, "path": ".github/workflows/monitor-database-backup-freshness.yml", "state": "active"},
+            {"id": 3, "path": ".github/workflows/backup-workflow-health-alert.yml", "state": "active"},
         ]
         def record(created_at):
             return {"created_at": created_at, "status": "completed", "conclusion": "success", "html_url": "https://example.test/run"}
@@ -285,6 +305,30 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
             results = collect_health("owner/repo", "token", "https://api.github.com", now=now)
         self.assertEqual(len(results), 3)
         self.assertTrue(all(item["healthy"] for item in results))
+
+    def test_disabled_workflow_is_unhealthy_even_with_a_recent_success(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_health
+
+        workflow = {
+            "id": 1,
+            "path": ".github/workflows/daily-database-backup.yml",
+            "state": "disabled_manually",
+        }
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [workflow]}
+            if "/1/runs?" in url:
+                return {"workflow_runs": [self_run("2026-12-09T11:30:00Z")]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get):
+            result = collect_health("owner/repo", "token", "https://api.github.com", now=now)[0]
+
+        self.assertFalse(result["healthy"])
+        self.assertIn("workflow is not active", result["reason"])
 
     def test_successful_run_outside_cron_slot_is_healthy_within_age_limit(self):
         now = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)

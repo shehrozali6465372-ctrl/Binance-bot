@@ -1,0 +1,672 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { BackupDispatchLock, runBackupFallback } from "../src/index.js";
+
+const scheduledTime = Date.parse("2026-12-08T22:00:00.000Z");
+const env = {
+  GITHUB_TOKEN: "test-token",
+  GITHUB_OWNER: "owner",
+  GITHUB_REPO: "repo",
+  GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+  GITHUB_DEFAULT_BRANCH: "main",
+  BACKUP_DISPATCH_LOCK: {
+    idFromName: (name) => name,
+    get: (id) => ({
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (id === "active-backup-slot" && path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
+        if (id === "active-backup-slot" && path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
+        return new Response(null, { status: 204 });
+      },
+    }),
+  },
+};
+
+let syntheticRunId = 10000;
+
+function jsonResponse(payload, status = 200, headers = {}) {
+  const body = { ...payload };
+  if (Array.isArray(body.workflow_runs)) {
+    body.workflow_runs = body.workflow_runs.map((run) => ({ id: ++syntheticRunId, ...run }));
+  }
+  if (!Object.hasOwn(body, "total_count") && Array.isArray(body.workflow_runs)) {
+    body.total_count = body.workflow_runs.length;
+  }
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+test("durable dispatch lock atomically rejects duplicate claims and records observed runs", async () => {
+  const values = new Map();
+  const state = {
+    storage: {
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      transaction: async (callback) => callback({
+        get: async (key) => values.get(key),
+        put: async (key, value) => values.set(key, value),
+        delete: async (key) => values.delete(key),
+      }),
+    },
+  };
+  const lock = new BackupDispatchLock(state);
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 204);
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 409);
+  assert.equal((await lock.fetch(new Request("https://lock/complete", { method: "POST" }))).status, 204);
+  assert.equal(values.get("dispatch").status, "observed");
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 409);
+
+  const activated = await lock.fetch(new Request("https://lock/activate", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slot: "2026-12-08T03:30:00.000Z" }),
+  }));
+  assert.deepEqual(await activated.json(), { active_slot: "2026-12-08T03:30:00.000Z", completed: false });
+  const completed = await lock.fetch(new Request("https://lock/complete-active", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slot: "2026-12-08T03:30:00.000Z" }),
+  }));
+  assert.equal(completed.status, 204);
+  const stateAfterCompletion = await lock.fetch(new Request("https://lock/active", { method: "GET" }));
+  assert.deepEqual(await stateAfterCompletion.json(), {
+    active_slot: null, last_completed_slot: "2026-12-08T03:30:00.000Z",
+  });
+  const duplicateActivation = await lock.fetch(new Request("https://lock/activate", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slot: "2026-12-08T03:30:00.000Z" }),
+  }));
+  assert.deepEqual(await duplicateActivation.json(), { active_slot: null, completed: true });
+});
+
+test("dispatches fallback only when the scheduled backup is absent after grace", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (init.method === "POST") return new Response(null, { status: 204 });
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].url, /actions\/workflows\/441503108\/runs\?branch=main/);
+  assert.match(calls[1].url, /actions\/workflows\/441503108\/dispatches$/);
+  assert.deepEqual(JSON.parse(calls[1].init.body), { ref: "main" });
+  assert.equal(calls[1].init.headers.Authorization, "Bearer test-token");
+});
+
+test("does not dispatch the same slot twice while an accepted dispatch is not yet visible", async () => {
+  let claimed = false;
+  let dispatches = 0;
+  const lock = {
+    idFromName: (name) => name,
+    get: () => ({
+      fetch: async (request) => {
+        const path = new URL(typeof request === "string" ? request : request.url).pathname;
+        if (path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
+        if (path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
+        if (path === "/claim") {
+          if (claimed) return new Response(null, { status: 409 });
+          claimed = true;
+          return new Response(null, { status: 200 });
+        }
+        return new Response(null, { status: 200 });
+      },
+    }),
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: lock };
+  const fetchImpl = async (_url, init = {}) => {
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+  const first = await runBackupFallback({ env: guardedEnv, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl });
+  const second = await runBackupFallback({ env: guardedEnv, scheduledTime, now: Date.parse("2026-12-08T22:15:00.000Z"), fetchImpl });
+  assert.equal(first.action, "dispatched");
+  assert.equal(second.action, "dispatch_pending");
+  assert.equal(dispatches, 1);
+});
+
+test("keeps checking the previous UTC backup slot after midnight until it is observed or dispatched", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (init.method === "POST") return new Response(null, { status: 204 });
+    return jsonResponse({ workflow_runs: [] });
+  };
+  const result = await runBackupFallback({
+    env,
+    scheduledTime: Date.parse("2026-12-09T00:15:00.000Z"),
+    now: Date.parse("2026-12-09T00:15:00.000Z"),
+    fetchImpl,
+  });
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.match(calls[0].url, /created=2026-12-08T03%3A30%3A00\.000Z/);
+  assert.match(calls[1].url, /actions\/workflows\/441503108\/dispatches$/);
+});
+
+test("retains an overdue backup slot across midnight when GitHub history is temporarily unavailable", async () => {
+  const active = new Map();
+  const dispatches = [];
+  const activeState = {
+    storage: {
+      get: async (key) => active.get(key),
+      put: async (key, value) => active.set(key, value),
+      transaction: async (callback) => callback({
+        get: async (key) => active.get(key),
+        put: async (key, value) => active.set(key, value),
+        delete: async (key) => active.delete(key),
+      }),
+    },
+  };
+  const activeObject = new BackupDispatchLock(activeState);
+  const lockBySlot = new Map();
+  const durable = {
+    idFromName: (name) => name,
+    get: (id) => id === "active-backup-slot" ? activeObject : {
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/claim") {
+          if (lockBySlot.has(id)) return new Response(null, { status: 409 });
+          lockBySlot.set(id, "pending");
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 204 });
+      },
+    },
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: durable };
+  await assert.rejects(runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T00:15:00.000Z"),
+    now: Date.parse("2026-12-09T00:15:00.000Z"),
+    fetchImpl: async () => { throw new Error("temporary GitHub API outage"); },
+  }), /temporary GitHub API outage/);
+  assert.equal(active.get("active_slot"), "2026-12-08T03:30:00.000Z");
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T04:00:00.000Z"),
+    now: Date.parse("2026-12-09T04:00:00.000Z"),
+    fetchImpl: async (url, init = {}) => {
+      if (init.method === "POST") { dispatches.push(String(url)); return new Response(null, { status: 204 }); }
+      return jsonResponse({ workflow_runs: [] });
+    },
+  });
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.equal(dispatches.length, 1);
+});
+
+test("does not dispatch before the 18-hour delayed-schedule grace period expires", async () => {
+  let calls = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T21:29:59.000Z"),
+    fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
+  });
+
+  assert.equal(result.action, "not_due");
+  assert.equal(calls, 0);
+});
+
+
+test("does not dispatch during the observed delayed primary-workflow window", async () => {
+  let calls = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T15:30:00.000Z"),
+    fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
+  });
+
+  assert.equal(result.action, "not_due");
+  assert.equal(calls, 0);
+});
+
+test("does not dispatch when the scheduled workflow already started", async () => {
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") dispatches += 1;
+      return jsonResponse({
+        workflow_runs: [{
+          event: "schedule",
+          head_branch: "main",
+          created_at: "2026-12-08T03:30:10Z",
+          status: "in_progress",
+          conclusion: null,
+        }],
+      });
+    },
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(dispatches, 0);
+});
+
+test("does not automatically retry a backup that started but failed", async () => {
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") dispatches += 1;
+      return jsonResponse({
+        workflow_runs: [{
+          event: "schedule",
+          head_branch: "main",
+          created_at: "2026-12-08T03:31:00Z",
+          status: "completed",
+          conclusion: "failure",
+        }],
+      });
+    },
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(dispatches, 0);
+});
+
+test("ignores runs from another branch and older runs before dispatching", async () => {
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({
+        workflow_runs: [
+          { head_branch: "feature", created_at: "2026-12-08T03:35:00Z" },
+          { head_branch: "main", created_at: "2026-12-07T03:30:00Z" },
+        ],
+      });
+    },
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(dispatches, 1);
+});
+
+test("fails closed when GitHub run history cannot be verified", async () => {
+  let dispatches = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async (_url, init = {}) => {
+        if (init.method === "POST") dispatches += 1;
+        return jsonResponse({ message: "forbidden" }, 403);
+      },
+    }),
+    /GitHub API request failed with status 403/,
+  );
+  assert.equal(dispatches, 0);
+});
+
+test("fails closed when GitHub returns malformed run history", async () => {
+  let dispatches = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async (_url, init = {}) => {
+        if (init.method === "POST") dispatches += 1;
+        return jsonResponse({ workflow_runs: "unexpected" });
+      },
+    }),
+    /GitHub workflow run history response is invalid/,
+  );
+  assert.equal(dispatches, 0);
+});
+
+test("durable dispatch lock releases only a pending rejected dispatch claim", async () => {
+  const values = new Map();
+  const state = { storage: {
+    get: async (key) => values.get(key),
+    put: async (key, value) => values.set(key, value),
+    transaction: async (callback) => callback({
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      delete: async (key) => values.delete(key),
+    }),
+  } };
+  const lock = new BackupDispatchLock(state);
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 204);
+  assert.equal((await lock.fetch(new Request("https://lock/release", { method: "POST" }))).status, 204);
+  assert.equal(values.has("dispatch"), false);
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 204);
+  assert.equal((await lock.fetch(new Request("https://lock/complete", { method: "POST" }))).status, 204);
+  assert.equal((await lock.fetch(new Request("https://lock/release", { method: "POST" }))).status, 409);
+  assert.equal(values.get("dispatch").status, "observed");
+});
+
+test("releases a durable dispatch claim after definitive 4xx rejection so a later check can retry", async () => {
+  const makeState = () => {
+    const values = new Map();
+    return { values, state: { storage: {
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      transaction: async (callback) => callback({
+        get: async (key) => values.get(key),
+        put: async (key, value) => values.set(key, value),
+        delete: async (key) => values.delete(key),
+      }),
+    } } };
+  };
+  const active = makeState();
+  const slot = makeState();
+  const activeObject = new BackupDispatchLock(active.state);
+  const slotObject = new BackupDispatchLock(slot.state);
+  const durable = {
+    idFromName: (name) => name,
+    get: (id) => id === "active-backup-slot" ? activeObject : slotObject,
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: durable };
+  let dispatchAttempts = 0;
+  const fetchImpl = async (_url, init = {}) => {
+    if (init.method === "POST") {
+      dispatchAttempts += 1;
+      return new Response(null, { status: dispatchAttempts === 1 ? 403 : 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  await assert.rejects(runBackupFallback({
+    env: guardedEnv, scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl,
+  }), /GitHub API request failed with status 403/);
+  assert.equal(slot.values.has("dispatch"), false);
+
+  const retried = await runBackupFallback({
+    env: guardedEnv, scheduledTime,
+    now: Date.parse("2026-12-08T22:15:00.000Z"), fetchImpl,
+  });
+  assert.equal(retried.action, "dispatched");
+  assert.equal(dispatchAttempts, 2);
+  assert.equal(slot.values.get("dispatch").status, "accepted");
+});
+
+test("keeps a dispatch claim after an uncertain GitHub 5xx response", async () => {
+  const values = new Map();
+  const state = { storage: {
+    get: async (key) => values.get(key),
+    put: async (key, value) => values.set(key, value),
+    transaction: async (callback) => callback({
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      delete: async (key) => values.delete(key),
+    }),
+  } };
+  const activeState = { storage: {
+    get: async (key) => values.get("active:" + key),
+    put: async (key, value) => values.set("active:" + key, value),
+    transaction: async (callback) => callback({
+      get: async (key) => values.get("active:" + key),
+      put: async (key, value) => values.set("active:" + key, value),
+      delete: async (key) => values.delete("active:" + key),
+    }),
+  } };
+  const activeObject = new BackupDispatchLock(activeState);
+  const slotObject = new BackupDispatchLock(state);
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: {
+    idFromName: (name) => name,
+    get: (id) => id === "active-backup-slot" ? activeObject : slotObject,
+  } };
+  await assert.rejects(runBackupFallback({
+    env: guardedEnv, scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => init.method === "POST"
+      ? new Response(null, { status: 503 })
+      : jsonResponse({ workflow_runs: [] }),
+  }), /GitHub API request failed with status 503/);
+  assert.equal(values.get("dispatch").status, "pending");
+});
+
+test("does not report dispatch success when GitHub rejects workflow dispatch", async () => {
+  let calls = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async (_url, init = {}) => {
+        calls += 1;
+        if (init.method === "POST") return jsonResponse({ message: "forbidden" }, 403);
+        return jsonResponse({ workflow_runs: [] });
+      },
+    }),
+    /GitHub API request failed with status 403/,
+  );
+  assert.equal(calls, 2);
+});
+
+test("rejects missing scheduler credentials without making network calls", async () => {
+  let calls = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env: { ...env, GITHUB_TOKEN: "" },
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
+    }),
+    /GITHUB_TOKEN is required/,
+  );
+  assert.equal(calls, 0);
+});
+
+test("checks every paginated run-history page before dispatching", async () => {
+  let dispatches = 0;
+  let historyPages = 0;
+  const fetchImpl = async (_url, init = {}) => {
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    historyPages += 1;
+    if (historyPages === 1) {
+      return jsonResponse({ workflow_runs: [] }, 200, {
+        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&created=2026-12-08T03%3A30%3A00.000Z..2026-12-08T22%3A00%3A00.000Z&per_page=100&page=2>; rel="next"',
+      });
+    }
+    return jsonResponse({ workflow_runs: [{ head_branch: "main", created_at: "2026-12-08T03:30:10Z" }] });
+  };
+  const result = await runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl });
+  assert.equal(result.action, "already_started");
+  assert.equal(historyPages, 2);
+  assert.equal(dispatches, 0);
+});
+
+test("fails closed when pagination points outside the configured GitHub API origin", async () => {
+  let dispatches = 0;
+  await assert.rejects(runBackupFallback({
+    env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") { dispatches += 1; return new Response(null, { status: 204 }); }
+      return jsonResponse({ workflow_runs: [] }, 200, {
+        link: '<https://attacker.invalid/steal-token>; rel="next"',
+      });
+    },
+  }), /pagination URL is outside the configured GitHub workflow-runs endpoint/);
+  assert.equal(dispatches, 0);
+});
+
+
+test("rejects an untrusted GitHub API origin before sending the token", async () => {
+  let calls = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env: { ...env, GITHUB_API_URL: "https://attacker.invalid" },
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async () => { calls += 1; return jsonResponse({ workflow_runs: [] }); },
+    }),
+    /GITHUB_API_URL must use the official GitHub API origin/,
+  );
+  assert.equal(calls, 0);
+});
+
+test("fails closed when GitHub reports more than 1,000 matching runs", async () => {
+  let dispatches = 0;
+  await assert.rejects(runBackupFallback({
+    env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ total_count: 1001, workflow_runs: [] });
+    },
+  }), /GitHub workflow run history exceeds the 1,000-result API limit/);
+  assert.equal(dispatches, 0);
+});
+
+test("fails closed when GitHub omits pagination despite reporting additional matching runs", async () => {
+  let dispatches = 0;
+  await assert.rejects(runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ total_count: 101, workflow_runs: Array.from({ length: 100 }, () => ({ head_branch: "other", created_at: "2026-12-08T03:31:00Z" })) });
+    },
+  }), /GitHub workflow run history pagination is incomplete/);
+  assert.equal(dispatches, 0);
+});
+
+test("fails closed at the 1,000-result history ceiling even when GitHub omits a next link", async () => {
+  let dispatches = 0;
+  await assert.rejects(runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({
+        total_count: 1000,
+        workflow_runs: Array.from({ length: 1000 }, () => ({ head_branch: "other", created_at: "2026-12-08T03:31:00Z" })),
+      });
+    },
+  }), /GitHub workflow run history reached the safe pagination cap/);
+  assert.equal(dispatches, 0);
+});
+
+test("fails closed when paginated run history repeats a run ID and can omit a matching run", async () => {
+  let historyPages = 0;
+  let dispatches = 0;
+  const fetchImpl = async (_url, init = {}) => {
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    historyPages += 1;
+    if (historyPages === 1) {
+      return jsonResponse({ total_count: 2, workflow_runs: [{ id: 7001, head_branch: "feature", created_at: "2026-12-08T03:31:00Z" }] }, 200, {
+        link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&created=2026-12-08T03%3A30%3A00.000Z..2026-12-08T22%3A00%3A00.000Z&per_page=100&page=2>; rel="next"',
+      });
+    }
+    return jsonResponse({ total_count: 2, workflow_runs: [{ id: 7001, head_branch: "feature", created_at: "2026-12-08T03:31:00Z" }] });
+  };
+
+  await assert.rejects(
+    runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl }),
+    /GitHub workflow run history contains duplicate run IDs/,
+  );
+  assert.equal(historyPages, 2);
+  assert.equal(dispatches, 0);
+});
+
+
+test("scheduler cron rechecks the delayed fallback grace deadline every 15 minutes", () => {
+  const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  assert.match(config, /crons\s*=\s*\["\*\/15 \* \* \* \*"\]/);
+});
+
+test("fails closed when a workflow run lacks the fields needed to prove its slot", async () => {
+  let dispatches = 0;
+  await assert.rejects(runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ workflow_runs: [{ head_branch: "main" }] });
+    },
+  }), /GitHub workflow run history contains an invalid run record/);
+  assert.equal(dispatches, 0);
+});
+
+test("durably records an accepted GitHub dispatch separately from a pending claim", async () => {
+  const values = new Map();
+  const state = {
+    storage: {
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      transaction: async (callback) => callback({
+        get: async (key) => values.get(key),
+        put: async (key, value) => values.set(key, value),
+        delete: async (key) => values.delete(key),
+      }),
+    },
+  };
+  const lock = new BackupDispatchLock(state);
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 204);
+  assert.equal(values.get("dispatch").status, "pending");
+  assert.equal((await lock.fetch(new Request("https://lock/accepted", { method: "POST" }))).status, 204);
+  assert.equal(values.get("dispatch").status, "accepted");
+  assert.equal(typeof values.get("dispatch").accepted_at, "number");
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 409);
+});
+
+
+test("accepted dispatch acknowledgement is idempotent when the run was already observed", async () => {
+  const values = new Map();
+  const state = { storage: {
+    get: async (key) => values.get(key),
+    put: async (key, value) => values.set(key, value),
+    transaction: async (callback) => callback({
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      delete: async (key) => values.delete(key),
+    }),
+  } };
+  const lock = new BackupDispatchLock(state);
+  assert.equal((await lock.fetch(new Request("https://lock/claim", { method: "POST" }))).status, 204);
+  assert.equal((await lock.fetch(new Request("https://lock/complete", { method: "POST" }))).status, 204);
+  const observed = values.get("dispatch");
+  assert.equal(observed.status, "observed");
+  assert.equal((await lock.fetch(new Request("https://lock/accepted", { method: "POST" }))).status, 204);
+  assert.deepEqual(values.get("dispatch"), observed);
+});

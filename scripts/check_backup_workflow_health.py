@@ -69,7 +69,15 @@ def evaluate_latest_run(
             "url": url,
             "age_seconds": age_seconds,
         }
-    if latest.get("status") == "completed" and latest.get("conclusion") != "success":
+    status = latest.get("status")
+    if status not in {"completed", "queued", "in_progress", "requested", "waiting", "pending"}:
+        return {
+            "healthy": False,
+            "reason": f"latest scheduled run has unknown workflow run status {status!r}",
+            "url": url,
+            "age_seconds": age_seconds,
+        }
+    if status == "completed" and latest.get("conclusion") != "success":
         return {
             "healthy": False,
             "reason": f"latest scheduled run concluded {latest.get('conclusion') or 'without a conclusion'}",
@@ -78,7 +86,7 @@ def evaluate_latest_run(
         }
     return {
         "healthy": True,
-        "reason": "recent scheduled run is healthy or still in progress",
+        "reason": "recent scheduled run is successful or in a documented in-flight state",
         "url": url,
         "age_seconds": age_seconds,
     }
@@ -184,6 +192,12 @@ def collect_health(
         workflow = by_name.get(filename)
         if not workflow:
             health = evaluate_latest_run([], now=current, max_age_hours=max_age)
+        elif workflow.get("state") != "active":
+            health = {
+                "healthy": False,
+                "reason": f"workflow is not active (state={workflow.get('state') or 'unknown'})",
+                "url": "",
+            }
         else:
             encoded = urllib.parse.quote(str(workflow["id"]), safe="")
             runs = _github_get(

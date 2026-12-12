@@ -1,0 +1,21 @@
+name = "binance-backup-fallback-scheduler"
+main = "src/index.js"
+compatibility_date = "2026-12-08"
+workers_dev = false
+
+[vars]
+GITHUB_OWNER = "shehrozali6465372-ctrl"
+GITHUB_REPO = "Binance-bot"
+GITHUB_BACKUP_WORKFLOW_ID = "441503108"
+GITHUB_DEFAULT_BRANCH = "main"
+
+[triggers]
+crons = ["*/15 * * * *"]
+
+[[durable_objects.bindings]]
+name = "BACKUP_DISPATCH_LOCK"
+class_name = "BackupDispatchLock"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BackupDispatchLock"]

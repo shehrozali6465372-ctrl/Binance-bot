@@ -1,0 +1,304 @@
+const API_VERSION = "2022-11-28";
+const FALLBACK_GRACE_MS = 18 * 60 * 60 * 1000;
+const EXPECTED_BACKUP_HOUR_UTC = 3;
+const EXPECTED_BACKUP_MINUTE_UTC = 30;
+const MAX_HISTORY_PAGES = 10;
+
+function requiredEnv(env, name) {
+  const value = env && env[name];
+  if (typeof value !== "string" || value.trim() === "") throw new Error(name + " is required");
+  return value.trim();
+}
+
+function expectedBackupWindowForDate(date) {
+  const scheduled = new Date(date);
+  if (!Number.isFinite(scheduled.getTime())) throw new Error("scheduledTime must be a valid timestamp");
+  const start = new Date(Date.UTC(scheduled.getUTCFullYear(), scheduled.getUTCMonth(), scheduled.getUTCDate(), EXPECTED_BACKUP_HOUR_UTC, EXPECTED_BACKUP_MINUTE_UTC));
+  return { start, graceDeadline: new Date(start.getTime() + FALLBACK_GRACE_MS) };
+}
+
+function previousBackupWindow(window) {
+  return expectedBackupWindowForDate(window.start.getTime() - 24 * 60 * 60 * 1000);
+}
+
+async function githubRequest(url, token, fetchImpl, init = {}) {
+  const response = await fetchImpl(url, {
+    ...init,
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: "Bearer " + token,
+      "X-GitHub-Api-Version": API_VERSION,
+      ...(init.headers || {}),
+    },
+  });
+  if (!response.ok) {
+    const error = new Error("GitHub API request failed with status " + response.status);
+    error.status = response.status;
+    throw error;
+  }
+  return response;
+}
+
+function hasRunForExpectedWindow(runs, branch, window, now) {
+  return runs.some((run) => {
+    if (run?.head_branch !== branch || typeof run?.created_at !== "string") return false;
+    const created = Date.parse(run.created_at);
+    return Number.isFinite(created) && created >= window.start.getTime() && created <= now;
+  });
+}
+
+function nextHistoryPage(response, expectedUrl, branch, createdRange) {
+  const link = response.headers.get("link") || "";
+  const match = link.match(/<([^>]+)>;\s*rel="next"/i);
+  if (!match) return null;
+
+  const next = new URL(match[1]);
+  if (
+    next.origin !== expectedUrl.origin ||
+    next.pathname !== expectedUrl.pathname ||
+    next.searchParams.get("branch") !== branch ||
+    next.searchParams.get("created") !== createdRange ||
+    next.searchParams.get("per_page") !== "100" ||
+    !/^\d+$/.test(next.searchParams.get("page") || "")
+  ) {
+    throw new Error("pagination URL is outside the configured GitHub workflow-runs endpoint");
+  }
+  return next;
+}
+
+export async function runBackupFallback({ env, scheduledTime, now = Date.now(), fetchImpl = fetch }) {
+  const token = requiredEnv(env, "GITHUB_TOKEN");
+  const owner = requiredEnv(env, "GITHUB_OWNER");
+  const repo = requiredEnv(env, "GITHUB_REPO");
+  const workflowId = requiredEnv(env, "GITHUB_BACKUP_WORKFLOW_ID");
+  const branch = requiredEnv(env, "GITHUB_DEFAULT_BRANCH");
+  const currentTime = typeof now === "number" ? now : new Date(now).getTime();
+  if (!Number.isFinite(currentTime)) throw new Error("now must be a valid timestamp");
+  const lockNamespace = env.BACKUP_DISPATCH_LOCK;
+  if (!lockNamespace || typeof lockNamespace.idFromName !== "function" || typeof lockNamespace.get !== "function") {
+    throw new Error("BACKUP_DISPATCH_LOCK durable binding is required before dispatch");
+  }
+  const activeCoordinator = lockNamespace.get(lockNamespace.idFromName("active-backup-slot"));
+  const activeResponse = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/active", { method: "GET" }));
+  if (!activeResponse.ok) throw new Error("Could not read durable backup slot state");
+  const activeState = await activeResponse.json();
+  let window;
+  if (typeof activeState.active_slot === "string") {
+    window = expectedBackupWindowForDate(activeState.active_slot);
+  } else {
+    const today = expectedBackupWindowForDate(currentTime);
+    const previous = previousBackupWindow(today);
+    const candidate = currentTime >= today.graceDeadline.getTime()
+      ? today
+      : currentTime < today.start.getTime() && previous.graceDeadline.getTime() <= currentTime ? previous : null;
+    if (!candidate) {
+      return { action: "not_due", expected_backup_at: today.start.toISOString(), grace_deadline: today.graceDeadline.toISOString() };
+    }
+    const activation = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/activate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slot: candidate.start.toISOString() }),
+    }));
+    if (!activation.ok) throw new Error("Could not durably activate overdue backup slot");
+    const activationState = await activation.json();
+    if (activationState.completed) {
+      return { action: "already_started", expected_backup_at: candidate.start.toISOString() };
+    }
+    window = expectedBackupWindowForDate(activationState.active_slot || candidate.start.toISOString());
+  }
+  if (currentTime < window.graceDeadline.getTime()) {
+    throw new Error("durable active backup slot is not yet due");
+  }
+  const configuredApiRoot = env.GITHUB_API_URL || "https://api.github.com";
+  let parsedApiRoot;
+  try {
+    parsedApiRoot = new URL(configuredApiRoot);
+  } catch {
+    throw new Error("GITHUB_API_URL must use the official GitHub API origin");
+  }
+  if (parsedApiRoot.origin !== "https://api.github.com" || parsedApiRoot.pathname !== "/" || parsedApiRoot.search || parsedApiRoot.hash) {
+    throw new Error("GITHUB_API_URL must use the official GitHub API origin");
+  }
+  const apiRoot = "https://api.github.com";
+  const base = apiRoot + "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo);
+  const workflow = encodeURIComponent(workflowId);
+  const runsUrl = new URL(base + "/actions/workflows/" + workflow + "/runs");
+  const createdRange = window.start.toISOString() + ".." + new Date(currentTime).toISOString();
+  runsUrl.searchParams.set("branch", branch);
+  runsUrl.searchParams.set("created", createdRange);
+  runsUrl.searchParams.set("per_page", "100");
+
+  let pageUrl = runsUrl;
+  let observedRunCount = 0;
+  const observedRunIds = new Set();
+  for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
+    const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
+    const history = await historyResponse.json();
+    if (
+      !Array.isArray(history?.workflow_runs) ||
+      !Number.isSafeInteger(history?.total_count) ||
+      history.total_count < 0
+    ) {
+      throw new Error("GitHub workflow run history response is invalid");
+    }
+    if (history.workflow_runs.some((run) =>
+      !Number.isSafeInteger(run?.id) ||
+      run.id <= 0 ||
+      typeof run?.head_branch !== "string" ||
+      run.head_branch.trim() === "" ||
+      typeof run?.created_at !== "string" ||
+      !Number.isFinite(Date.parse(run.created_at))
+    )) {
+      throw new Error("GitHub workflow run history contains an invalid run record");
+    }
+    for (const run of history.workflow_runs) {
+      if (observedRunIds.has(run.id)) {
+        throw new Error("GitHub workflow run history contains duplicate run IDs");
+      }
+      observedRunIds.add(run.id);
+    }
+    if (history.total_count > MAX_HISTORY_PAGES * 100) {
+      throw new Error("GitHub workflow run history exceeds the 1,000-result API limit");
+    }
+    observedRunCount += history.workflow_runs.length;
+    if (observedRunCount > history.total_count) {
+      throw new Error("GitHub workflow run history response is inconsistent");
+    }
+    if (hasRunForExpectedWindow(history.workflow_runs, branch, window, currentTime)) {
+      const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
+      await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
+      const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slot: window.start.toISOString() }),
+      }));
+      if (!completed.ok) throw new Error("Could not complete durable backup slot");
+      return { action: "already_started", expected_backup_at: window.start.toISOString() };
+    }
+    const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
+    if (!next) {
+      if (observedRunCount >= MAX_HISTORY_PAGES * 100) {
+        throw new Error("GitHub workflow run history reached the safe pagination cap");
+      }
+      if (observedRunCount !== history.total_count) {
+        throw new Error("GitHub workflow run history pagination is incomplete");
+      }
+      break;
+    }
+    if (page === MAX_HISTORY_PAGES) throw new Error("GitHub workflow run history exceeded the safe pagination limit");
+    pageUrl = next;
+  }
+
+  const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
+  const claim = await lock.fetch(new Request("https://backup-dispatch-lock/claim", { method: "POST" }));
+  if (claim.status === 409) {
+    return { action: "dispatch_pending", expected_backup_at: window.start.toISOString() };
+  }
+  if (!claim.ok) throw new Error("Could not durably claim backup dispatch slot");
+
+  const dispatchUrl = base + "/actions/workflows/" + workflow + "/dispatches";
+  try {
+    await githubRequest(dispatchUrl, token, fetchImpl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: branch }) });
+    const accepted = await lock.fetch(new Request("https://backup-dispatch-lock/accepted", { method: "POST" }));
+    if (!accepted.ok) {
+      throw new Error("GitHub accepted workflow dispatch but durable acceptance state could not be recorded");
+    }
+  } catch (error) {
+    // A 4xx response is a definitive rejection: the dispatch was not accepted,
+    // so release only the pending claim and allow a later scheduled check to retry.
+    // Network errors and 5xx responses remain uncertain and keep the claim locked.
+    if (Number.isInteger(error?.status) && error.status >= 400 && error.status < 500) {
+      const released = await lock.fetch(new Request("https://backup-dispatch-lock/release", { method: "POST" }));
+      if (!released.ok && released.status !== 409) {
+        throw new Error("GitHub rejected workflow dispatch and the durable claim could not be released");
+      }
+    }
+    throw error;
+  }
+  return { action: "dispatched", expected_backup_at: window.start.toISOString(), branch };
+}
+
+export class BackupDispatchLock {
+  constructor(state) {
+    this.state = state;
+  }
+
+  async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/active" && request.method === "GET") {
+      return Response.json({
+        active_slot: await this.state.storage.get("active_slot") || null,
+        last_completed_slot: await this.state.storage.get("last_completed_slot") || null,
+      });
+    }
+    if (path === "/activate" && request.method === "POST") {
+      const payload = await request.json();
+      if (typeof payload?.slot !== "string" || !Number.isFinite(Date.parse(payload.slot))) {
+        return new Response("Invalid slot", { status: 400 });
+      }
+      const result = await this.state.storage.transaction(async (txn) => {
+        const active = await txn.get("active_slot");
+        const completed = await txn.get("last_completed_slot");
+        if (active) return { active_slot: active, completed: false };
+        if (completed === payload.slot) return { active_slot: null, completed: true };
+        await txn.put("active_slot", payload.slot);
+        return { active_slot: payload.slot, completed: false };
+      });
+      return Response.json(result);
+    }
+    if (path === "/complete-active" && request.method === "POST") {
+      const payload = await request.json();
+      if (typeof payload?.slot !== "string" || !Number.isFinite(Date.parse(payload.slot))) {
+        return new Response("Invalid slot", { status: 400 });
+      }
+      await this.state.storage.transaction(async (txn) => {
+        const active = await txn.get("active_slot");
+        if (active === payload.slot) await txn.delete("active_slot");
+        await txn.put("last_completed_slot", payload.slot);
+      });
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/complete" && request.method === "POST") {
+      await this.state.storage.put("dispatch", { status: "observed", observed_at: Date.now() });
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/accepted" && request.method === "POST") {
+      const accepted = await this.state.storage.transaction(async (txn) => {
+        const existing = await txn.get("dispatch");
+        if (!existing) return false;
+        // A concurrent history check may observe the dispatched run before
+        // this caller persists GitHub's 204 acknowledgement. Preserve that
+        // stronger terminal state and treat the acknowledgement as successful.
+        if (existing.status === "observed" || existing.status === "accepted") return true;
+        if (existing.status !== "pending") return false;
+        await txn.put("dispatch", { status: "accepted", accepted_at: Date.now() });
+        return true;
+      });
+      return new Response(null, { status: accepted ? 204 : 409 });
+    }
+    if (path === "/release" && request.method === "POST") {
+      const released = await this.state.storage.transaction(async (txn) => {
+        const existing = await txn.get("dispatch");
+        if (!existing || existing.status !== "pending") return false;
+        await txn.delete("dispatch");
+        return true;
+      });
+      return new Response(null, { status: released ? 204 : 409 });
+    }
+    if (path !== "/claim" || request.method !== "POST") return new Response("Not found", { status: 404 });
+    const claimed = await this.state.storage.transaction(async (txn) => {
+      const existing = await txn.get("dispatch");
+      if (existing) return false;
+      await txn.put("dispatch", { status: "pending", claimed_at: Date.now() });
+      return true;
+    });
+    return new Response(null, { status: claimed ? 204 : 409 });
+  }
+}
+
+export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runBackupFallback({ env, scheduledTime: event.scheduledTime }));
+  },
+  async fetch() { return new Response("Not found", { status: 404 }); },
+};
