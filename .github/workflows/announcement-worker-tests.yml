@@ -15,16 +15,9 @@ on:
       - "AI-CRMP-001_AI_ONLY_CODE_REVIEW_AND_MERGE_POLICY.md"
       - ".github/workflows/announcement-worker-tests.yml"
       - ".github/workflows/binance-cms-announcement-ingestion.yml"
+  # This workflow provides globally required branch-protection checks.
+  # Keep pull_request unfiltered so every PR gets these required check contexts.
   pull_request:
-    paths:
-      - "announcement-worker/**"
-      - "layer1/**"
-      - "tests/**"
-      - "main.py"
-      - "PROJECT_CONTEXT.md"
-      - "AI-CRMP-001_AI_ONLY_CODE_REVIEW_AND_MERGE_POLICY.md"
-      - ".github/workflows/announcement-worker-tests.yml"
-      - ".github/workflows/binance-cms-announcement-ingestion.yml"
   workflow_dispatch:
 
 permissions:
