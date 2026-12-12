@@ -1,10 +1,23 @@
 # BINANCE SQUARE WRITE-TO-EARN — PROJECT BACKBONE
-**Version:** 1.20  
-**Audit cut-off:** 2026-11-29 (Asia/Karachi)  
+**Version:** 1.21
+**Audit cut-off:** 2026-12-12 (Asia/Karachi)
 **Repository:** https://github.com/shehrozali6465372-ctrl/Binance-bot  
 **Canonical role:** This is the continuation control document. Future project work must follow this file's ordered gates and update its evidence ledger.  
 **Project decision:** **PARTIAL — NOT PRODUCTION-READY — NO-GO**  
-**Scope:** Existing locked 21-logical-module architecture. This does not authorize redesign, production mutation, deployment, workflow dispatch, publishing, Git push/merge, secrets changes or paid services.
+**Scope:** Existing locked 21-logical-module architecture. GitHub code review and PR merge are governed by AI-CRMP-001. This document does not authorize production database mutation, deployment, production workflow dispatch, publishing, ingestion activation, secrets changes or paid services.
+
+---
+
+## Authoritative production and governance update — 2026-12-12
+
+This dated update supersedes older topology and branch-protection observations in the historical audit sections below. Those older entries are retained for traceability and must not be used as the current production target.
+
+- **Dedicated production Neon project:** account `Binance bot only production`; project `Binance-bot-production-only`; project ID `billowing-wildflower-89660878`; region `aws-ap-southeast-1`; PostgreSQL 18.7; production branch `production` (`br-damp-bird-bi3ouq70`).
+- **Single current production database:** `binance_publisher_production`; direct endpoint `ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech`. The publisher app, announcement importer, and announcement worker runtime roles all target this same dedicated production database. This supersedes the 2026-11-29 historical note describing separate CMS and publisher production projects.
+- **Verified database foundation from the 2026-12-12 handoff:** 15 on-chain and 13 curated publication migrations plus 3 CMS migrations; 31/31 recorded migration checksums match source; 54 tables and 10 sequences owned by `binance_publisher_migrator`. Runtime roles are `binance_publisher_app`, `binance_announcement_importer_prod`, and `binance_announcement_worker`. External GitHub-runner connectivity/TLS/role acceptance is still pending until the approved read-only workflow completes.
+- **GitHub governance:** `main` is protected with seven strict required checks, administrator enforcement, stale-review dismissal, force-push prohibition, and branch-deletion prohibition. Required third-party approvals are zero under owner-approved AI-CRMP-001. Only the repository owner account currently has collaborator access. ChatGPT must perform and record an exact-head technical review before any PR merge.
+- **PR #62** was merged on 2026-12-12 as `c4be466ae02036bbfe257f369b699e2f6c942b91`. PR #63 remains subject to exact-head review and hosted checks.
+- `BINANCE_AGENT_ENABLED=false` and `BINANCE_CMS_INGESTION_ENABLED=false` remain mandatory. External DB acceptance, HMAC compatibility, latest-backup restore, measured RPO/RTO, Render deployment verification, and all production activation gates remain open. Overall status remains **NO-GO**.
 
 ---
 

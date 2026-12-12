@@ -9584,6 +9584,12 @@ This entry supersedes earlier statements that the new keyset migration had not y
 
 # 2026-12-12 continuation — production acceptance and live-service verification
 
+## Authoritative production target (supersedes older topology notes)
+
+- Dedicated production Neon project: `Binance-bot-production-only` (`billowing-wildflower-89660878`), production branch `br-damp-bird-bi3ouq70`, database `binance_publisher_production`, direct host `ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech`. The publisher app, announcement importer, and announcement worker roles all target this same database.
+- This current dedicated production-only account supersedes the 2026-11-29 historical backbone entries describing separate CMS and publisher projects. The 2026-12-12 continuation handoff records 54 tables, 10 sequences, all owned by `binance_publisher_migrator`, and 31/31 migration checksums verified.
+- External GitHub-runner acceptance remains the next proof; do not infer connectivity from secret presence.
+
 ## GitHub production database acceptance
 
 - The three repository Actions secret names are present: `POSTGRES_DSN`, `ANNOUNCEMENT_DATABASE_URL`, and `BINANCE_ANNOUNCEMENT_DATABASE_URL`. Presence was independently checked with GitHub CLI; encrypted values were not read or printed. Expected role mapping remains publisher app, announcement importer, and announcement worker respectively.
