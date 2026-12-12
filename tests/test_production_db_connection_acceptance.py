@@ -91,6 +91,27 @@ class SafeExceptionDiagnosticTests(unittest.TestCase):
         self.assertTrue(diagnostics[0]["flags"]["invalid_option"])
         self.assertNotIn("secret", json.dumps(diagnostics))
 
+class SystemCaBundleTests(unittest.TestCase):
+    def test_prefers_the_ubuntu_system_ca_bundle(self):
+        from unittest.mock import patch
+        from scripts.production_db_connection_acceptance import system_ca_bundle_path
+        with patch("scripts.production_db_connection_acceptance.os.path.isfile", side_effect=lambda path: path == "/etc/ssl/certs/ca-certificates.crt"):
+            self.assertEqual(system_ca_bundle_path(), "/etc/ssl/certs/ca-certificates.crt")
+
+    def test_uses_openssl_default_bundle_when_ubuntu_path_is_absent(self):
+        from unittest.mock import patch
+        from scripts.production_db_connection_acceptance import system_ca_bundle_path
+        with patch("scripts.production_db_connection_acceptance.os.path.isfile", side_effect=lambda path: path == "/usr/lib/ssl/cert.pem"):
+            self.assertEqual(system_ca_bundle_path(), "/usr/lib/ssl/cert.pem")
+
+    def test_fails_closed_when_no_system_ca_bundle_exists(self):
+        from unittest.mock import patch
+        from scripts.production_db_connection_acceptance import system_ca_bundle_path
+        with patch("scripts.production_db_connection_acceptance.os.path.isfile", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "system CA certificate bundle is unavailable"):
+                system_ca_bundle_path()
+
+
 class IPv4ConnectionFallbackTests(unittest.TestCase):
     def test_retries_network_unreachable_addresses_without_changing_tls_hostname_dsn(self):
         from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
@@ -104,18 +125,20 @@ class IPv4ConnectionFallbackTests(unittest.TestCase):
                 raise RuntimeError("network is unreachable")
             return sentinel
 
-        connection, selected_address = connect_with_ipv4_fallback(
-            connect, dsn, ["192.0.2.10", "192.0.2.11"],
-            connect_timeout=15, options="-c default_transaction_read_only=on",
-            application_name="acceptance-test",
-        )
+        from unittest.mock import patch
+        with patch("scripts.production_db_connection_acceptance.system_ca_bundle_path", return_value="/etc/ssl/certs/ca-certificates.crt"):
+            connection, selected_address = connect_with_ipv4_fallback(
+                connect, dsn, ["192.0.2.10", "192.0.2.11"],
+                connect_timeout=15, options="-c default_transaction_read_only=on",
+                application_name="acceptance-test",
+            )
         self.assertIs(connection, sentinel)
         self.assertEqual(selected_address, "192.0.2.11")
         self.assertEqual([call[0] for call in calls], [dsn, dsn])
         self.assertEqual([call[1]["hostaddr"] for call in calls], ["192.0.2.10", "192.0.2.11"])
         self.assertIn("approved-host.example", calls[0][0])
         self.assertEqual(calls[0][1]["options"], "-c default_transaction_read_only=on")
-        self.assertEqual(calls[0][1]["sslrootcert"], "system")
+        self.assertEqual(calls[0][1]["sslrootcert"], "/etc/ssl/certs/ca-certificates.crt")
 
     def test_unclassified_failure_records_candidate_count_without_retrying(self):
         from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
@@ -146,13 +169,13 @@ class IPv4ConnectionFallbackTests(unittest.TestCase):
     def test_libpq_hostaddr_override_preserves_hostname_and_verify_full(self):
         from psycopg.conninfo import conninfo_to_dict, make_conninfo
         dsn = "postgresql://binance_publisher_app:masked@approved-host.example/binance_publisher_production?sslmode=verify-full&channel_binding=require"
-        conninfo = make_conninfo(dsn, hostaddr="192.0.2.11", sslrootcert="system")
+        conninfo = make_conninfo(dsn, hostaddr="192.0.2.11", sslrootcert="/etc/ssl/certs/ca-certificates.crt")
         params = conninfo_to_dict(conninfo)
         self.assertEqual(params["host"], "approved-host.example")
         self.assertEqual(params["hostaddr"], "192.0.2.11")
         self.assertEqual(params["sslmode"], "verify-full")
         self.assertEqual(params["channel_binding"], "require")
-        self.assertEqual(params["sslrootcert"], "system")
+        self.assertEqual(params["sslrootcert"], "/etc/ssl/certs/ca-certificates.crt")
 
     def test_rejects_empty_ipv4_resolution(self):
         from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
