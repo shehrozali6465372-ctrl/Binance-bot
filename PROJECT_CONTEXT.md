@@ -9648,3 +9648,67 @@ This entry supersedes earlier statements that the new keyset migration had not y
 - Production publishing and CMS ingestion remain disabled. No production DB write, migration, role/grant change, secret mutation, or deployment was performed during this continuation.
 - Overall remains **NO-GO**. Next required gates: obtain one independent reviewer approval for PRs #62 and #63; merge only through protected-branch checks; then run PR #63's default-branch-only read-only acceptance for all three DB secrets and the synthetic Node-to-Python HMAC compatibility check. Separately restore the newest B2 object using the authorized offline AGE identity, measure RPO/RTO, observe real 14-day lifecycle expiry, and resolve Neon Free-plan resilience risk through an approved plan change or explicit risk acceptance.
 - Do not enable publishing, CMS ingestion, migrations, or production recovery until all applicable gates pass and the owner explicitly approves activation.
+
+---
+
+## Current continuation checkpoint — 2026-12-12 (supersedes earlier checkpoints)
+
+**Current main:** 92bccccf6474d1e17c145f95bee3b7566345ece3  
+**Overall status: PARTIAL / NOT PRODUCTION-READY / NO-GO.** Production publishing, CMS ingestion, and media recovery remain disabled. No production activation was performed.
+
+### Merged and verified
+
+- PR #75 — read-only media-upload backlog and Render Cron monitoring; merge commit ceefdf79cd0edb14e5c15f265e3ed64a84d320ae.
+- PR #76 — PostgreSQL runtime-role matrix and validation-result grants alignment; merge commit e5a99a565a64a2c85179c6b473fa5cc0b1acb12a.
+- PR #77 — deterministic provider quota sharing test; merge commit aaf79bd1c4b7d07ce90732f7f43b0667c987f915.
+- PR #78 — hardened backup fallback run-history verification and Cloudflare scheduler code/tests; merge commit 4f44022df3167eb959daacc0f22ba7885228a784.
+- PR #79 — PostgreSQL 16/18 integration matrix, stable required-check aggregator, and global PR-check trigger correction; merge commit f0f57a142d35a81c046d844f809712192cd1eb0b.
+- PR #81 — CMS worker explicit opt-in health-only guard and global required PR checks; merge commit 694c7f2f643d5d757568a07b505b0ea581aafa03.
+- PR #82 — production importer-role alignment and explicit enable-flag propagation to the worker process; merge commit 92bccccf6474d1e17c145f95bee3b7566345ece3.
+
+PR #82 exact-head validation passed all seven required branch-protection contexts, PostgreSQL 16 and 18 integration legs, the stable aggregator, and CMS worker tests. TDD regression tests first failed on both defects and passed after implementation. run-agent was intentionally skipped. No production migration, grant, secret, deployment, ingestion, or publishing action was performed.
+
+Superseded drafts/branches #2, #3, #6, #54, #56–#61, and #80 were closed with explanatory comments. Do not reopen or re-merge those stale branches.
+
+### Production database acceptance
+
+Hosted production DB acceptance run 48975009057 completed successfully. DNS/TCP, client TLS chain and hostname validation, publisher and both CMS runtime-role identities/least-privilege/read-only acceptance, CMS receipt signer, and Python HMAC verifier all passed. The acceptance script checks the dedicated roles binance_announcement_importer_prod and binance_announcement_worker, CMS event/receipt/worker-state table ACLs, memberships, ownership, column privileges, and publisher ACLs. This was read-only; it did not apply migrations, change grants, rotate credentials, or activate publishing/CMS ingestion. It does not prove a live Binance CMS stream or timed restore/failover.
+
+### Backup evidence and open recovery gates
+
+- Scheduled backup run 48864149602 succeeded 2026-12-11 at 20:00:29 UTC and uploaded binance_publisher_production-20261211T200029Z.dump.age from the approved production database using binance_backup_reader.
+- Freshness run 48896369192 passed 2026-12-11 at 23:16:20 UTC; it verified that exact B2 object at age 3.26 hours.
+- Backup workflow health run 48918866309 passed 2026-12-12 and found the latest scheduled daily backup, freshness monitor, and watchdog runs healthy.
+- B2 lifecycle was previously read back as prefix-scoped postgres/daily/, hide after 14 days and delete hidden versions after one additional day. Actual expiry/hiding of an aged production object has not been observed.
+- The last documented independent full disposable restore is from a 2026-12-06 object, not the 2026-12-11 object. The newest object has not had a separately evidenced full restore.
+- Owner-approved targets remain RPO <= 1 hour and RTO <= 4 hours. Neither is proven by a timed end-to-end recovery drill. Last recorded Neon metadata showed a 6-hour PITR window and no automatic snapshot schedule; recheck through the approved remote Neon CLI before relying on current provider settings. Daily B2 backups alone do not satisfy the one-hour RPO.
+
+### Render — selected third workspace
+
+Read-only Render CLI identity/workspace matched the user's selected third account/workspace.
+
+- binance-media-upload-recovery: branch work/module9-continuation-local, auto-deploy OFF, schedule every 15 minutes, last successful run recorded 2026-12-12 14:15:28 UTC. It is not deployed from current main, so PR #75 monitoring code is not yet proven deployed there. Media recovery remains disabled.
+- binance-cms-announcement-worker: branch feature/binance-cms-announcement-worker, auto-deploy ON, Free plan, no Render health-check path, public IP allowlist 0.0.0.0/0. HTTPS /health returned HTTP 200 with ingestion disabled. This proves health-only response, not durable production availability or ingestion.
+- No Render environment-variable values were displayed or changed. Reconcile service source branch, plan, health check, ingress allowlist, and required env names only after exact service configuration is reviewed. Keep CMS ingestion disabled.
+
+### Cloudflare backup scheduler
+
+Cloudflare account inventory showed only one deployed Worker: binance-backup-fallback-scheduler-staging, deployed 2026-12-08. Its deployed architecture shows only the workers.dev endpoint, no Cron trigger, and no Durable Object binding; logs/traces are disabled. Current cloudflare/backup-scheduler/wrangler.toml expects production Worker binance-backup-fallback-scheduler, a 15-minute Cron trigger, and Durable Object binding BACKUP_DISPATCH_LOCK. PR #78 scheduler code is merged and tested, but the production Cloudflare scheduler is not deployed. Do not enable production Cron until an isolated staging configuration/deployment proves Durable Object locking and no unintended production dispatch.
+
+### CMS worker integration
+
+PR #81 requires BINANCE_CMS_INGESTION_ENABLED to be exactly true for database/CMS connections. PR #82 aligned the SQL grants and disposable integration role to the actual production importer role binance_announcement_importer_prod, and forwards the explicit enable variable into the worker process. The Render worker still runs from the feature branch and remains health-only. The GitHub scheduled ingestion workflow remains gated. Do not set the flag true or run production ingestion until every production gate passes and the owner separately approves activation.
+
+The production DB acceptance verifies CMS table ACLs and runtime roles; it is not a live Binance CMS stream/receipt end-to-end test. Keep migration-ledger/checksum and runtime ingestion acceptance as explicit release checks.
+
+### Remaining production NO-GO gates
+
+1. Reconcile and safely deploy Render media-recovery monitoring from main after verifying the selected workspace, exact service, env names, and disabled recovery guard. Keep MEDIA_RECOVERY_ENABLED false.
+2. Deploy the Cloudflare backup fallback scheduler to a genuinely isolated staging Worker first; prove Durable Object locking and no production dispatch. Production Cron activation requires separate approval.
+3. Restore the latest B2 object into a disposable target, observe real 14-day lifecycle expiry, confirm PITR/WAL data-time semantics, and measure RPO <= 1 hour / RTO <= 4 hours.
+4. Reconcile Render CMS service branch, plan, health-check path, ingress allowlist, and env names. Keep ingestion disabled.
+5. Run end-to-end CMS integration against an approved disposable target: stream connection, TLS, schema ledger, least-privilege insert, receipt signing, importer HMAC verification, and no publisher invocation.
+6. Re-run read-only production DB acceptance after any infrastructure/credential changes. Do not run migrations or role changes as part of read-only acceptance.
+7. Only after all gates pass, request explicit owner approval for each production activation: CMS ingestion, media recovery, backup fallback Cron, and Square publishing.
+
+Never infer production readiness from green CI alone. No publishing, CMS ingestion, media recovery, production migration, role/grant mutation, secret rotation, or production deployment is authorized by this checkpoint.
