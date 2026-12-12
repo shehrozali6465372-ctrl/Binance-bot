@@ -32,6 +32,10 @@ CMS_RECEIPTS = "binance_announcement_receipt_observations"
 CMS_WORKER_STATE = "binance_announcement_worker_state"
 CMS_EVENT_SEQUENCE = "binance_announcement_events_id_seq"
 EXPECTED_RELATION_OWNER = "binance_publisher_migrator"
+MIGRATOR_ROLE_NAME = "binance_publisher_migrator"
+MIGRATION_LOGIN_ROLE_NAME = "binance_publisher_migration_login"
+APPLICATION_ROLE_NAME = "binance_publisher_app"
+APPROVED_MIGRATOR_GRANTOR_ROLE = "neondb_owner"
 SAFE_ERROR_TERMS = frozenset({
     "address", "authentication", "binding", "certificate", "channel", "client",
     "closed", "conf", "connect", "connecting", "connection", "could", "database", "denied",
@@ -531,6 +535,112 @@ def _collect_cms_column_privileges(connection, role: str) -> dict[str, set[str]]
     return columns
 
 
+def audit_migrator_role_boundary(connection) -> dict:
+    """Verify the dedicated NOLOGIN migrator and grantor-controlled SET-only membership."""
+    role_names = [
+        MIGRATOR_ROLE_NAME,
+        MIGRATION_LOGIN_ROLE_NAME,
+        APPLICATION_ROLE_NAME,
+    ]
+    role_rows = connection.execute(
+        """SELECT rolname, rolcanlogin, rolinherit, rolsuper, rolcreatedb,
+                  rolcreaterole, rolreplication, rolbypassrls
+           FROM pg_roles
+           WHERE rolname = ANY(%s)
+           ORDER BY rolname""",
+        (role_names,),
+    ).fetchall()
+    role_attributes = {
+        row[0]: {
+            "can_login": bool(row[1]),
+            "inherit": bool(row[2]),
+            "superuser": bool(row[3]),
+            "createdb": bool(row[4]),
+            "createrole": bool(row[5]),
+            "replication": bool(row[6]),
+            "bypassrls": bool(row[7]),
+        }
+        for row in role_rows
+    }
+    membership_rows = connection.execute(
+        """SELECT member_role.rolname, granted_role.rolname, grantor_role.rolname,
+                  membership.admin_option, membership.inherit_option, membership.set_option
+           FROM pg_auth_members AS membership
+           JOIN pg_roles AS member_role ON member_role.oid = membership.member
+           JOIN pg_roles AS granted_role ON granted_role.oid = membership.roleid
+           JOIN pg_roles AS grantor_role ON grantor_role.oid = membership.grantor
+           WHERE granted_role.rolname = %s
+           ORDER BY member_role.rolname""",
+        (MIGRATOR_ROLE_NAME,),
+    ).fetchall()
+    memberships = [
+        {
+            "member_role": row[0],
+            "granted_role": row[1],
+            "grantor_role": row[2],
+            "admin_option": bool(row[3]),
+            "inherit_option": bool(row[4]),
+            "set_option": bool(row[5]),
+        }
+        for row in membership_rows
+    ]
+
+    violations = []
+    for required_role in role_names:
+        if required_role not in role_attributes:
+            violations.append(f"MIGRATOR_BOUNDARY_ROLE_MISSING:{required_role}")
+    for role_name, attributes in role_attributes.items():
+        for attribute in ("superuser", "createdb", "createrole", "replication", "bypassrls"):
+            if attributes[attribute]:
+                violations.append(f"MIGRATOR_BOUNDARY_ELEVATED_ATTRIBUTE:{role_name}:{attribute}")
+
+    migrator = role_attributes.get(MIGRATOR_ROLE_NAME)
+    migration_login = role_attributes.get(MIGRATION_LOGIN_ROLE_NAME)
+    application = role_attributes.get(APPLICATION_ROLE_NAME)
+    if migrator is not None and migrator["can_login"]:
+        violations.append("MIGRATOR_ROLE_MUST_NOT_LOGIN")
+    if migration_login is not None:
+        if not migration_login["can_login"]:
+            violations.append("MIGRATION_LOGIN_ROLE_MUST_LOGIN")
+        if migration_login["inherit"]:
+            violations.append("MIGRATION_LOGIN_ROLE_MUST_NOT_INHERIT")
+    if application is not None and not application["can_login"]:
+        violations.append("APPLICATION_ROLE_MUST_LOGIN")
+
+    expected_memberships = [
+        item for item in memberships
+        if item["member_role"] == MIGRATION_LOGIN_ROLE_NAME
+    ]
+    if len(expected_memberships) != 1:
+        violations.append("MIGRATION_LOGIN_MUST_HAVE_EXACTLY_ONE_MIGRATOR_MEMBERSHIP")
+    for membership in memberships:
+        if membership["member_role"] != MIGRATION_LOGIN_ROLE_NAME:
+            violations.append(f"UNEXPECTED_MIGRATOR_MEMBER:{membership['member_role']}")
+    if expected_memberships:
+        membership = expected_memberships[0]
+        if membership["granted_role"] != MIGRATOR_ROLE_NAME:
+            violations.append("MIGRATION_LOGIN_GRANTED_ROLE_MISMATCH")
+        if membership["admin_option"]:
+            violations.append("MIGRATION_LOGIN_MUST_NOT_HAVE_ADMIN_OPTION")
+        if membership["inherit_option"]:
+            violations.append("MIGRATION_LOGIN_MUST_NOT_INHERIT_MIGRATOR_PRIVILEGES")
+        if not membership["set_option"]:
+            violations.append("MIGRATION_LOGIN_MUST_HAVE_SET_OPTION")
+        if membership["grantor_role"] != APPROVED_MIGRATOR_GRANTOR_ROLE:
+            violations.append(
+                f"MIGRATOR_MEMBERSHIP_GRANTOR_NOT_APPROVED:{membership['grantor_role']}"
+            )
+
+    return {
+        "status": "PASS" if not violations else "FAIL",
+        "roles": role_attributes,
+        "memberships": memberships,
+        "membership_grantor": memberships[0]["grantor_role"] if len(memberships) == 1 else None,
+        "approved_grantor_role": APPROVED_MIGRATOR_GRANTOR_ROLE,
+        "violations": violations,
+    }
+
+
 def audit_connection(secret_name: str, dsn: str) -> dict:
     metadata = validate_dsn_metadata(secret_name, dsn)
     import psycopg
@@ -590,6 +700,10 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         if not client_tls_verified:
             violations.append("verified client TLS with required channel binding is not active")
         violations.extend(role_security_violations(role_snapshot))
+        migrator_role_boundary = None
+        if role == APPLICATION_ROLE_NAME:
+            migrator_role_boundary = audit_migrator_role_boundary(connection)
+            violations.extend(migrator_role_boundary["violations"])
 
         relation_snapshot = _collect_relation_privileges(connection, role)
         relation_snapshot["column_privileges"] = _collect_column_privileges(connection, role)
@@ -620,6 +734,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             "sequence_count_with_grants": len(relation_snapshot.get("sequences", {})),
             "public_relation_count": len(relation_owners),
             "public_relation_owner": EXPECTED_RELATION_OWNER,
+            "migrator_role_boundary": migrator_role_boundary,
             "violations": violations,
         }
     finally:
