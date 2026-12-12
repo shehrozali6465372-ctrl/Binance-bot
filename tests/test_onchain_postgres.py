@@ -1923,6 +1923,8 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
             receipt_signing_key=b"test-only-onchain-receipt-key-32-bytes-minimum",
             receipt_key_id="test-key-v1",
         )
+        from dataclasses import replace
+        verified_mapping = replace(verified_mapping, verified_at=stamp)
         mapping_store = PostgresOnChainStore(TEST_DSN, engine=engine, ingestion_store=self.store)
         try:
             from tests.onchain_test_support import seed_accepted_observation_page
@@ -1930,6 +1932,19 @@ class PostgresOnChainIngestionTests(unittest.TestCase):
                 self.store, mapping_store, eligibility, verified_mapping, observation,
             )
             provider = FakeProvider()
+            # Use canonical header timestamps relative to this test's clock.
+            # The shared fake-provider fixture contains a fixed Nov 2026 epoch,
+            # which falls outside this test's strict 30-day freshness policy.
+            provider.headers = {
+                height: {
+                    "number": height,
+                    "hash": BLOCK_HASH,
+                    "parent_hash": BLOCK_HASH,
+                    "timestamp": int(now.timestamp()) - 120 + (height - 100) * 12,
+                    "transaction_hashes": (TX_HASH,) if height == 109 else (),
+                }
+                for height in range(100, 110)
+            }
             _attach_test_provider_receipt_capture(provider, "alchemy", "bnb-smart-chain-mainnet")
             provider.logs = [EvmTokenTransferLog(
                 network_id="bnb-smart-chain-mainnet", contract_address=CONTRACT,

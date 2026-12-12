@@ -231,3 +231,22 @@ PB-2 remains OPEN. Next required evidence: current B2 object metadata/freshness,
 
 The provider-granted `binance_publisher_owner` → `binance_publisher_migrator` membership (grantor `cloud_admin`, ADMIN OPTION true) remains unresolved. Neon administrator intervention is required. Production migrations, privilege handoff, Render recovery enablement, live media upload, live Binance provider activity and Square publishing remain blocked until their individual acceptance evidence and approvals are complete.
 
+
+## 2026-12-10 — production-only Neon bootstrap status (NO-GO)
+
+- Renamed the separate production-only Neon project to `Binance-bot-production-only` (`billowing-wildflower-89660878`). It remains isolated from the older testing account.
+- Created the correct `binance_publisher_production` database on primary branch `br-damp-bird-bi3ouq70` and provisioned non-elevated `binance_publisher_migrator`, `binance_publisher_migration_login`, and `binance_publisher_app` roles. The app role has only CONNECT/schema USAGE until migrations and the exact runtime ACL manifest are applied. Login passwords and application secrets are not yet provisioned.
+- Created a fresh rehearsal branch `br-gentle-union-biv0xe42` from the updated primary branch. The primary database still has zero application tables and zero sequences; no schema migrations have been applied to it.
+- Independent PG18 rehearsal branch `br-round-feather-biwljo07` has 28/28 exact source/ledger migration checksums, 50/50 migrator-owned tables, 9/9 migrator-owned sequences, and the expected app table/sequence ACL matrix. This is rehearsal-only evidence.
+- Fixed the fresh-bootstrap migration preflight so it handles an absent legacy `binance_publisher_owner` role without weakening membership checks when that role exists. TDD RED reproduced the issue; focused 36-test suite and full 2,001-test suite passed (105 skipped, 0 failures), compileall and diff check passed.
+- Neon Free plan: branch protection is unavailable; PITR history is capped at 6 hours; only one manual snapshot is allowed. The existing pre-bootstrap snapshot was restored successfully into isolated branch `br-purple-water-bi258ud1`, confirming snapshot restore mechanics, but that snapshot predates the application database/roles and is not a post-bootstrap backup. No recurring snapshot schedule is configured. A current-state branch clone `br-gentle-union-biv0xe42` preserves the post-bootstrap empty DB/role state. Neon Launch is the minimum paid plan adding protected branches, up to 7 days of history and 100 manual snapshots.
+- **Production remains NO-GO:** schema migrations, passwords/secrets, production service wiring, backup/restore acceptance and change-window approval remain outstanding. No publishing or recovery activation is authorized by this database bootstrap.
+
+## 2026-12-10 — Free-plan cost and backup adaptation
+
+- No paid Neon upgrade will be used. Verified Free quota: 100 CU-hours/project/month, 1 GiB branch logical size, 10 branches/project and 6-hour PITR.
+- Primary production compute is now capped at 0.25 CU; project defaults are also capped at 0.25 CU. This lowers peak capacity and must be load-tested before workload enablement. Free account rejected changes to the suspend interval.
+- Neon automatic snapshot schedules are not enabled for this Free project. The existing pre-bootstrap snapshot was restored successfully once; a second manual snapshot hit the plan limit.
+- Reuse existing daily encrypted B2 backup workflow. B2 secrets/vars exist and latest observed scheduled run (2026-12-09) succeeded, but it still targets the old Neon host. A dedicated read-only `binance_backup_reader` now exists on the new production database. Human credential handoff remains: set GitHub secret `BACKUP_POSTGRES_DSN` to that role on `ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech:5432/binance_publisher_production?sslmode=verify-full&channel_binding=require`, and set `BACKUP_EXPECTED_HOST` to the same host. Do not mark backup cutover complete until a scheduled/manual run and restore drill pass.
+- Once schema migrations are applied, grant backup reader SELECT on migrator-owned tables/sequences and default privileges as the migrator; otherwise a dump may omit application data.
+- **Production remains NO-GO.**
