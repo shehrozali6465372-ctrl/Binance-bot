@@ -47,7 +47,7 @@ def validate_dsn_metadata(secret_name: str, dsn: str) -> dict[str, str]:
     except Exception:
         raise ValueError("production PostgreSQL DSN metadata is malformed") from None
     if parsed.scheme not in {"postgres", "postgresql"} or parsed.fragment:
-        raise ValueError("production DSN must be a PostgreSQL URL without fragments or parameters")
+        raise ValueError("production DSN must be a PostgreSQL URL without fragments")
     if (username != expected_role or database != expected_target["database"]
             or host != expected_target["host"]):
         raise ValueError("production DSN role, database, or direct host does not match its approved target")
@@ -56,10 +56,12 @@ def validate_dsn_metadata(secret_name: str, dsn: str) -> dict[str, str]:
     # libpq URI query parameters override authority components. Reject all
     # identity/routing aliases so the validated authority is the one used.
     routing_or_identity_keys = {"host", "port", "hostaddr", "service", "user", "dbname"}
-    if "-pooler" in host or routing_or_identity_keys.intersection(
-        name.lower() for name in query
-    ):
-        raise ValueError("production DSN must use the approved direct Neon endpoint and URI identity")
+    query_keys = {name.lower() for name in query}
+    allowed_query_keys = {"sslmode", "channel_binding"}
+    if ("-pooler" in host
+            or routing_or_identity_keys.intersection(query_keys)
+            or query_keys - allowed_query_keys):
+        raise ValueError("production DSN contains an unapproved routing, identity, or connection override")
     if query.get("sslmode") != ["verify-full"]:
         raise ValueError("production DSN must require sslmode=verify-full")
     if query.get("channel_binding") != ["require"]:

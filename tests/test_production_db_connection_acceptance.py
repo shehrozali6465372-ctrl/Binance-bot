@@ -61,6 +61,20 @@ class ProductionDatabaseDsnTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_dsn_metadata("POSTGRES_DSN", dsn)
 
+    def test_rejects_unapproved_connection_and_tls_overrides(self):
+        role = "binance_publisher_app"
+        for override in (
+            "sslrootcert=/tmp/untrusted-root.pem",
+            "sslcert=/tmp/client.crt",
+            "sslkey=/tmp/client.key",
+            "options=-c%20default_transaction_read_only%3Doff",
+            "target_session_attrs=read-write",
+        ):
+            dsn = self.make_dsn(role) + "&" + override
+            with self.subTest(override=override):
+                with self.assertRaises(ValueError):
+                    validate_dsn_metadata("POSTGRES_DSN", dsn)
+
     def test_requires_hostname_verifying_tls_and_channel_binding(self):
         for dsn in (
             self.make_dsn("binance_publisher_app", sslmode="require"),
