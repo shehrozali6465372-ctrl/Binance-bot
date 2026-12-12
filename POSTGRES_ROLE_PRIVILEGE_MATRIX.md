@@ -34,8 +34,8 @@ The matrix below is mirrored by `REQUIRED_TABLE_PRIVILEGES` in `scripts/audit_on
 | `layer1_research_package_versions` | SELECT, INSERT | Versioned research evidence |
 | `editorial_brief_versions` | SELECT, INSERT | Versioned editorial briefs |
 | `content_draft_versions` | SELECT, INSERT | Versioned content drafts |
-| `content_draft_validation_results` | INSERT | Immutable validation results |
-| `visual_validation_results` | INSERT | Immutable visual QA results |
+| `content_draft_validation_results` | SELECT, INSERT | Immutable validation results; SELECT supports deterministic validation reuse |
+| `visual_validation_results` | SELECT, INSERT | Immutable visual QA results; SELECT supports deterministic visual-QA reuse |
 | `image_generation_artifacts` | SELECT, INSERT | Persist and retrieve generated image artifacts |
 | `opportunity_decisions` | SELECT, INSERT | Durable decision records |
 | `layer1_claim_verification_runs` | SELECT, INSERT | Durable claim verification evidence |
