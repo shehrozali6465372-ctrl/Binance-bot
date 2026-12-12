@@ -425,8 +425,39 @@ export async function startAnnouncementWorker({
   }
 }
 
+export async function startConfiguredWorker({
+  env = process.env,
+  startWorker = startAnnouncementWorker,
+  healthServerFactory = createHealthServer,
+  logger = console,
+} = {}) {
+  // Production CMS ingestion is opt-in. Missing, false, or malformed values
+  // keep the service's health endpoint available without opening DB or CMS connections.
+  if (env.BINANCE_CMS_INGESTION_ENABLED !== "true") {
+    const healthServer = healthServerFactory({
+      handler: (request) => {
+        if (request.method !== "GET" || request.url?.split("?", 1)[0] !== "/health") {
+          return { statusCode: 404, body: { status: "not_found" } };
+        }
+        return {
+          statusCode: 200,
+          body: { status: "ok", service: "binance-cms-announcement-worker", ingestion: "disabled" },
+        };
+      },
+    });
+    await healthServer.listen(Number(env.PORT || 10000), "0.0.0.0");
+    logger.warn("Binance CMS ingestion is disabled; health endpoint only");
+    return {
+      ingestionEnabled: false,
+      healthServer,
+      shutdown: async () => healthServer.close(),
+    };
+  }
+  return startWorker();
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  startAnnouncementWorker()
+  startConfiguredWorker()
     .then(({ shutdown }) => {
       let stopping = false;
       const stop = async (signal) => {
