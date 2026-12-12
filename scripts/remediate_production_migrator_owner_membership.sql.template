@@ -2,8 +2,10 @@
 -- Legacy provider-executed template for an explicit owner-to-migrator membership.
 -- PostgreSQL 16+ may also retain a separate bootstrap ADMIN-only row (INHERIT=false, SET=false);
 -- that expected row is not a runtime privilege path and does not need remediation.
--- Run only by the actual membership grantor (or a Neon administrator with authority)
--- in an approved change window. Running as binance_publisher_owner must fail closed.
+-- Run only by the actual grantor of the explicit owner-to-migrator membership
+-- in an approved change window. The bootstrap ADMIN-only row is never a target.
+-- If the explicit grantor is unavailable, NEON ADMINISTRATOR INTERVENTION REQUIRED;
+-- do not run as a different role or attempt to remove the bootstrap membership.
 -- Do not run the production migration profile until the postcondition passes.
 BEGIN;
 
@@ -11,21 +13,21 @@ DO $preflight$
 DECLARE
     v_grantor text;
 BEGIN
-    SELECT pg_get_userbyid(grantor)
+    SELECT pg_get_userbyid(membership.grantor)
       INTO v_grantor
-      FROM pg_auth_members
-     WHERE roleid = 'binance_publisher_migrator'::regrole
-       AND member = 'binance_publisher_owner'::regrole;
+      FROM pg_auth_members AS membership
+     WHERE membership.roleid = 'binance_publisher_migrator'::regrole
+       AND membership.member = 'binance_publisher_owner'::regrole
+       AND membership.grantor = current_user::regrole
+       AND NOT (
+           membership.admin_option IS TRUE
+           AND membership.inherit_option IS FALSE
+           AND membership.set_option IS FALSE
+       );
 
     IF v_grantor IS NULL THEN
         RAISE EXCEPTION
-            'expected owner-to-migrator membership was not found; stop and re-audit';
-    END IF;
-
-    IF v_grantor <> current_user THEN
-        RAISE EXCEPTION
-            'membership grantor is %, current user is %; Neon administrator intervention required',
-            v_grantor, current_user;
+            'no explicit owner-to-migrator membership granted by current_user; bootstrap ADMIN-only membership is not a remediation target';
     END IF;
 END
 $preflight$;

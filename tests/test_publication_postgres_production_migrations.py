@@ -78,7 +78,7 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         sql = " ".join(" ".join(statement.split()) for statement in source.split(";") if statement.strip()).upper()
         compact = "".join(sql.split())
         self.assertIn("FROM PG_AUTH_MEMBERS", sql)
-        self.assertIn("PG_GET_USERBYID(GRANTOR)", compact)
+        self.assertIn("PG_GET_USERBYID(MEMBERSHIP.GRANTOR)", compact)
         self.assertIn("CURRENT_USER", sql)
         self.assertIn("NEON ADMINISTRATOR INTERVENTION REQUIRED", sql)
         self.assertLess(sql.index("FROM PG_AUTH_MEMBERS"), sql.index("REVOKE BINANCE_PUBLISHER_MIGRATOR FROM BINANCE_PUBLISHER_OWNER"))
@@ -90,6 +90,21 @@ class ProductionPublicationMigrationProfileTests(unittest.TestCase):
         self.assertIn("BEGIN", sql)
         self.assertIn("COMMIT", sql)
         self.assertNotIn("PASSWORD", sql)
+
+    def test_owner_remediation_selects_only_the_current_grantors_membership_row(self):
+        source = Path("scripts/remediate_production_migrator_owner_membership.sql.template").read_text()
+        preflight = source.split("REVOKE binance_publisher_migrator FROM binance_publisher_owner", 1)[0]
+        compact = "".join(preflight.upper().split())
+        self.assertIn(
+            "ANDMEMBERSHIP.GRANTOR=CURRENT_USER::REGROLE",
+            compact,
+            "multiple grantors can own rows for the same role/member pair; target the executing grantor row",
+        )
+        self.assertIn(
+            "ANDNOT(MEMBERSHIP.ADMIN_OPTIONISTRUEANDMEMBERSHIP.INHERIT_OPTIONISFALSEANDMEMBERSHIP.SET_OPTIONISFALSE)",
+            compact,
+            "do not select the PostgreSQL bootstrap ADMIN-only row for remediation",
+        )
 
     def test_validation_result_runtime_grants_are_read_insert_only(self):
         from layer1.onchain_postgres import _split_sql_statements

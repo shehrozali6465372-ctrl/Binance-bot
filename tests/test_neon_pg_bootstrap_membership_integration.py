@@ -11,6 +11,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 ROOT = Path(__file__).resolve().parents[1]
 GRANTS_SQL = ROOT / "scripts" / "production" / "announcement_importer_prod_runtime_grants.sql"
+REMEDIATION_SQL = ROOT / "scripts" / "remediate_production_migrator_owner_membership.sql.template"
 
 
 @unittest.skipUnless(
@@ -142,6 +143,81 @@ class NeonBootstrapMembershipIntegrationTests(unittest.TestCase):
                     "binance_publisher_migrator",
                     "neondb_owner",
                 ):
+                    admin.execute(f'DROP ROLE IF EXISTS "{role}"')
+
+
+    def test_legacy_remediation_targets_explicit_grantor_and_preserves_bootstrap_row(self):
+        admin_dsn = os.environ["NEON_BOOTSTRAP_TEST_DSN"]
+        admin_params = conninfo_to_dict(admin_dsn)
+        owner_password = "isolated-legacy-owner-test-password"
+        database = "binance_neon_legacy_remediation_test"
+        owner_params = {**admin_params, "dbname": database, "user": "binance_publisher_owner", "password": owner_password}
+
+        with psycopg.connect(admin_dsn, autocommit=True) as admin:
+            admin.execute(f"DROP DATABASE IF EXISTS {database} WITH (FORCE)")
+            for role in ("binance_publisher_migrator", "binance_publisher_owner"):
+                admin.execute(f'DROP ROLE IF EXISTS "{role}"')
+            admin.execute(
+                sql.SQL("CREATE ROLE binance_publisher_owner LOGIN CREATEROLE NOINHERIT PASSWORD {}")
+                .format(sql.Literal(owner_password))
+            )
+            admin.execute(f"CREATE DATABASE {database} OWNER binance_publisher_owner")
+
+        try:
+            with psycopg.connect(make_conninfo(**owner_params), autocommit=True) as owner:
+                owner.execute(
+                    "CREATE ROLE binance_publisher_migrator "
+                    "NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS"
+                )
+                owner.execute(
+                    "GRANT binance_publisher_migrator TO binance_publisher_owner "
+                    "WITH SET TRUE, INHERIT FALSE"
+                )
+
+                memberships = owner.execute(
+                    """SELECT grantor.rolname, membership.admin_option,
+                              membership.inherit_option, membership.set_option
+                       FROM pg_auth_members AS membership
+                       JOIN pg_roles AS granted ON granted.oid = membership.roleid
+                       JOIN pg_roles AS member ON member.oid = membership.member
+                       JOIN pg_roles AS grantor ON grantor.oid = membership.grantor
+                       WHERE granted.rolname = 'binance_publisher_migrator'
+                         AND member.rolname = 'binance_publisher_owner'
+                       ORDER BY grantor.rolname"""
+                ).fetchall()
+                self.assertEqual(
+                    memberships,
+                    [
+                        ("binance_publisher_owner", False, False, True),
+                        ("cloud_admin", True, False, False),
+                    ],
+                )
+
+                owner.execute(REMEDIATION_SQL.read_text(encoding="utf-8"), prepare=False)
+
+                remaining = owner.execute(
+                    """SELECT grantor.rolname, membership.admin_option,
+                              membership.inherit_option, membership.set_option
+                       FROM pg_auth_members AS membership
+                       JOIN pg_roles AS granted ON granted.oid = membership.roleid
+                       JOIN pg_roles AS member ON member.oid = membership.member
+                       JOIN pg_roles AS grantor ON grantor.oid = membership.grantor
+                       WHERE granted.rolname = 'binance_publisher_migrator'
+                         AND member.rolname = 'binance_publisher_owner'"""
+                ).fetchall()
+                self.assertEqual(remaining, [("cloud_admin", True, False, False)])
+                self.assertEqual(
+                    owner.execute(
+                        """SELECT pg_has_role('binance_publisher_owner', 'binance_publisher_migrator', 'MEMBER'),
+                                  pg_has_role('binance_publisher_owner', 'binance_publisher_migrator', 'SET'),
+                                  pg_has_role('binance_publisher_owner', 'binance_publisher_migrator', 'USAGE')"""
+                    ).fetchone(),
+                    (True, False, False),
+                )
+        finally:
+            with psycopg.connect(admin_dsn, autocommit=True) as admin:
+                admin.execute(f"DROP DATABASE IF EXISTS {database} WITH (FORCE)")
+                for role in ("binance_publisher_migrator", "binance_publisher_owner"):
                     admin.execute(f'DROP ROLE IF EXISTS "{role}"')
 
 
