@@ -50,3 +50,10 @@ test("scheduled worker refuses to run unless CMS receipt signing is configured a
   }
   assert.match(validation, /loadReceiptSigningConfig/);
 });
+
+test("scheduled worker receives the explicit CMS ingestion enable flag", () => {
+  assert.ok(workflow.includes("if: vars.BINANCE_CMS_INGESTION_ENABLED == 'true'"));
+  const runStep = workflow.split("- name: Run CMS listener")[1];
+  assert.ok(runStep, "bounded listener step must exist");
+  assert.ok(runStep.includes("BINANCE_CMS_INGESTION_ENABLED: ${{ vars.BINANCE_CMS_INGESTION_ENABLED }}"));
+});
