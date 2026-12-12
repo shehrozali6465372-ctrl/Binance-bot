@@ -50,7 +50,16 @@ jobs:
           set -euo pipefail
           python - <<'PY'
           import errno
+          import os
           import socket
+          import ssl
+
+          ca_paths = ssl.get_default_verify_paths()
+          ca_file = ca_paths.cafile or ca_paths.openssl_cafile
+          if not ca_file or not os.path.isfile(ca_file):
+              print("SYSTEM_CA_BUNDLE=FAIL; failure_class=SYSTEM_CA_BUNDLE_UNAVAILABLE")
+              raise SystemExit(2)
+          print("SYSTEM_CA_BUNDLE=PASS")
 
           host = "ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech"
           try:
