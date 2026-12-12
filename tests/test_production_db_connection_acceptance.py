@@ -1,5 +1,7 @@
 import unittest
+import errno
 import inspect
+import json
 from pathlib import Path
 
 from scripts.production_db_connection_acceptance import (
@@ -22,6 +24,72 @@ from scripts.production_db_connection_acceptance import (
 )
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
 
+
+class SafeExceptionDiagnosticTests(unittest.TestCase):
+    def test_classifies_safe_driver_diagnostic_fields(self):
+        from scripts.production_db_connection_acceptance import classify_failure
+        class Diagnostic:
+            message_primary = "password authentication failed for protected user"
+            message_detail = None
+            message_hint = None
+            context = None
+        class DriverError(RuntimeError):
+            diag = Diagnostic()
+        self.assertEqual(classify_failure(DriverError("")), "AUTHENTICATION_FAILED")
+
+    def test_classifies_permission_and_source_address_errno(self):
+        from scripts.production_db_connection_acceptance import classify_failure
+        self.assertEqual(classify_failure(PermissionError(errno.EPERM, "operation not permitted")), "NETWORK_POLICY_BLOCKED")
+        self.assertEqual(classify_failure(OSError(errno.EADDRNOTAVAIL, "address unavailable")), "NETWORK_SOURCE_ADDRESS_UNAVAILABLE")
+
+    def test_classifies_os_errno_when_libpq_message_is_unstructured(self):
+        from scripts.production_db_connection_acceptance import classify_failure
+        error = OSError(errno.ENETUNREACH, "sensitive endpoint details")
+        self.assertEqual(classify_failure(error), "NETWORK_UNREACHABLE")
+
+    def test_reports_only_safe_flags_errno_and_exception_types_for_nested_errors(self):
+        from scripts.production_db_connection_acceptance import safe_exception_diagnostics
+        cause = OSError(errno.ENETUNREACH, "network is unreachable for private-host")
+        try:
+            raise RuntimeError("connect using user:private-password to private-host") from cause
+        except RuntimeError as error:
+            diagnostics = safe_exception_diagnostics(error)
+        serialized = json.dumps(diagnostics)
+        self.assertEqual(len(diagnostics), 2)
+        self.assertTrue(diagnostics[0]["flags"]["connection"])
+        self.assertTrue(diagnostics[1]["flags"]["network_unreachable"])
+        self.assertEqual(diagnostics[1]["errno"], errno.ENETUNREACH)
+        self.assertNotIn("private-password", serialized)
+        self.assertNotIn("private-host", serialized)
+
+    def test_diagnostics_include_ipv4_candidate_and_attempt_counts(self):
+        from scripts.production_db_connection_acceptance import safe_exception_diagnostics
+        error = RuntimeError("connection failed")
+        error.ipv4_candidate_count = 3
+        error.ipv4_attempted_count = 1
+        diagnostic = safe_exception_diagnostics(error)[0]
+        self.assertEqual(diagnostic["ipv4_candidate_count"], 3)
+        self.assertEqual(diagnostic["ipv4_attempted_count"], 1)
+
+    def test_diagnostics_include_only_allowlisted_message_terms(self):
+        from scripts.production_db_connection_acceptance import safe_exception_diagnostics
+        error = RuntimeError("operation not permitted while connecting to private-host with password secret")
+        diagnostics = safe_exception_diagnostics(error)
+        terms = diagnostics[0]["message_terms"]
+        self.assertIn("operation", terms)
+        self.assertIn("permitted", terms)
+        self.assertIn("connecting", terms)
+        serialized = json.dumps(diagnostics)
+        self.assertNotIn("private-host", serialized)
+        self.assertNotIn("secret", serialized)
+
+    def test_diagnostics_identify_reset_and_invalid_option_without_raw_text(self):
+        from scripts.production_db_connection_acceptance import safe_exception_diagnostics
+        error = RuntimeError("server closed the connection unexpectedly: invalid connection option secret")
+        diagnostics = safe_exception_diagnostics(error)
+        self.assertTrue(diagnostics[0]["flags"]["connection_reset"])
+        self.assertTrue(diagnostics[0]["flags"]["invalid_option"])
+        self.assertNotIn("secret", json.dumps(diagnostics))
 
 class IPv4ConnectionFallbackTests(unittest.TestCase):
     def test_retries_network_unreachable_addresses_without_changing_tls_hostname_dsn(self):
@@ -47,6 +115,20 @@ class IPv4ConnectionFallbackTests(unittest.TestCase):
         self.assertEqual([call[1]["hostaddr"] for call in calls], ["192.0.2.10", "192.0.2.11"])
         self.assertIn("approved-host.example", calls[0][0])
         self.assertEqual(calls[0][1]["options"], "-c default_transaction_read_only=on")
+
+    def test_unclassified_failure_records_candidate_count_without_retrying(self):
+        from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
+        calls = []
+
+        def connect(_dsn, **kwargs):
+            calls.append(kwargs["hostaddr"])
+            raise RuntimeError("unclassified connection failure")
+
+        with self.assertRaisesRegex(RuntimeError, "unclassified connection failure") as raised:
+            connect_with_ipv4_fallback(connect, "postgresql://approved-host/db", ["192.0.2.10", "192.0.2.11", "192.0.2.12"])
+        self.assertEqual(calls, ["192.0.2.10"])
+        self.assertEqual(raised.exception.ipv4_candidate_count, 3)
+        self.assertEqual(raised.exception.ipv4_attempted_count, 1)
 
     def test_does_not_retry_authentication_or_tls_failures(self):
         from scripts.production_db_connection_acceptance import connect_with_ipv4_fallback
