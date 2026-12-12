@@ -3,7 +3,7 @@
 **Project:** Binance Square Write-to-Earn Agent
 **Policy ID:** AI-CRMP-001
 **Approved by:** Project owner, 2026-12-12
-**Implementation status:** Repository branch-protection change applied; policy documentation under review.
+**Implementation status:** Owner-approved 2026-12-12; repository branch-protection change applied; AI-only review/merge policy active.
 
 ## 1. Purpose and authority
 
