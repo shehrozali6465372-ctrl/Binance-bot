@@ -26,6 +26,7 @@ class RestoreConfig:
     b2_account: str
     b2_key: str
     age_identity: str
+    age_recipient: str
 
 
 def config_from_env(env: dict[str, str] | None = None) -> RestoreConfig:
@@ -42,6 +43,7 @@ def config_from_env(env: dict[str, str] | None = None) -> RestoreConfig:
         b2_account=source.get("B2_RESTORE_APPLICATION_KEY_ID", ""),
         b2_key=source.get("B2_RESTORE_APPLICATION_KEY", ""),
         age_identity=source.get("BACKUP_AGE_IDENTITY_PROTECTED", ""),
+        age_recipient=source.get("BACKUP_AGE_RECIPIENT", ""),
     )
 
 
@@ -76,6 +78,8 @@ def validate_config(cfg: RestoreConfig) -> None:
         raise ValueError("backup filename must be an exact timestamped production AGE object basename")
     if not cfg.age_identity.strip():
         raise ValueError("protected AGE identity is required")
+    if not cfg.age_recipient.startswith("age1") or len(cfg.age_recipient) < 20:
+        raise ValueError("configured public AGE recipient is required")
 
 
 def _pg_environment(cfg: RestoreConfig, pgpass: Path) -> dict[str, str]:
@@ -116,9 +120,12 @@ def run_restore(cfg: RestoreConfig) -> str:
         identity = tmp / "age-identity.txt"
         archive = tmp / "restore.dump"
         pgpass = tmp / "pgpass"
-        subprocess.run(["rclone", "copyto", remote, str(encrypted)], check=True, env=rclone_env)
         identity.write_text(cfg.age_identity.rstrip() + "\n", encoding="utf-8")
         os.chmod(identity, 0o600)
+        identity_check = subprocess.run(["age-keygen", "-y", str(identity)], check=True, env=base_env, capture_output=True, text=True)
+        if cfg.age_recipient not in {line.strip() for line in identity_check.stdout.splitlines()}:
+            raise ValueError("protected AGE identity does not match the configured public recipient")
+        subprocess.run(["rclone", "copyto", remote, str(encrypted)], check=True, env=rclone_env)
         subprocess.run(["age", "--decrypt", "--identity", str(identity), "--output", str(archive), str(encrypted)], check=True, env=base_env)
         identity.unlink(missing_ok=True)
         subprocess.run(["pg_restore", "--list", str(archive)], check=True, env=base_env, stdout=subprocess.DEVNULL)
