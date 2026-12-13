@@ -291,6 +291,27 @@ class BackupFreshnessRecoveryTests(unittest.TestCase):
         self.assertEqual(result["url"], "https://example.test/recovery")
         post.assert_not_called()
 
+    def test_untagged_manual_success_after_missed_slot_is_accepted_as_recovery(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_freshness_slot
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [{"id": 442927671, "path": ".github/workflows/monitor-database-backup-freshness.yml", "state": "active"}]}
+            if "event=schedule" in url:
+                return {"workflow_runs": [{"created_at": "2026-12-12T21:58:10Z", "status": "completed", "conclusion": "success"}]}
+            if "event=workflow_dispatch" in url:
+                return {"workflow_runs": [{"display_title": "Daily encrypted PostgreSQL backup freshness monitor", "created_at": "2026-12-13T09:11:52Z", "status": "completed", "conclusion": "success", "html_url": "https://example.test/manual-recovery"}]}
+            raise AssertionError(url)
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), \
+             patch("scripts.check_backup_workflow_health._github_post") as post:
+            result = recover_missed_freshness_slot("owner/repo", "token", "https://api.github.com", now=datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc))
+
+        self.assertEqual(result["state"], "recovered")
+        self.assertEqual(result["url"], "https://example.test/manual-recovery")
+        post.assert_not_called()
+
     def test_in_progress_recovery_is_not_dispatched_twice(self):
         from unittest.mock import patch
         from scripts.check_backup_workflow_health import recover_missed_freshness_slot

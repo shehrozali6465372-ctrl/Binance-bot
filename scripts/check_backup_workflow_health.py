@@ -267,10 +267,19 @@ def recover_missed_freshness_slot(
 
     recovery_runs = runs_for_event("workflow_dispatch")
     recovery_title = f"Backup freshness recovery [{slot_text}]"
+    eligible_recoveries = [
+        item for item in recovery_runs
+        if isinstance(item.get("created_at"), str)
+        and slot <= _timestamp(item["created_at"]) <= current
+    ]
     existing = next(
-        (item for item in recovery_runs if item.get("display_title") == recovery_title),
+        (item for item in eligible_recoveries if item.get("display_title") == recovery_title),
         None,
     )
+    # A successful manual check after the missed slot is also a valid read-only
+    # recovery, including older dispatches that predate the slot-tagged run name.
+    if existing is None and eligible_recoveries:
+        existing = max(eligible_recoveries, key=lambda item: _timestamp(item["created_at"]))
     if existing:
         status = existing.get("status")
         if status == "completed" and existing.get("conclusion") == "success":
