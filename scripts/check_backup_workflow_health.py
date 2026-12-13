@@ -254,8 +254,12 @@ def recover_missed_freshness_slot(
         return runs
 
     scheduled_runs = runs_for_event("schedule")
+    # A delayed run for an earlier cron slot must not satisfy this slot. The
+    # configured grace interval is the maximum correlation window for cron
+    # dispatch; beyond it, use an explicit recovery dispatch instead.
+    scheduled_window_end = slot + grace
     if any(
-        slot <= _timestamp(item["created_at"]) <= current
+        slot <= _timestamp(item["created_at"]) <= min(scheduled_window_end, current)
         for item in scheduled_runs
         if isinstance(item, dict) and isinstance(item.get("created_at"), str)
     ):
@@ -272,14 +276,28 @@ def recover_missed_freshness_slot(
         if isinstance(item.get("created_at"), str)
         and slot <= _timestamp(item["created_at"]) <= current
     ]
+    # Explicitly tagged recovery runs identify their slot. Legacy/manual runs
+    # have no slot identity, so accept them only in the grace-expiry-to-next-
+    # cron-slot window; never let an older manual run satisfy a later slot.
     existing = next(
         (item for item in eligible_recoveries if item.get("display_title") == recovery_title),
         None,
     )
-    # A successful manual check after the missed slot is also a valid read-only
-    # recovery, including older dispatches that predate the slot-tagged run name.
-    if existing is None and eligible_recoveries:
-        existing = max(eligible_recoveries, key=lambda item: _timestamp(item["created_at"]))
+    if existing is None:
+        future_slots = []
+        for day_offset in (0, 1):
+            day = (slot + timedelta(days=day_offset)).date()
+            for hour, minute in schedule["slots"]:
+                candidate = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
+                if candidate > slot:
+                    future_slots.append(candidate)
+        next_slot = min(future_slots)
+        legacy_recoveries = [
+            item for item in eligible_recoveries
+            if slot + grace <= _timestamp(item["created_at"]) < next_slot
+        ]
+        if legacy_recoveries:
+            existing = max(legacy_recoveries, key=lambda item: _timestamp(item["created_at"]))
     if existing:
         status = existing.get("status")
         if status == "completed" and existing.get("conclusion") == "success":
