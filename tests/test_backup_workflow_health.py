@@ -246,6 +246,11 @@ class BackupFreshnessRecoveryTests(unittest.TestCase):
             if "/actions/workflows?" in url:
                 return {"workflows": workflows}
             if "event=schedule" in url:
+                from urllib.parse import parse_qs, urlsplit
+                self.assertEqual(
+                    parse_qs(urlsplit(url).query)["created"],
+                    ["2026-12-13..2026-12-13"],
+                )
                 return {"workflow_runs": [{"created_at": "2026-12-12T21:58:10Z", "status": "completed", "conclusion": "success", "html_url": "https://example.test/old"}]}
             if "event=workflow_dispatch" in url:
                 return {"workflow_runs": []}
