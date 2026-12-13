@@ -1,0 +1,82 @@
+name: Cloudflare staging Durable Object contention probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_staging_only:
+        description: "Confirm this action deploys only the staging Worker and rotates its staging-only probe secret"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-staging-do-contention-probe
+  cancel-in-progress: false
+
+jobs:
+  staging-contention:
+    name: Run authenticated staging Durable Object contention probe
+    if: github.ref == 'refs/heads/main' && inputs.confirm_staging_only == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+
+      - name: Checkout the reviewed staging probe implementation
+        uses: actions/checkout@v4
+        with:
+          ref: 4a349a8bf7fa1b9649b6952a240e8197c3995bd1
+          path: probe-source
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.1
+          cache: npm
+          cache-dependency-path: probe-source/cloudflare/backup-scheduler/package-lock.json
+
+      - name: Install pinned staging toolchain
+        working-directory: probe-source/cloudflare/backup-scheduler
+        run: npm ci --no-audit --no-fund
+
+      - name: Validate staging deployment bundle
+        working-directory: probe-source/cloudflare/backup-scheduler
+        run: ./node_modules/.bin/wrangler deploy --dry-run --config wrangler.staging.toml
+
+      - name: Rotate the dedicated staging probe key and deploy staging Worker
+        working-directory: probe-source/cloudflare/backup-scheduler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+            echo "::error::CLOUDFLARE_API_TOKEN secret or CLOUDFLARE_ACCOUNT_ID variable is missing"
+            exit 1
+          fi
+          umask 077
+          probe_key="$(openssl rand -hex 32)"
+          echo "::add-mask::$probe_key"
+          printf '%s\n' "$probe_key" | ./node_modules/.bin/wrangler secret put STAGING_PROBE_KEY --config wrangler.staging.toml
+          printf 'x-staging-probe-key: %s\n' "$probe_key" > "$RUNNER_TEMP/staging-probe-header"
+          unset probe_key
+
+      - name: Exercise the deployed staging Durable Object concurrently
+        working-directory: probe-source/cloudflare/backup-scheduler
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/staging-probe-header" "$RUNNER_TEMP/staging-probe-response.json"' EXIT
+          http_status="$(curl --silent --show-error --max-time 30 --request POST \
+            --header "@$RUNNER_TEMP/staging-probe-header" \
+            --output "$RUNNER_TEMP/staging-probe-response.json" \
+            --write-out '%{http_code}' \
+            https://binance-backup-fallback-scheduler-staging.shehrozjavedjaved542.workers.dev/__staging/lock-contention)"
+          echo "HTTP_STATUS=$http_status"
+          cat "$RUNNER_TEMP/staging-probe-response.json"
+          test "$http_status" = "200"
+          jq -e '.ok == true and (.claim_statuses | sort) == [204, 409] and .released == true' \
+            "$RUNNER_TEMP/staging-probe-response.json" >/dev/null
