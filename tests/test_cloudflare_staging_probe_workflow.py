@@ -34,7 +34,9 @@ class CloudflareStagingProbeWorkflowTests(unittest.TestCase):
         self.assertNotIn("binance-backup-fallback-scheduler.workers.dev", self.text)
 
     def test_cloudflare_credentials_are_scoped_to_the_manual_job(self):
-        self.assertIn("secrets.CLOUDFLARE_API_TOKEN", self.text)
+        self.assertIn("CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN }}", self.text)
+        self.assertIn("CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN", self.text)
+        self.assertNotIn("secrets.CLOUDFLARE_API_TOKEN", self.text)
         self.assertIn("vars.CLOUDFLARE_ACCOUNT_ID", self.text)
         self.assertIn("permissions:", self.text)
         self.assertIn("contents: read", self.text)
