@@ -502,3 +502,38 @@ The same PostgreSQL 16/18 correction also updates `scripts/production/announceme
 - Existing staged worktree `fix/blocker3-prod-migration-gate` is 127 commits behind `main` and 7 ahead, with 15 staged files (64 insertions / 1,098 deletions). Its diff weakens the production role gate by replacing `pg_has_role(..., 'SET')` with `'MEMBER'`, removes migration-login/owner-membership checks and application default-ACL/unclassified-table audits, and deletes migration `0014` plus handoff SQL/tests. PostgreSQL documents `MEMBER` as membership regardless of conferred privileges and `SET` as the ability to execute `SET ROLE` (https://www.postgresql.org/docs/18/functions-info.html). Preserve this worktree but do not commit or merge it; it requires a fresh mainline rebase and restoration of the removed security assertions.
 - Render CMS Web Service `binance-cms-announcement-worker` (`srv-dbrr6ctg1s2s73dbi0cg`) is live on commit `4ee119dae58a965ff8bbf8fb15dca0697405af17` from branch `feature/binance-cms-announcement-worker`. Startup logs confirm `Binance CMS ingestion is disabled; health endpoint only`. The `/health` endpoint was verified HTTP 200 and returned only `status=ok`, the service name, and `ingestion=disabled`. Render CLI updated its health check path from empty to `/health`; the live deployment SHA did not change. The service remains Free plan with auto-deploy enabled on the feature branch, so it is not approved as an always-on ingestion host. The current mainline worker source also retains the strict opt-in guard; do not enable ingestion.
 - Overall verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Keep publisher, CMS ingestion, and media recovery disabled.
+
+
+## 2026-12-13 — staging contention proof and refreshed production DB acceptance
+
+This section supersedes the earlier 2026-12-13 entries that still listed authenticated staging contention as pending and used `49020760458` as the latest production DB acceptance run.
+
+### Cloudflare staging
+
+- PR #100 merged at `4d4178bdfd6c80a70d11e279d2348ab1d5e9f4b4`; it adds the manual-only hosted-runner path using the existing `STAGING_PROBE_KEY` Actions secret. It performs no Wrangler/API mutation, secret rotation, or Worker deployment.
+- Hosted staging-only run `49125950936` passed. The authenticated request returned HTTP 200 and the workflow verified exactly one Durable Object claim `204`, one conflict `409`, and successful release (`released=true`).
+- PR #96 merged at `91928d331d6609655cbae1784201d769b34b19d1` after exact-head AI-CRMP-001 review and all 10 executable hosted checks passed (`run-agent` expected skip). This closes the staging remote contention proof only.
+- Staging Worker version `388f3bae-d187-4949-9dd0-c46e43e98c69` remains isolated with workflow ID `0`, branch marker `staging`, and no Cron schedule. Production Worker/Cron remain absent/disabled. No production dispatch, migration, DB write, CMS ingestion, recovery activation, or publication occurred.
+
+### Production DB external-runner acceptance
+
+- Read-only workflow `49126465267` passed on main commit `91928d331d6609655cbae1784201d769b34b19d1`. All three production DSNs passed exact host/database/role identity and least-privilege assertions with no violations:
+  - `POSTGRES_DSN` → `binance_publisher_app`.
+  - `ANNOUNCEMENT_DATABASE_URL` → `binance_announcement_importer_prod`.
+  - `BINANCE_ANNOUNCEMENT_DATABASE_URL` → `binance_announcement_worker`.
+- External runner: IPv4 DNS 3/3 candidates; TCP 3/3 reachable; TLS 1.3 (`TLS_AES_256_GCM_SHA384`) with system CA and hostname verification PASS. Each database connection used `sslmode=verify-full`, `channel_binding=require`, verified client TLS, and read-only transaction. Each role had no elevated attributes, unexpected memberships, public schema CREATE, or relation ownership; expected ACLs and relation ownership matched policy.
+- Migration roles: migrator NOLOGIN/non-elevated; dedicated migration login LOGIN/non-elevated. Accepted PostgreSQL bootstrap membership remains exactly `neondb_owner` → migrator, grantor `cloud_admin`, ADMIN-only / non-inheriting / non-SET; migration login → migrator remains grantor `neondb_owner`, non-admin / non-inheriting / SET-only. Do not revoke the bootstrap row.
+- Synthetic CMS Node signer → Python importer HMAC compatibility PASS (`cms-render-2026-v1`, one trusted key). No live provider calls or production CMS writes.
+- Client TLS terminates at Neon proxy. Backend TLS was not independently observed; record backend transport protection only as provider-documented cloud-network encryption.
+- The workflow explicitly sets read-only transaction defaults and `SET TRANSACTION READ ONLY`. No production writes, migrations, grants/revokes, secret changes, or deployment occurred.
+
+### Remaining NO-GO gates
+
+- Backup/restore: one-hour RPO remains unproven; restore, PITR/WAL continuity, RTO <= 4h, actual 14-day B2 lifecycle expiry, alert delivery and ownership remain open.
+- Render media monitor still needs its approved read-only DB target configuration and verified alert/monitoring operation. Keep `MEDIA_RECOVERY_ENABLED=false`.
+- CMS service remains health-only and is not accepted as an always-on production host; live disposable stream/receipt acceptance remains open. Keep ingestion disabled.
+- Media-ticket encryption key owner, independent recovery custodian, protected backup/restore, rotation and retirement remain open.
+- Module 9 runtime, owner-controlled mappings/seeds/start positions, shared provider buckets, budgets and resource/alert policies remain open. Do not create a paid worker without a changed owner decision.
+- Live Binance provider/media/Square publication, receipt reconciliation, failure/retry acceptance and final release verification remain open.
+
+**Overall verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.** The above verification does not authorize production migrations, role/grant changes, secret rotation, deployments, CMS ingestion, media recovery, backup Cron activation, or Square publishing.
