@@ -7,7 +7,7 @@
 
 ## Current continuation checkpoint — 2026-12-13 (supersedes earlier checkpoints)
 
-**Current main (verified):** b2b05a3a3dffc66d2226afd6a871b1bb80cc7582
+**Main at production acceptance checkpoint (verified):** 4a6516970f1d8a2ae8ccd9938c191e68cc5c1355
 **Overall status: PARTIAL / NOT PRODUCTION-READY / NO-GO.** Production publishing, CMS ingestion, and media recovery remain disabled. No production activation was performed.
 
 ### PR #92 — exact-head review and merge (2026-12-13)
@@ -20,12 +20,22 @@
 - Post-merge read-only production acceptance run `49019869768` passed all three production DSNs and the CMS synthetic signer/verifier compatibility gate. See the following acceptance addendum for exact boundaries and TLS qualification.
 - No production SQL, role/grant change, migration, secret change, deployment, publishing, CMS ingestion, or media recovery action was performed by the merge or acceptance run.
 
+### PR #93 — exact-head review, merge and production verification (2026-12-13)
+
+- PR #93 merged successfully. Reviewed head: `677e7f597200df00769aa9ca0b74638238cde5aa`; merge commit: `4a6516970f1d8a2ae8ccd9938c191e68cc5c1355`.
+- All seven required branch-protection contexts passed, including PostgreSQL 16/18 integration with the new `pg_roles` assertions. `run-agent` was intentionally skipped and is not required.
+- Local focused suite: 108 passed, 2 PostgreSQL integration tests skipped because native PostgreSQL cannot start in the remote sandbox (`shmget` unavailable); compileall and `git diff --check` passed. Hosted PG16/18 integration tests passed.
+- The AI-CRMP-001 exact-head review report was recorded in PR #93, followed by a post-merge acceptance audit comment.
+- Post-merge read-only production acceptance run `49020760458` passed all three DSNs with the new migrator/login role-attribute checks. Blocker #4 is CLOSED for the verified production role boundary.
+- No production SQL writes, role/grant changes, migrations, credential changes, deployments, publishing, CMS ingestion or media recovery activation occurred.
+
 ### Merged and verified
 
 - PR #88 — documentation/hardening updates; merge commit `c81bf84a3dab4587c287317a254c00e2808d2ba5`.
 - PR #90 — read-only production DB migration-role grantor audit; merge commit `34f007b084d43f0eddb37eae9183c20d026e8bef`.
 - PR #91 — isolated Cloudflare backup scheduler staging configuration/tests; merge commit `2759d3f8dbd7605bffd334dc6e788bec4129be2d`.
 - PR #92 — PostgreSQL 16/18 bootstrap membership acceptance and grantor-specific remediation; merge commit `b2b05a3a3dffc66d2226afd6a871b1bb80cc7582`.
+- PR #93 — read-only migrator LOGIN/NOLOGIN and elevated-attribute acceptance; merge commit `4a6516970f1d8a2ae8ccd9938c191e68cc5c1355`.
 - PR #75 — read-only media-upload backlog and Render Cron monitoring; merge commit ceefdf79cd0edb14e5c15f265e3ed64a84d320ae.
 - PR #76 — PostgreSQL runtime-role matrix and validation-result grants alignment; merge commit e5a99a565a64a2c85179c6b473fa5cc0b1acb12a.
 - PR #77 — deterministic provider quota sharing test; merge commit aaf79bd1c4b7d07ce90732f7f43b0667c987f915.
@@ -56,16 +66,23 @@ Post-merge acceptance `49010531114` on merge commit `34f007b084d43f0eddb37eae918
 - Each target reported the expected direct migrator memberships: `neondb_owner` granted by `cloud_admin` with `ADMIN=true`, `INHERIT=false`, `SET=false`; `binance_publisher_migration_login` granted by `neondb_owner` with `ADMIN=false`, `INHERIT=false`, `SET=true`. Runtime publisher/importer/worker roles had no unexpected memberships or elevated attributes.
 - The synthetic CMS Node signer → Python importer HMAC verification passed in the hosted runner. It did not invoke Binance providers or write to production CMS tables.
 - TLS terminates at the Neon proxy (`tls_termination_point=NEON_PROXY`); backend TLS was not independently observed. Do not describe this as end-to-end client-to-PostgreSQL TLS verification.
-- The current acceptance script still does not inspect the `pg_roles` flags for `binance_publisher_migrator` (`NOLOGIN`) and `binance_publisher_migration_login` (`LOGIN`) directly. A follow-up read-only code/test change adds those checks; until that change is merged and rerun against production, Blocker #4 remains PARTIAL.
+- PR #93 added the `pg_roles` flags for `binance_publisher_migrator` (`NOLOGIN`) and `binance_publisher_migration_login` (`LOGIN`) to the read-only acceptance. Post-merge run `49020760458` passed those checks on all three production DSNs; Blocker #4 is CLOSED for the verified role boundary.
 - No production writes, migrations, role/grant changes, credential changes or activation occurred.
 
-### Follow-up migrator role-attribute audit — in progress
+### Follow-up migrator role-attribute audit — completed
 
-- The post-merge acceptance verified the exact membership options and grantors, but did not query `pg_roles` for the two migration-role attribute sets. The current follow-up branch `fix/production-db-migration-role-attributes-2026-12-13` adds a read-only `pg_roles` query for `binance_publisher_migrator` and `binance_publisher_migration_login`.
-- Required flags: migrator must be `NOLOGIN`; migration login must be `LOGIN`; neither may be SUPERUSER, CREATEDB, CREATEROLE, REPLICATION, or BYPASSRLS.
-- TDD: four focused unit tests were added first and failed because the query/validator did not exist; implementation and tests now pass. The existing real PostgreSQL 16/18 membership integration test also invokes the same query/validator against the roles it creates.
-- Local focused regression: 108 passed, 2 PostgreSQL integration tests skipped because the remote sandbox cannot start native PostgreSQL (`shmget` unavailable); `compileall` and `git diff --check` passed. Hosted PostgreSQL 16/18 CI and a fresh read-only production acceptance are required after merge before closing Blocker #4.
-- This change only reads `pg_roles`; it performs no production role/grant changes.
+- PR #93 merged at `4a6516970f1d8a2ae8ccd9938c191e68cc5c1355`. The read-only acceptance now queries `pg_roles` for `binance_publisher_migrator` and `binance_publisher_migration_login`.
+- Production acceptance run `49020760458` passed on all three DSNs: `binance_publisher_migrator` is `NOLOGIN`; `binance_publisher_migration_login` is `LOGIN`; both have SUPERUSER, CREATEDB, CREATEROLE, REPLICATION and BYPASSRLS false.
+- The same run revalidated the exact membership edges: `neondb_owner` → migrator is the `cloud_admin` ADMIN-only / non-inheriting / non-SET bootstrap row; migration login → migrator remains `neondb_owner`-granted, SET-only, non-admin and non-inheriting.
+- Hosted PostgreSQL 16/18 integration tests passed with the same query/validator; local focused suite was 108 passed, 2 skipped because the remote sandbox cannot start native PostgreSQL. Compileall and diff check passed.
+- This closes Blocker #4 for the verified production role boundary. The query is read-only; no production role/grant change was made.
+
+### Post-PR93 production role-attribute acceptance — run 49020760458
+
+- Executed on `main` commit `4a6516970f1d8a2ae8ccd9938c191e68cc5c1355` using the existing read-only Production DB Connection Acceptance workflow. All three production DSNs passed database identity, DNS/TCP, `sslmode=verify-full`, `channel_binding=require`, TLS 1.3 client-to-Neon-proxy certificate-chain/hostname verification, read-only transaction, runtime ACL, ownership and membership checks.
+- All three DSNs reported `binance_publisher_migrator.rolcanlogin=false` and `binance_publisher_migration_login.rolcanlogin=true`; both roles had `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolreplication=false`, and `rolbypassrls=false`.
+- Exact membership options and grantors remained correct. Synthetic CMS Node signer → Python importer HMAC compatibility also passed. No provider calls or production CMS table writes occurred.
+- Client TLS terminates at Neon proxy; backend TLS was not independently observed. No production writes, migrations, role/grant changes, credential changes or activation occurred.
 
 ### Backup evidence and open recovery gates
 
@@ -114,8 +131,8 @@ The production DB acceptance verifies CMS table ACLs and runtime roles; it is no
 
 ### Remaining production NO-GO gates
 
-1. Merge the follow-up read-only migrator role-attribute audit, then rerun production acceptance to prove `binance_publisher_migrator` is NOLOGIN and `binance_publisher_migration_login` is LOGIN with no elevated attributes. No production role changes are authorized.
-2. Obtain the correct AGE identity from its custodian through an approved secure mount; restore the latest encrypted B2 backup in isolation, verify integrity, and measure RPO <= 1 hour / RTO <= 4 hours. Observe the actual 14-day lifecycle expiry.
+1. Obtain the correct AGE identity from its custodian through an approved secure mount; restore the latest encrypted B2 backup in isolation, verify integrity, and measure RPO <= 1 hour / RTO <= 4 hours. Observe the actual 14-day lifecycle expiry.
+2. Resolve the backup cadence/RPO gap with an owner-approved higher-frequency backup/WAL/PITR design and alert threshold. The latest measured backup age was 1.64 hours; daily workflow PASS is not one-hour RPO PASS.
 3. Continue read-only monitoring of the Render recovery Cron now deployed from `main`; resolve missed-run grace/alert ownership and the CMS always-on/network design with the service owner. Keep MEDIA_RECOVERY_ENABLED false and CMS ingestion disabled.
 4. Cloudflare staging Worker and isolated SQLite Durable Object are deployed with no Cron and a non-production workflow ID. Remote lock contention/one controlled staging cycle remain unverified; production Worker/Cron activation requires separate explicit approval.
 5. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false` until every gate passes and the user explicitly approves activation.
@@ -411,16 +428,16 @@ This is a status reconciliation against the 30-blocker register dated 2026-12-09
 | # | Blocker | Current status | Latest evidence / remaining closure |
 |---:|---|---|---|
 | 1 | Production PostgreSQL target approval | CLOSED for current target | Dedicated production-only Neon project/branch/database/host are recorded; post-merge external-runner acceptance `49019869768` passed identity/TLS/read-only gates for all three DSNs. |
-| 2 | Production migration plan / backup / recovery | PARTIAL / OPEN | Scheduled run `49012317386` skipped duplicate export; freshness run `49013346673` measured the latest object at 1.64h, exceeding RPO <= 1h. Latest-object restore, PITR/WAL data-time proof, RTO <= 4h, actual 14-day B2 expiry and separate production execution GO remain open. |
+| 2 | Production migration plan / backup / recovery | PARTIAL / OPEN | Latest scheduled backup run `49012317386` started 2026-12-12T18:49:26Z; the 2026-12-13 03:30Z slot had not run by 12:46Z and remained inside the documented 18-hour grace. Freshness monitor `49095572239` passed at 09:58Z, but the newest object was already 16.62h old, exceeding the approved RPO <= 1h. Latest-object restore, PITR/WAL data-time proof, RTO <= 4h, actual 14-day B2 expiry and separate production execution GO remain open. |
 | 3 | Media migrations 0006–0010 | VERIFIED on current dedicated target | Latest handoff records 54 tables, 10 sequences, and 31/31 migration checksums matching source. Do not apply migrations again. Recheck only after a new approved migration set. |
-| 4 | Database role separation | PARTIAL | Post-merge acceptance `49019869768` verified the exact owner bootstrap row and migration-login SET-only/non-admin/non-inheriting membership. The acceptance script does not yet query `pg_roles.rolcanlogin` and elevated attributes for `binance_publisher_migrator` (must be NOLOGIN) and `binance_publisher_migration_login` (must be LOGIN, non-elevated); a follow-up read-only audit/test change is in progress. |
+| 4 | Database role separation | CLOSED for verified production role boundary | Post-merge read-only acceptance `49020760458` passed all three DSNs: migrator NOLOGIN; migration-login LOGIN; both non-superuser and without CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS; exact grantor and ADMIN/INHERIT/SET membership edges passed. |
 | 5 | Complete least-privilege audit | CLOSED for current runtime ACL contract | Post-merge acceptance `49019869768` passed publisher ACLs, CMS table/column privileges, role memberships, relation ownership, and sequence grants for all three runtime roles. |
 | 6 | Production DB security acceptance | PARTIAL | Post-merge acceptance `49019869768` passed TLS 1.3 client-to-Neon-proxy CA/hostname verification and channel binding. Neon proxy terminates client TLS; backend proxy-to-PostgreSQL encryption remains provider-managed and was not independently observed. |
 | 7 | Live PostgreSQL integration acceptance | CLOSED for isolated integration scope | Hosted PostgreSQL 16 and 18 membership integration legs and stable aggregator passed; post-merge production external read-only connection/role acceptance `49019869768` also passed. This is not live application publishing/ingestion acceptance. |
 | 8 | Production media-ticket key owner | OPEN | Owner must identify accountable key owner and approve the key source/custody model. No key generated or installed. |
 | 9 | Independent recovery custodian | OPEN | Name a recovery custodian independent of the key owner and define access/recovery responsibility. |
 | 10 | Secure key backup and restore | OPEN | Define protected key backup and recovery procedure; perform a controlled restore drill. No production key material was read or exported. |
-| 11 | Render production secrets provisioning | NOT VERIFIED | Render CLI service inventory was read-only; effective environment-group variables and secret custody were not established. Do not infer absence/presence from repository secret names. |
+| 11 | Render production secrets provisioning | NOT VERIFIED | Render CLI confirmed the CMS Web Service health check is now `/health` and the public endpoint returns HTTP 200 with `ingestion=disabled`; no environment values were read. Secret custody/effective environment-group values remain unverified. The service is still Free plan with auto-deploy enabled on its feature branch, so it is not accepted as an always-on production ingestion host. |
 | 12 | Key rotation acceptance | CODE EXISTS; OPERATIONS OPEN | Keyring/envelope code exists; prove controlled rotation, old-key compatibility, outstanding-ticket inventory and recovery ownership. |
 | 13 | Key retirement proof | OPEN | Prove no persisted encrypted ticket depends on a retiring key before retirement. |
 | 14 | Post-deploy scheduled disabled-path smoke | CLOSED for disabled guard only | Historical Render Cron scheduled runs confirmed MEDIA_RECOVERY_ENABLED is not true and completed successfully. This does not accept enabled recovery. |
@@ -428,10 +445,10 @@ This is a status reconciliation against the 30-blocker register dated 2026-12-09
 | 16 | Production recovery execution | NOT ACCEPTED | No controlled production-like persisted-ticket polling/recovery execution has been accepted. |
 | 17 | Media upload acceptance | NOT TESTED LIVE | Requires separately authorized real storage upload, acknowledgement, receipt, and CDN byte-authenticity verification. |
 | 18 | Cron failure alert delivery | OPEN | Backup watchdog run 49003357669 submitted two emails for stale scheduled workflows, but this does not prove the Render Cron failure-alert route, recipient acknowledgement, or accountable ownership. |
-| 19 | Operational monitoring | PARTIAL | Recovery Cron now runs deployed `main` commit `2759d3f` (PR #75 monitoring code included), auto-deploy OFF, every 15 minutes; recent logs confirm the disabled guard. Missed-run grace/alert ownership and enabled recovery remain unaccepted. |
-| 20 | Hosted CI acceptance | CLOSED | PR #92 exact head `8f2ad88` passed all seven required branch-protection contexts, including PostgreSQL 16/18 legs; run-agent intentionally skipped. |
-| 21 | Branch protection / rulesets | CLOSED for current merge controls | Protected-main required-check enforcement and AI-CRMP-001 exact-head review were exercised by PR #92; it merged at `b2b05a3` after all seven required checks passed. Do not weaken required checks or review policy. |
-| 22 | Release promotion to main | PARTIAL | PR #92 was promoted to `main` at `b2b05a3`; full 21-module production release/deployed-SHA reconciliation remains open. |
+| 19 | Operational monitoring | PARTIAL | Render Cron `crn-dc67756c6qcc73bao9gg` runs every 15 minutes with auto-deploy OFF; its configured branch remains `work/module9-continuation-local`, while the live deployment commit is `2759d3f8dbd7605bffd334dc6e788bec4129be2d` (the main merge commit for PR #91). Logs confirm `MEDIA_RECOVERY_ENABLED is not true`, but the read-only backlog monitor logs that one or more required target settings are missing: `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, and `POSTGRES_ALLOWED_DATABASE`. Keep recovery disabled; add only the dedicated read-only `binance_backup_reader` DSN and target allowlists after explicit approval. The CMS Web Service health check is now `/health` and returns HTTP 200 with ingestion disabled; it remains Free plan and auto-deploy enabled on its feature branch. |
+| 20 | Hosted CI acceptance | CLOSED | PRs #92 and #93 passed all seven required branch-protection contexts; PR #93 included PostgreSQL 16/18 role-attribute integration assertions. `run-agent` intentionally skipped. |
+| 21 | Branch protection / rulesets | CLOSED for current merge controls | Protected-main required-check enforcement and AI-CRMP-001 exact-head review were exercised by PRs #92 and #93; both merged after all seven required checks passed. Do not weaken required checks or review policy. |
+| 22 | Release promotion to main | PARTIAL | PRs #92 and #93 were promoted to `main` at `b2b05a3` and `4a65169`; full 21-module production release/deployed-SHA reconciliation remains open. |
 | 23 | Final release verification | OPEN | Reconcile all module acceptance, deployed SHAs, monitoring, rollback/recovery and separate activation approvals. |
 | 24 | Live Binance provider acceptance | NOT ACCEPTED | No controlled live provider acceptance was performed in this continuation. |
 | 25 | Provider acceptance evidence | IMPLEMENTATION PRESENT; LIVE PROOF OPEN | Durable receipt/authorization snapshot code exists; live provider acceptance and exact authorization-snapshot evidence remain unproven. |
@@ -446,8 +463,8 @@ This is a status reconciliation against the 30-blocker register dated 2026-12-09
 - Module 9's four-chain ingestion runtime is not deployed; no dedicated EVM/Bitcoin/Solana/XRPL worker service exists in the selected Render workspace. Owner-controlled mapping authority, seeds/start positions, provider budgets, shared bucket IDs, resource limits and operational alert thresholds remain unapproved.
 - The owner previously declined the approximately $7/month always-on Render Background Worker. Do not create it, incur that charge, or substitute a Free Web Service/Cron Job without a changed owner decision.
 - Media-ticket encryption key custody, independent recovery custodian, rotation/retirement and secure backup/restore remain unresolved.
-- Cloudflare staging Worker has the isolated `BackupDispatchLock` Durable Object at migration `v1`, with no Cron schedule; production Worker/Cron remain undeployed/disabled. Remote lock-contention and scheduled-cycle proof remain open.
-- CMS worker code is health-only unless BINANCE_CMS_INGESTION_ENABLED is exactly true. Its Render service remains on the feature branch, Free plan, public allowlist 0.0.0.0/0, and no configured Render health-check path.
+- Cloudflare staging Worker has the isolated `BackupDispatchLock` Durable Object at migration `v1`, with no Cron schedule; production Worker/Cron remain undeployed/disabled. Draft PR #96 adds an authenticated staging contention probe: local tests 34/34, Wrangler staging dry-run PASS, and all 10 executable hosted CI checks PASS. Staging version `388f3bae-d187-4949-9dd0-c46e43e98c69` is deployed; unauthenticated POST returns 404. The authenticated live contention result (one 204, one 409, successful release) remains unverified because the remote Android host cannot run the local `workerd` allocator and the credential-bearing request was not sent. PR #98 now adds a manual-only hosted-runner path for the authenticated probe; it requires merge to `main` and explicit `confirm_staging_only=true`. PR #98 is merged; first manual run `49113093077` failed at Wrangler secret update with Cloudflare authentication/permission error `10000`. Cloudflare API confirms staging version `388f3bae-d187-4949-9dd0-c46e43e98c69` and secret bindings unchanged; no secret rotation or deployment occurred. PR #99 changes the workflow to require a new GitHub Actions secret `CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN`, backed by `Individual Workers Editor` scoped only to the staging Worker. Do not broaden the existing `CLOUDFLARE_API_TOKEN`. Keep PR #96 draft until the hosted live proof is obtained.
+- CMS worker code is health-only unless BINANCE_CMS_INGESTION_ENABLED is exactly true. Its Render `/health` check is now configured and verified HTTP 200; the service remains Free plan, auto-deploy enabled on the feature branch, and public ingress `0.0.0.0/0`, so it is not accepted as an always-on production ingestion host.
 
 The 30-blocker register is therefore still **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No green CI result closes live provider, live media, Square publication, key custody, restore/RPO/RTO, dedicated runtime or activation gates.
 
@@ -472,42 +489,84 @@ The initial failure in run `49010531114` was therefore an acceptance-policy fals
 
 The same PostgreSQL 16/18 correction also updates `scripts/production/announcement_importer_prod_runtime_grants.sql`: it no longer treats `pg_has_role(..., 'MEMBER')` as proof of usable migrator privileges. After revoking its own temporary SET grant, it verifies the exact single `cloud_admin` bootstrap row (`ADMIN=true`, `INHERIT=false`, `SET=false`) and requires both `SET` and `USAGE` checks to be false. The temporary grant now explicitly uses `INHERIT FALSE`. A new isolated PostgreSQL 16/18 integration test exercises this SQL end-to-end with `cloud_admin` as the bootstrap superuser, `neondb_owner` as the non-superuser CREATEROLE owner, and verifies the importer receives SELECT only on the two intended CMS tables. This CI test does not connect to or modify production.
 
-## 2026-12-13 — live continuation refresh (supersedes stale entries above)
 
-This note records only the checks actually repeated during the 2026-12-13 continuation. Earlier rows/notes above are retained as history; where they conflict with this section, this section is the newer evidence.
+## 2026-12-13 — Cloudflare staging probe and Render monitor recheck
 
-### GitHub / role-boundary reconciliation
+- Draft PR #96 (`test/cloudflare-staging-do-contention-2026-12-13`, head `4a349a8bf7fa1b9649b6952a240e8197c3995bd1`) adds an authenticated staging-only HTTP probe that issues two concurrent claims against the same `BackupDispatchLock` Durable Object and requires one winner/one conflict followed by release. Local scheduler suite: 34/34 PASS; Wrangler 4.173.1 staging dry-run: PASS (16.26 KiB); hosted CI on the exact head: all 10 executable checks PASS, with `run-agent` intentionally skipped.
+- The staging Worker was deployed from the explicit staging config; current 100% version is `388f3bae-d187-4949-9dd0-c46e43e98c69`. Cloudflare API confirms the staging DO binding and no Cron trigger. A fresh 256-bit `STAGING_PROBE_KEY` was rotated into the staging Worker; the value is stored in a mode-0600 remote-device file and was not written to source control or chat. An unauthenticated POST returns 404. The authenticated live contention probe is still pending. `wrangler dev --remote` could not start on this Android remote host because `workerd` fails its 48-bit virtual-address allocation; do not interpret this host limitation as a deployed Worker failure. PR #98 is merged and its manual dispatch run `49113093077` failed before secret rotation because the existing token lacks the required Worker Editor authorization. The deployed version and secret bindings were rechecked unchanged. PR #99 updates the workflow to require `CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN`, a per-Worker `Individual Workers Editor` token limited to this staging Worker. Keep PR #96 draft until the live contention evidence is recorded.
+- Cloudflare permission evidence: the Worker secret-update API accepts `Individual Workers Editor` (per-Worker scope) or broader `Workers Scripts Write`/Admin roles. Prefer `Individual Workers Editor` on `binance-backup-fallback-scheduler-staging` only; do not broaden the existing provider-verification token. Official references: https://developers.cloudflare.com/api/workers/secrets/methods/update/ and https://developers.cloudflare.com/workers/authorization/workers/. The new GitHub secret must be added by the owner; no token value was created, read, or copied in this session.
+- Production Cloudflare Worker/Cron remain absent/disabled. No production backup workflow was dispatched and no production schedule was changed.
+- Render CLI 2.43.0 recheck in the active `My Workspace` confirms Cron service `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) is not suspended, runs every 15 minutes, auto-deploy OFF, and its live deployment is commit `2759d3f8dbd7605bffd334dc6e788bec4129be2d`. Twenty recent runs logged `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`; this confirms the disabled guard only. The monitor path separately skips because the effective read-only database target settings are missing.
+- The monitor expects `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, and `POSTGRES_ALLOWED_DATABASE`. The least-privilege candidate to propose is the existing `BACKUP_POSTGRES_DSN` using dedicated `binance_backup_reader` (not the write-capable application `POSTGRES_DSN`), with the production host `ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech` and database `binance_publisher_production`; its DSN must retain `sslmode=verify-full` and `channel_binding=require`. `MEDIA_RECOVERY_ENABLED` must remain false. Render CLI 2.43.0 exposes no environment-variable update operation for an existing service, so this production service configuration requires an explicitly approved Dashboard/API handoff. No Render environment values were read or changed.
+- Backup freshness monitor run `49095572239` completed successfully at 2026-12-13T09:58:20Z and measured the latest encrypted object at age 16.62h. This passes the monitor's 36-hour freshness threshold but fails the approved one-hour RPO target. Daily backup run `49012317386` was a successful scheduled run at 2026-12-12T18:49:26Z; the 2026-12-13 03:30Z slot had not run by 12:46Z and remained within the 18-hour grace. Watchdog run `49090553751` at 09:04Z preceded the 09:58Z freshness success and reported two alerts; the next watchdog cycle must re-evaluate freshness, while the Render monitor configuration issue remains.
+- Existing staged worktree `fix/blocker3-prod-migration-gate` is 127 commits behind `main` and 7 ahead, with 15 staged files (64 insertions / 1,098 deletions). Its diff weakens the production role gate by replacing `pg_has_role(..., 'SET')` with `'MEMBER'`, removes migration-login/owner-membership checks and application default-ACL/unclassified-table audits, and deletes migration `0014` plus handoff SQL/tests. PostgreSQL documents `MEMBER` as membership regardless of conferred privileges and `SET` as the ability to execute `SET ROLE` (https://www.postgresql.org/docs/18/functions-info.html). Preserve this worktree but do not commit or merge it; it requires a fresh mainline rebase and restoration of the removed security assertions.
+- Render CMS Web Service `binance-cms-announcement-worker` (`srv-dbrr6ctg1s2s73dbi0cg`) is live on commit `4ee119dae58a965ff8bbf8fb15dca0697405af17` from branch `feature/binance-cms-announcement-worker`. Startup logs confirm `Binance CMS ingestion is disabled; health endpoint only`. The `/health` endpoint was verified HTTP 200 and returned only `status=ok`, the service name, and `ingestion=disabled`. Render CLI updated its health check path from empty to `/health`; the live deployment SHA did not change. The service remains Free plan with auto-deploy enabled on the feature branch, so it is not approved as an always-on ingestion host. The current mainline worker source also retains the strict opt-in guard; do not enable ingestion.
+- Overall verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Keep publisher, CMS ingestion, and media recovery disabled.
 
-- Remote `main` was refreshed at `4a6516970f1d8a2ae8ccd9938c191e68cc5c1355` (PR #93 merge commit). PR #92 remains merged at `b2b05a3a3dffc66d2226afd6a871b1bb80cc7582`; its reviewed head was `8f2ad88de9ad7286f520cca128ba5c7235c8da12`.
-- The production read-only database acceptance run `49020760458` on the PR #93 merge commit succeeded. External-runner DNS, IPv4 TCP, TLS 1.3 client-to-Neon-proxy certificate/hostname validation, `sslmode=verify-full`, `channel_binding=require`, database/role identity, and all three configured DSN checks passed. The CMS Node-to-Python HMAC compatibility check passed. No production DB writes or migrations were performed. Backend proxy-to-PostgreSQL TLS remains provider-managed and was not independently observed.
-- The previously open PR #89 (`fix/production-migrator-grantor-audit-2026-12-12-gh`) was closed unmerged on 2026-12-13. Its strict rejection of the `cloud_admin` bootstrap grantor was superseded by the PostgreSQL 16/18 semantics accepted in merged PR #92. Do not reopen the old `cloud_admin` membership blocker or remove the valid bootstrap ADMIN-only row.
 
-### Backup schedule and latest freshness observation
+## 2026-12-13 — staging contention proof and refreshed production DB acceptance
 
-- Current `main` schedules: daily backup `30 3 * * *`; freshness monitor `7 6,12,18,23 * * *`; backup workflow watchdog `11 3,9,15,21 * * *` (UTC).
-- Freshness run `49031453438` on `main` (`4a651697...`) completed successfully at `2026-12-12T21:58:10Z`. Its exact log reports object `binance_publisher_production-20261212T172059Z.dump.age`, modified `2026-12-12T17:21:30.200Z`, age **4.62 hours**. The script's configured threshold is 36 hours. Therefore this is a successful 36-hour freshness check, not evidence of the approved RPO <= 1 hour.
-- The main watchdog implementation already rejects an expected slot that remains in a non-completed state after its grace period. On the current main base, the focused watchdog suite passed **24/24** and freshness suite passed **7/7**. The two old unmerged monitoring worktrees contain changes already present or superseded on current `main`; no duplicate PR/change was created.
-- Blocker #2 remains PARTIAL/OPEN. No change to backup cadence, fallback grace, retention, or paid infrastructure was made.
+This section supersedes the earlier 2026-12-13 entries that still listed authenticated staging contention as pending and used `49020760458` as the latest production DB acceptance run.
 
-### Neon production account refresh (read-only)
+### Cloudflare staging
 
-- Production-only project `billowing-wildflower-89660878`, primary branch `br-damp-bird-bi3ouq70`, PostgreSQL 18, Singapore, Free plan owner subscription (`free_v3`). Branch is ready but `protected=false`.
-- Project history/PITR retention remains **21,600 seconds (6 hours)**. Compute defaults are capped at 0.25 CU with suspend timeout 0; project IP allowlist is empty and `block_public_connections=false`. These settings are observations, not approval to change them. Public access and absent branch protection remain security/continuity risks requiring a compatible approved configuration; do not lock out application/runner access by changing allowlists without a verified source-IP plan.
-- Existing Neon snapshot-restore branch `br-purple-water-bi258ud1` is a prior provider snapshot restore, not an independent restore of the latest encrypted B2 object. It does not prove B2 decryptability, application-data integrity, RPO <= 1 hour, or RTO <= 4 hours.
+- PR #100 merged at `4d4178bdfd6c80a70d11e279d2348ab1d5e9f4b4`; it adds the manual-only hosted-runner path using the existing `STAGING_PROBE_KEY` Actions secret. It performs no Wrangler/API mutation, secret rotation, or Worker deployment.
+- Hosted staging-only run `49125950936` passed. The authenticated request returned HTTP 200 and the workflow verified exactly one Durable Object claim `204`, one conflict `409`, and successful release (`released=true`).
+- PR #96 merged at `91928d331d6609655cbae1784201d769b34b19d1` after exact-head AI-CRMP-001 review and all 10 executable hosted checks passed (`run-agent` expected skip). This closes the staging remote contention proof only.
+- Staging Worker version `388f3bae-d187-4949-9dd0-c46e43e98c69` remains isolated with workflow ID `0`, branch marker `staging`, and no Cron schedule. Production Worker/Cron remain absent/disabled. No production dispatch, migration, DB write, CMS ingestion, recovery activation, or publication occurred.
 
-### Render service refresh (read-only; workspace `3rd render 3500`)
+### Production DB external-runner acceptance
 
-- Service inventory contains only the existing CMS web service, the existing media-recovery Cron, and an unrelated Pinterest service. No dedicated four-chain Module 9 EVM/Bitcoin/Solana/XRPL worker exists in this workspace.
-- Recovery Cron `crn-dc67756c6qcc73bao9gg`: branch `main`, auto-deploy off, Starter plan, Singapore, every 15 minutes, not suspended. Its service-level environment list contains only `MEDIA_RECOVERY_ENABLED`; `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, and `POSTGRES_ALLOWED_DATABASE` are not configured at service level. Recent logs at `2026-12-12T23:45Z` and `2026-12-13T00:00Z` explicitly report that read-only DB target monitoring is skipped and media recovery is disabled. A successful Cron exit is not a successful DB-monitoring/recovery acceptance.
-- Production DB read-only query as `binance_backup_reader` confirmed the role exists, is LOGIN/non-elevated, has `SELECT` on `public.publication_media_upload_intents`, and has no `UPDATE` privilege. The exact aggregate query used by `monitor_media_upload_backlog()` executed successfully and returned zero state rows (no persisted media-upload intents currently present). This role is therefore suitable for the read-only monitoring query only; it is not authorized to run the state-mutating recovery workflow. The Render Cron still lacks its DSN/allowlist configuration, and no credential was copied from GitHub or exposed.
-- CMS web service `srv-dbrr6ctg1s2s73dbi0cg`: branch `feature/binance-cms-announcement-worker`, auto-deploy on, Free plan, Singapore, one instance, no configured health-check path, and IP allowlist `0.0.0.0/0`. The service-level environment variable names include the CMS ingestion guard and HMAC receipt settings; values were not read. Effective environment-group values are not proven by the service-level variable listing. No Render setting, secret, deployment, or plan was changed.
-- Module 9 always-on runtime remains absent. The owner previously declined the approximately $7/month Background Worker; no new paid resource was created and no free Cron/Web Service substitute was introduced.
+- Read-only workflow `49126465267` passed on main commit `91928d331d6609655cbae1784201d769b34b19d1`. All three production DSNs passed exact host/database/role identity and least-privilege assertions with no violations:
+  - `POSTGRES_DSN` → `binance_publisher_app`.
+  - `ANNOUNCEMENT_DATABASE_URL` → `binance_announcement_importer_prod`.
+  - `BINANCE_ANNOUNCEMENT_DATABASE_URL` → `binance_announcement_worker`.
+- External runner: IPv4 DNS 3/3 candidates; TCP 3/3 reachable; TLS 1.3 (`TLS_AES_256_GCM_SHA384`) with system CA and hostname verification PASS. Each database connection used `sslmode=verify-full`, `channel_binding=require`, verified client TLS, and read-only transaction. Each role had no elevated attributes, unexpected memberships, public schema CREATE, or relation ownership; expected ACLs and relation ownership matched policy.
+- Migration roles: migrator NOLOGIN/non-elevated; dedicated migration login LOGIN/non-elevated. Accepted PostgreSQL bootstrap membership remains exactly `neondb_owner` → migrator, grantor `cloud_admin`, ADMIN-only / non-inheriting / non-SET; migration login → migrator remains grantor `neondb_owner`, non-admin / non-inheriting / SET-only. Do not revoke the bootstrap row.
+- Synthetic CMS Node signer → Python importer HMAC compatibility PASS (`cms-render-2026-v1`, one trusted key). No live provider calls or production CMS writes.
+- Client TLS terminates at Neon proxy. Backend TLS was not independently observed; record backend transport protection only as provider-documented cloud-network encryption.
+- The workflow explicitly sets read-only transaction defaults and `SET TRANSACTION READ ONLY`. No production writes, migrations, grants/revokes, secret changes, or deployment occurred.
 
-### Current verdict
+### Remaining NO-GO gates
 
-- **PARTIAL / NOT PRODUCTION-READY / NO-GO.** Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`.
-- Restore of latest B2 object, correct AGE identity custody, measured RTO, RPO <= 1 hour, actual 14-day B2 expiry, backup alert acknowledgement, and current PITR/WAL data-time proof remain open.
-- Media-ticket key owner, independent recovery custodian, secure key backup/restore, rotation/retirement proof, Render runtime target DSN and environment-group custody remain open.
-- Live provider/CMS acceptance, real media upload/CDN byte verification, Square publication and retry/reconciliation drills remain unaccepted.
-- Cloudflare remains staging-only; remote authenticated Durable Object contention/runtime proof and production scheduler activation remain open.
-- No production migration, production DB write, role/grant change, secret change, deployment, ingestion, recovery activation, or Square publication was performed during this continuation.
+- Backup/restore: one-hour RPO remains unproven; restore, PITR/WAL continuity, RTO <= 4h, actual 14-day B2 lifecycle expiry, alert delivery and ownership remain open.
+- Render media monitor still needs its approved read-only DB target configuration and verified alert/monitoring operation. Keep `MEDIA_RECOVERY_ENABLED=false`.
+- CMS service remains health-only and is not accepted as an always-on production host; live disposable stream/receipt acceptance remains open. Keep ingestion disabled.
+- Media-ticket encryption key owner, independent recovery custodian, protected backup/restore, rotation and retirement remain open.
+- Module 9 runtime, owner-controlled mappings/seeds/start positions, shared provider buckets, budgets and resource/alert policies remain open. Do not create a paid worker without a changed owner decision.
+- Live Binance provider/media/Square publication, receipt reconciliation, failure/retry acceptance and final release verification remain open.
+
+**Overall verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.** The above verification does not authorize production migrations, role/grant changes, secret rotation, deployments, CMS ingestion, media recovery, backup Cron activation, or Square publishing.
+
+
+## 2026-12-13 — fresh B2 backup-age verification
+
+- Read-only freshness monitor run `49126846592` passed at `2026-12-13T15:18:44Z`, but the newest object `binance_publisher_production-20261212T172059Z.dump.age` was modified at `2026-12-12T17:21:30.200Z` and was **21.95 hours old** at check time. The monitor's configured 36-hour threshold is not the approved one-hour RPO; the one-hour RPO remains FAILED/UNMET by approximately 20.95 hours.
+- Daily backup workflow `daily-database-backup.yml` runs once per day at `03:30 UTC`. Scheduled run `49012317386` at `2026-12-12T18:49:39Z` verified the existing object for UTC slot `20261212` and skipped duplicate export; no newer object was created by that run.
+- No backup workflow was dispatched manually and no B2 object was written/deleted. Do not change cadence, retention, or grace, or introduce WAL/PITR services, without a reviewed cost/restore plan and explicit owner approval. Restore, PITR/WAL continuity, RTO <= 4h and observed 14-day expiry remain open.
+
+## 2026-12-13 — detailed Neon and Render service reconciliation (read-only)
+
+This section preserves the useful account/service evidence from the prior PR #94 draft while superseding its older Cloudflare, DB acceptance and backup-age observations with the newer sections above.
+
+### Neon production project metadata
+
+- Last recorded read-only Neon metadata snapshot for production project `billowing-wildflower-89660878` (`Binance-bot-production-only`): primary branch `br-damp-bird-bi3ouq70`, PostgreSQL 18, Singapore, Free plan (`free_v3`), branch `protected=false`, PITR/history retention `21,600 seconds` (6 hours), compute cap `0.25 CU`, suspend timeout `0`, empty project IP allowlist, and `block_public_connections=false`. No automatic snapshot schedule was configured in that snapshot.
+- These are observations, not approval to change billing, branch protection, IP allowlists, public connection settings, compute or retention. Any allowlist change requires a verified source-IP plan to avoid locking out the application and external runners. The current production DB read-only acceptance run `49126465267` verifies connection identity/TLS/ACLs but does not alter these Neon project settings.
+- Existing provider snapshot-restore branch `br-purple-water-bi258ud1` is a prior Neon snapshot restore, not a restore of the latest encrypted B2 object. It does not prove B2 AGE decryptability, latest-backup application-data integrity, RPO <= 1 hour or RTO <= 4 hours.
+
+### Render workspace and media-recovery monitoring
+
+- Current Render CLI v2.43.0 inventory in the active `3rd render 3500` workspace contains the existing media-recovery Cron, CMS web service and unrelated Pinterest web service. No dedicated EVM/Bitcoin/Solana/XRPL Module 9 ingestion worker exists.
+- Media-recovery Cron `crn-dc67756c6qcc73bao9gg`: `main` branch, auto-deploy OFF, Starter plan, Singapore, `*/15 * * * *`, not suspended; latest observed successful run `2026-12-13T15:15:26Z`. Its application logs at `15:15Z` still report both `media recovery monitoring skipped: read-only database target settings are not configured` and `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. A successful Cron exit therefore proves only that the disabled path ran; it does not prove DB monitoring or recovery readiness.
+- The required monitor settings are `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, and `POSTGRES_ALLOWED_DATABASE`. The least-privilege candidate remains the dedicated `binance_backup_reader` connection, not the write-capable publisher app DSN. A previous read-only production query using `binance_backup_reader` confirmed LOGIN/non-elevated attributes, SELECT on `public.publication_media_upload_intents`, no UPDATE privilege, and zero persisted media-upload intent state rows. That query proves the monitoring query can run under this role; it does not provision the Render service environment.
+- Render CLI `services update --help` exposes no environment-variable update flags. No Render env values were read or changed, and no environment update was attempted. `MEDIA_RECOVERY_ENABLED` remains false. An approved Dashboard/API configuration step is still required to provide the read-only target and allowlists.
+- CMS service `srv-dbrr6ctg1s2s73dbi0cg`: `feature/binance-cms-announcement-worker`, auto-deploy ON, Free plan, Singapore, one instance, health path `/health`, public ingress `0.0.0.0/0`. Current HTTPS `/health` returned `{"status":"ok","service":"binance-cms-announcement-worker","ingestion":"disabled"}`. It remains health-only and is not accepted as an always-on production ingestion host. Keep CMS ingestion disabled.
+- No paid Module 9 worker exists. The owner previously declined the approximately $7/month Background Worker; do not create a paid worker or substitute a Free Cron/Web Service without a changed owner decision.
+
+### Current disposition
+
+- Render media monitoring is still NOT ACCEPTED because its read-only DB target is missing. Media recovery remains disabled.
+- CMS ingestion remains disabled; the Free/public service configuration is not accepted for production ingestion.
+- Neon Free-plan PITR history is 6 hours, no automatic snapshot schedule was observed, and the existing Neon snapshot restore is not a B2 restore drill.
+- Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production migration, SQL write, role/grant change, secret rotation, Render/Neon configuration change, deployment, CMS ingestion, media recovery, or Square publication was performed in this reconciliation.

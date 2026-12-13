@@ -23,3 +23,6 @@ agent.db
 announcement-worker/node_modules/
 
 cloudflare/backup-scheduler/node_modules/
+
+# Wrangler local development secrets.
+.dev.vars*
