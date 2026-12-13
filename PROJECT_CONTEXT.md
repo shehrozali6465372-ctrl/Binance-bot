@@ -9871,3 +9871,42 @@ Keep Blocker #2 PARTIAL / OPEN. Required evidence remains: a dependable missed/l
 - The staged `fix/blocker3-prod-migration-gate` worktree is stale (127 commits behind main, 7 ahead) and unsafe: its staged diff substitutes `MEMBER` for `SET` in `pg_has_role`, removes migration-login and owner-membership checks, removes default-ACL/unclassified-table audits, and deletes migration 0014 plus role handoff SQL/tests. PostgreSQL 18 distinguishes `MEMBER` (membership irrespective of privileges) from `SET` (ability to execute `SET ROLE`): https://www.postgresql.org/docs/18/functions-info.html. Preserve but do not commit/merge this staged worktree; rebase and restore security assertions first.
 - Render CMS Web Service `binance-cms-announcement-worker` (`srv-dbrr6ctg1s2s73dbi0cg`) is live on commit `4ee119dae58a965ff8bbf8fb15dca0697405af17` from branch `feature/binance-cms-announcement-worker`. Startup logs confirm `Binance CMS ingestion is disabled; health endpoint only`. The `/health` endpoint was verified HTTP 200 and returned only `status=ok`, the service name, and `ingestion=disabled`. Render CLI updated its health check path from empty to `/health`; the live deployment SHA did not change. The service remains Free plan with auto-deploy enabled on the feature branch, so it is not approved as an always-on ingestion host. The current mainline worker source also retains the strict opt-in guard; do not enable ingestion.
 - Overall project remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Backup restore/PITR/RTO/retention, Render monitoring configuration and alert ownership, Cloudflare live contention proof, media key custody/recovery, Module 9 runtime, live provider/Square acceptance, and explicit production activation remain open.
+
+## 2026-12-13 — verified staging Durable Object contention and refreshed production DB acceptance
+
+This checkpoint supersedes the earlier 2026-12-13 notes that described the authenticated staging contention probe as pending and production DB acceptance as last run `49020760458`.
+
+### Cloudflare staging contention — verified and merged
+
+- PR #100 merged to `main` at `4d4178bdfd6c80a70d11e279d2348ab1d5e9f4b4` (2026-12-13T15:09:37Z). Its manual-only workflow uses the already provisioned GitHub Actions secret `STAGING_PROBE_KEY`, does not call Wrangler, does not rotate secrets, and does not mutate/deploy the Worker.
+- Hosted staging-only dispatch run `49125950936` completed SUCCESS on `main`. The authenticated request reached `https://binance-backup-fallback-scheduler-staging.shehrozjavedjaved542.workers.dev/__staging/lock-contention`; the workflow asserted HTTP 200, claim statuses `[204,409]`, and `released=true`. No secret or response body was printed.
+- PR #96 merged to `main` at `91928d331d6609655cbae1784201d769b34b19d1` (2026-12-13T15:13:31Z), after exact-head AI-CRMP-001 review and all 10 executable hosted checks passed; `run-agent` was the expected conditional skip. The branch was updated to current `main` before final CI/review. The authenticated live staging proof is now complete; do not keep PR #96 marked pending/draft in current status summaries.
+- The deployed staging Worker version observed during this probe was `388f3bae-d187-4949-9dd0-c46e43e98c69`; it remains staging-only with the `BackupDispatchLock` Durable Object, workflow ID `0`, branch marker `staging`, and no Cron schedule. This verifies the isolated staging contention path only. The production Worker remains absent and production backup Cron remains disabled. No production dispatch, production deployment, database write, migration, CMS ingestion, media recovery, or publishing occurred.
+
+### Production database secret/role acceptance — refreshed
+
+- Read-only external-runner workflow `49126465267` completed SUCCESS on merge commit `91928d331d6609655cbae1784201d769b34b19d1` (2026-12-13T15:14:55Z). It used only the three Actions secrets by name: `POSTGRES_DSN`, `ANNOUNCEMENT_DATABASE_URL`, and `BINANCE_ANNOUNCEMENT_DATABASE_URL`. Secret values were not printed or exported.
+- Endpoint checks: IPv4 DNS PASS (3 candidates), TCP PASS (3/3 reachable), and TLS PASS using TLS 1.3 / `TLS_AES_256_GCM_SHA384`, system CA verification, and hostname verification.
+- All three DSNs passed exact target/identity, `sslmode=verify-full`, `channel_binding=require`, active client TLS to the Neon proxy, `transaction_read_only=on`, and least-privilege/ACL/ownership/membership assertions with `violations=[]`:
+  - `POSTGRES_DSN` → `binance_publisher_app`.
+  - `ANNOUNCEMENT_DATABASE_URL` → `binance_announcement_importer_prod`.
+  - `BINANCE_ANNOUNCEMENT_DATABASE_URL` → `binance_announcement_worker`.
+- Each runtime role was LOGIN-enabled, non-superuser, without CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS, without unexpected memberships, without public schema CREATE, and without owning public relations. Expected CMS/publisher table, column, and sequence grants matched the checked-in policy.
+- Migration role checks passed: `binance_publisher_migrator` is NOLOGIN and non-elevated; `binance_publisher_migration_login` is LOGIN and non-elevated. The exact PostgreSQL 16+ bootstrap edge remains accepted only as `neondb_owner` → migrator, grantor `cloud_admin`, `ADMIN=true`, `INHERIT=false`, `SET=false`; the dedicated migration-login edge is grantor `neondb_owner`, `ADMIN=false`, `INHERIT=false`, `SET=true`. Do not attempt to revoke the expected bootstrap row.
+- Synthetic CMS receipt signing with the production signer and Python importer verification both passed (`cms-render-2026-v1`, one trusted key). This is a synthetic cryptographic compatibility test, not a live CMS stream or production table write.
+- TLS boundary: client-to-Neon-proxy TLS 1.3 and CA/hostname verification were directly observed. The Neon proxy terminates client TLS; backend proxy-to-PostgreSQL TLS was not independently observed and remains described only by provider-documented cloud-network encryption.
+- Workflow source enforces a read-only connection (`default_transaction_read_only=on` and `SET TRANSACTION READ ONLY`). No SQL writes, migrations, grants/revokes, secret changes, or production deployment were performed.
+
+### Remaining status and next safe work
+
+- Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. These passes close/refine only the named staging contention and read-only database identity/security acceptance scopes; they do not authorize production migrations or activation.
+- Still open: backup RPO <= 1h, latest-object restore, PITR/WAL continuity, RTO <= 4h, actual 14-day B2 expiry, alert delivery/ownership; Render media monitor DB target configuration and operational alert acceptance; CMS host plan/branch/ingress and live disposable stream acceptance; media-ticket key custody/independent recovery/rotation/retirement; Module 9 dedicated runtime, owner mapping authority and operational budgets; live Binance provider/media/Square publication and end-to-end failure/retry evidence.
+- Keep production Worker/Cron, CMS ingestion, media recovery, and Square publishing disabled. Do not perform production migrations, role/grant changes, secret rotation, or deployments without the relevant separate explicit approval.
+
+## 2026-12-13 — fresh B2 backup-age check: RPO remains outside target
+
+- Manually dispatched the read-only B2 freshness monitor from `main`; run `49126846592` completed SUCCESS at `2026-12-13T15:18:44Z`.
+- It found latest object `binance_publisher_production-20261212T172059Z.dump.age`, modified `2026-12-12T17:21:30.200Z`, age **21.95 hours** at `2026-12-13T15:18:42Z`.
+- The monitor passes only because its configured maximum age is 36 hours. This is **not** a pass of the approved RPO <= 1 hour target; that target is exceeded by approximately 20.95 hours.
+- Daily backup workflow `daily-database-backup.yml` is scheduled once per day at `03:30 UTC`. Scheduled run `49012317386` (2026-12-12T18:49:39Z) verified that an object already existed for UTC slot `20261212` and skipped duplicate export: `binance_publisher_production-20261212T172059Z.dump.age`. It did not create a newer object. The once-daily slot/duplicate-skip policy cannot by itself demonstrate a one-hour RPO.
+- No backup was manually dispatched, no B2 object was written/deleted, and no schedule/grace/retention setting was changed. A more frequent backup or continuous WAL/PITR architecture requires a reviewed cost/restore/retention plan and explicit owner approval; do not silently change the production schedule or run a B2-mutating workflow.
