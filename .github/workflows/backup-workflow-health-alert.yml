@@ -6,7 +6,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: read
+  # Dispatch the read-only freshness workflow when a scheduled slot is missed.
+  actions: write
   contents: read
 
 concurrency:

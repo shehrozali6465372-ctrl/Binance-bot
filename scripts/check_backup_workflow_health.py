@@ -168,6 +168,164 @@ def _github_get(url: str, token: str) -> dict[str, Any]:
     return payload
 
 
+def _github_post(url: str, token: str, payload: dict[str, Any]) -> None:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        if response.status != 204:
+            raise ValueError("GitHub workflow dispatch returned an unexpected status")
+
+
+def recover_missed_freshness_slot(
+    repository: str,
+    token: str,
+    api_url: str,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Dispatch one idempotent, read-only freshness check for a missed cron slot."""
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    schedule = SCHEDULES["monitor-database-backup-freshness.yml"]
+    grace = timedelta(hours=schedule["grace_hours"])
+    enforcement_start = schedule["enforcement_start_utc"].astimezone(timezone.utc)
+    due_slots = []
+    for day_offset in (1, 0):
+        day = (current - timedelta(days=day_offset)).date()
+        for hour, minute in schedule["slots"]:
+            slot = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
+            if slot < enforcement_start or slot < current - timedelta(hours=24):
+                continue
+            if slot + grace <= current:
+                due_slots.append(slot)
+    if not due_slots:
+        return {"state": "not_due", "reason": "no freshness slot has passed its grace deadline"}
+    slot = max(due_slots)
+    slot_text = slot.isoformat().replace("+00:00", "Z")
+    root = api_url.rstrip("/")
+    workflow_payload = _github_get(
+        f"{root}/repos/{repository}/actions/workflows?per_page=100", token
+    )
+    workflows = workflow_payload.get("workflows", [])
+    workflow = next(
+        (
+            item for item in workflows
+            if item.get("path", "").rsplit("/", 1)[-1]
+            == "monitor-database-backup-freshness.yml"
+        ),
+        None,
+    )
+    if not workflow:
+        return {"state": "dispatch_failed", "slot": slot_text, "reason": "freshness workflow was not found"}
+    if workflow.get("state") != "active":
+        return {"state": "dispatch_failed", "slot": slot_text, "reason": f"freshness workflow is not active ({workflow.get('state') or 'unknown'})"}
+    workflow_id_value = workflow.get("id")
+    if not isinstance(workflow_id_value, int) or workflow_id_value <= 0:
+        return {"state": "dispatch_failed", "slot": slot_text, "reason": "freshness workflow ID is invalid"}
+    workflow_id = urllib.parse.quote(str(workflow_id_value), safe="")
+    base = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/runs"
+    # The Actions API's `created` filter uses GitHub's date-range search syntax.
+    # Use calendar dates here, then apply exact UTC timestamps locally below.
+    created_range = f"{slot.date().isoformat()}..{current.date().isoformat()}"
+
+    def runs_for_event(event: str) -> list[dict[str, Any]]:
+        query = urllib.parse.urlencode(
+            {
+                "event": event,
+                "branch": "main",
+                "created": created_range,
+                "per_page": "100",
+            }
+        )
+        payload = _github_get(base + "?" + query, token)
+        runs = payload.get("workflow_runs")
+        if not isinstance(runs, list) or any(
+            not isinstance(item, dict) for item in runs
+        ):
+            raise ValueError("GitHub workflow run history response is invalid")
+        return runs
+
+    scheduled_runs = runs_for_event("schedule")
+    # A delayed run for an earlier cron slot must not satisfy this slot. The
+    # configured grace interval is the maximum correlation window for cron
+    # dispatch; beyond it, use an explicit recovery dispatch instead.
+    scheduled_window_end = slot + grace
+    if any(
+        slot <= _timestamp(item["created_at"]) <= min(scheduled_window_end, current)
+        for item in scheduled_runs
+        if isinstance(item, dict) and isinstance(item.get("created_at"), str)
+    ):
+        return {
+            "state": "scheduled_run_observed",
+            "slot": slot_text,
+            "reason": "a scheduled run already started after this slot",
+        }
+
+    recovery_runs = runs_for_event("workflow_dispatch")
+    recovery_title = f"Backup freshness recovery [{slot_text}]"
+    eligible_recoveries = [
+        item for item in recovery_runs
+        if isinstance(item.get("created_at"), str)
+        and slot <= _timestamp(item["created_at"]) <= current
+    ]
+    # Explicitly tagged recovery runs identify their slot. Legacy/manual runs
+    # have no slot identity, so accept them only in the grace-expiry-to-next-
+    # cron-slot window; never let an older manual run satisfy a later slot.
+    existing = next(
+        (item for item in eligible_recoveries if item.get("display_title") == recovery_title),
+        None,
+    )
+    if existing is None:
+        future_slots = []
+        for day_offset in (0, 1):
+            day = (slot + timedelta(days=day_offset)).date()
+            for hour, minute in schedule["slots"]:
+                candidate = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
+                if candidate > slot:
+                    future_slots.append(candidate)
+        next_slot = min(future_slots)
+        legacy_recoveries = [
+            item for item in eligible_recoveries
+            if slot + grace <= _timestamp(item["created_at"]) < next_slot
+        ]
+        if legacy_recoveries:
+            existing = max(legacy_recoveries, key=lambda item: _timestamp(item["created_at"]))
+    if existing:
+        status = existing.get("status")
+        if status == "completed" and existing.get("conclusion") == "success":
+            state = "recovered"
+        elif status in {"queued", "in_progress", "requested", "waiting", "pending"}:
+            state = "pending"
+        else:
+            state = "failed"
+        return {
+            "state": state,
+            "slot": slot_text,
+            "reason": f"recovery run {status}/{existing.get('conclusion') or 'in-flight'}",
+            "url": str(existing.get("html_url") or ""),
+        }
+
+    dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
+    payload = {"ref": "main", "inputs": {"expected_slot_utc": slot_text}}
+    try:
+        _github_post(dispatch_url, token, payload)
+    except Exception as exc:
+        return {"state": "dispatch_failed", "slot": slot_text, "reason": f"workflow dispatch failed ({type(exc).__name__})"}
+    return {
+        "state": "dispatched",
+        "slot": slot_text,
+        "reason": "read-only freshness recovery dispatched; awaiting completion",
+    }
+
+
 def collect_health(
     repository: str,
     token: str,
@@ -470,6 +628,33 @@ def main() -> int:
     token = os.environ["GITHUB_TOKEN"]
     api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     results = collect_health(repository, token, api_url)
+    try:
+        recovery = recover_missed_freshness_slot(repository, token, api_url)
+    except Exception as exc:
+        recovery = {"state": "dispatch_failed", "reason": f"freshness recovery check failed ({type(exc).__name__})"}
+    print(
+        f"BACKUP_FRESHNESS_RECOVERY={recovery['state'].upper()} "
+        f"slot={recovery.get('slot', '')} reason={recovery.get('reason', '')}"
+    )
+    freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
+    if freshness_result and recovery["state"] == "recovered":
+        freshness_result.update(
+            healthy=True,
+            reason=(
+                f"scheduled slot {recovery['slot']} recovered "
+                "by successful read-only dispatch"
+            ),
+            url=recovery.get("url", ""),
+        )
+    elif freshness_result and recovery["state"] in {"dispatched", "pending", "failed", "dispatch_failed"}:
+        freshness_result.update(
+            healthy=False,
+            reason=(
+                f"{recovery.get('reason', recovery['state'])}; "
+                f"slot={recovery.get('slot', '')}"
+            ),
+            url=recovery.get("url", ""),
+        )
     for item in results:
         print(
             f"{'BACKUP_WORKFLOW=PASS' if item['healthy'] else 'BACKUP_WORKFLOW=ALERT'} "

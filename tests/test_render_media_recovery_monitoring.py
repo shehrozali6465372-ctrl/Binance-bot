@@ -173,10 +173,9 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
         self.assertIn("RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}", workflow)
         self.assertIn("RENDER_OWNER_ID: tea-db8u854s728c73b3pr60", workflow)
         self.assertIn("RENDER_MEDIA_RECOVERY_SERVICE_ID: crn-dc67756c6qcc73bao9gg", workflow)
-        self.assertIn("actions: read", workflow)
+        self.assertIn("actions: write", workflow)
         self.assertIn("contents: read", workflow)
         self.assertNotIn("contents: write", workflow)
-        self.assertNotIn("actions: write", workflow)
 
     def test_render_monitor_api_failure_becomes_alert_without_exposing_error_text(self):
         import os
