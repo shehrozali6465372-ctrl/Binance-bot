@@ -1,0 +1,165 @@
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from scripts.restore_postgres_from_b2 import RestoreConfig, validate_config
+
+
+class RestoreConfigTests(unittest.TestCase):
+    def config(self, **overrides):
+        values = dict(
+            dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_database='restore_lab', expected_host='restore-db.example.neon.tech',
+            expected_role='binance_backup_restore', production_database='binance_publisher_production',
+            production_host='prod-db.example.neon.tech', bucket='backup-bucket',
+            filename='binance_publisher_production-20261212T172059Z.dump.age',
+            b2_account='read-account', b2_key='read-key',
+            age_identity='test-only-identity',
+        )
+        values.update(overrides)
+        return RestoreConfig(**values)
+
+    def test_accepts_pinned_nonproduction_disposable_target_and_timestamped_object(self):
+        validate_config(self.config())
+
+    def test_rejects_production_host_or_database(self):
+        for changes in (
+            {'expected_host': 'prod-db.example.neon.tech', 'dsn': 'postgresql://binance_backup_restore:pw@prod-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require'},
+            {'expected_database': 'binance_publisher_production', 'dsn': 'postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require'},
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, 'production'):
+                validate_config(self.config(**changes))
+
+    def test_rejects_unpinned_target_host_database_or_role(self):
+        with self.assertRaisesRegex(ValueError, 'host'):
+            validate_config(self.config(dsn='postgresql://binance_backup_restore:pw@other.example/restore_lab?sslmode=verify-full&channel_binding=require'))
+        with self.assertRaisesRegex(ValueError, 'database'):
+            validate_config(self.config(dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/other?sslmode=verify-full&channel_binding=require'))
+        with self.assertRaisesRegex(ValueError, 'role'):
+            validate_config(self.config(dsn='postgresql://binance_publisher_app:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require'))
+
+    def test_requires_verified_tls_and_channel_binding(self):
+        with self.assertRaisesRegex(ValueError, 'verify-full'):
+            validate_config(self.config(dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/restore_lab?sslmode=require&channel_binding=require'))
+        with self.assertRaisesRegex(ValueError, 'channel_binding'):
+            validate_config(self.config(dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full'))
+
+    def test_rejects_untrusted_object_filename_or_prefix(self):
+        for filename in ('../backup.dump.age', 'other.dump.age', 'binance_publisher_production-20261212T172059Z.dump'):
+            with self.subTest(filename=filename), self.assertRaisesRegex(ValueError, 'filename'):
+                validate_config(self.config(filename=filename))
+
+    def test_requires_read_only_b2_credentials_and_identity(self):
+        with self.assertRaisesRegex(ValueError, 'B2'):
+            validate_config(self.config(b2_key=''))
+        with self.assertRaisesRegex(ValueError, 'AGE identity'):
+            validate_config(self.config(age_identity=''))
+
+
+class RestoreWorkflowSafetyTests(unittest.TestCase):
+    def test_restore_workflow_is_manual_default_branch_protected_and_secret_scoped(self):
+        workflow = Path('.github/workflows/manual-disposable-database-restore.yml').read_text()
+        self.assertIn('workflow_dispatch:', workflow)
+        self.assertNotIn('schedule:', workflow)
+        self.assertNotIn('pull_request:', workflow)
+        self.assertNotIn('push:', workflow)
+        self.assertIn('name: backup-restore', workflow)
+        self.assertIn('BACKUP_AGE_IDENTITY_PROTECTED', workflow)
+        self.assertEqual(workflow.count('secrets.BACKUP_AGE_IDENTITY_PROTECTED'), 1)
+        self.assertNotIn('BACKUP_AGE_IDENTITY:', workflow)
+        self.assertIn('contents: read', workflow)
+        self.assertIn('actions: read', workflow)
+        self.assertIn('Fail closed unless restore environment protection is intact', workflow)
+        self.assertIn('can_admins_bypass == false', workflow)
+        self.assertIn('branch_policies[0].name == \"main\"', workflow)
+        self.assertIn('actions/checkout@11d5960a326750d5838078e36cf38b85af677262', workflow)
+        self.assertIn('postgresql-client-18', workflow)
+        self.assertIn('B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8', workflow)
+        self.assertIn('/usr/lib/postgresql/18/bin', workflow)
+
+    def test_scheduled_backup_never_receives_private_age_identity(self):
+        workflow = Path('.github/workflows/daily-database-backup.yml').read_text()
+        self.assertNotIn('BACKUP_AGE_IDENTITY', workflow)
+
+
+class RestoreRunTests(unittest.TestCase):
+    def test_refuses_nonempty_database_before_pg_restore_write(self):
+        from types import SimpleNamespace
+        from scripts.restore_postgres_from_b2 import run_restore
+        cfg = RestoreConfig(
+            dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_database='restore_lab', expected_host='restore-db.example.neon.tech',
+            expected_role='binance_backup_restore', production_database='binance_publisher_production',
+            production_host='prod-db.example.neon.tech', bucket='backup-bucket',
+            filename='binance_publisher_production-20261212T172059Z.dump.age',
+            b2_account='read-account', b2_key='read-key', age_identity='unit-test',
+        )
+        calls = []
+        def fake_run(command, check, env, **kwargs):
+            calls.append(command)
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'archive')
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t1\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\n')
+            return SimpleNamespace(stdout='')
+        with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, 'empty-database'):
+                run_restore(cfg)
+        self.assertEqual([command[0] for command in calls], ['rclone', 'age', 'pg_restore', 'psql'])
+
+    def test_success_path_scopes_credentials_and_restores_without_dsn_arguments(self):
+        from types import SimpleNamespace
+        from scripts.restore_postgres_from_b2 import run_restore
+        cfg = RestoreConfig(
+            dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_database='restore_lab', expected_host='restore-db.example.neon.tech',
+            expected_role='binance_backup_restore', production_database='binance_publisher_production',
+            production_host='prod-db.example.neon.tech', bucket='backup-bucket',
+            filename='binance_publisher_production-20261212T172059Z.dump.age',
+            b2_account='read-account', b2_key='read-key', age_identity='unit-test',
+        )
+        calls = []
+        def fake_run(command, check, env, **kwargs):
+            calls.append((command, env.copy()))
+            if command[0] == 'rclone':
+                self.assertEqual(env['RCLONE_CONFIG_B2_KEY'], 'read-key')
+            else:
+                self.assertNotIn('RCLONE_CONFIG_B2_KEY', env)
+                self.assertNotIn('BACKUP_AGE_IDENTITY_PROTECTED', env)
+                self.assertNotIn('BACKUP_RESTORE_POSTGRES_DSN', env)
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'archive')
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\n')
+            return SimpleNamespace(stdout='')
+        with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
+            self.assertEqual(run_restore(cfg), cfg.filename)
+        self.assertEqual([item[0][0] for item in calls], ['rclone', 'age', 'pg_restore', 'psql', 'pg_restore'])
+        self.assertIn('--single-transaction', calls[-1][0])
+        self.assertNotIn(cfg.dsn, str([item[0] for item in calls]))
+    def test_refuses_elevated_restore_role_before_restore(self):
+        from types import SimpleNamespace
+        from scripts.restore_postgres_from_b2 import run_restore
+        cfg = RestoreConfig(
+            dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_database='restore_lab', expected_host='restore-db.example.neon.tech',
+            expected_role='binance_backup_restore', production_database='binance_publisher_production',
+            production_host='prod-db.example.neon.tech', bucket='backup-bucket',
+            filename='binance_publisher_production-20261212T172059Z.dump.age',
+            b2_account='read-account', b2_key='read-key', age_identity='unit-test',
+        )
+        calls=[]
+        def fake_run(command, check, env, **kwargs):
+            calls.append(command)
+            if command[0] == 'age': Path(command[command.index('--output') + 1]).write_bytes(b'archive')
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\ttrue\tfalse\tfalse\tfalse\tfalse\ttrue\n')
+            return SimpleNamespace(stdout='')
+        with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, 'least-privilege'):
+                run_restore(cfg)
+        self.assertEqual([command[0] for command in calls], ['rclone','age','pg_restore','psql'])
+
+
+if __name__ == '__main__':
+    unittest.main()
