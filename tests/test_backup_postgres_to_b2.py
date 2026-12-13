@@ -56,6 +56,15 @@ class BackupWorkflowSafetyTests(unittest.TestCase):
         self.assertIn("BACKUP_AGE_RECIPIENT:", workflow)
         self.assertIn("B2_APPLICATION_KEY_ID:", workflow)
         self.assertIn("B2_APPLICATION_KEY:", workflow)
+        self.assertNotIn("BACKUP_AGE_IDENTITY", workflow)
+
+    def test_restore_identity_policy_is_manual_restore_only_and_requires_protected_environment(self):
+        policy = Path("BACKBLAZE_BACKUP_SETUP.md").read_text()
+        self.assertIn("BACKUP_AGE_IDENTITY", policy)
+        self.assertIn("manual-only", policy)
+        self.assertIn("protected GitHub Environment", policy)
+        self.assertIn("must not be exposed in logs", policy)
+        self.assertIn("not in scheduled backup", policy)
 
 
 class BackupCredentialHandlingTests(unittest.TestCase):
