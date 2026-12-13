@@ -570,3 +570,12 @@ This section preserves the useful account/service evidence from the prior PR #94
 - CMS ingestion remains disabled; the Free/public service configuration is not accepted for production ingestion.
 - Neon Free-plan PITR history is 6 hours, no automatic snapshot schedule was observed, and the existing Neon snapshot restore is not a B2 restore drill.
 - Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production migration, SQL write, role/grant change, secret rotation, Render/Neon configuration change, deployment, CMS ingestion, media recovery, or Square publication was performed in this reconciliation.
+
+
+## 2026-12-13 — B2 freshness and restore-access recheck
+
+- Read-only hosted freshness run `49133112802` passed at `2026-12-13T16:18:06Z`, but the latest B2 object `binance_publisher_production-20261212T172059Z.dump.age` was **22.94 hours old**. This passes the monitor's 36-hour threshold only; the approved one-hour RPO is exceeded by approximately 21.94 hours.
+- Latest listed scheduled daily backup run `49012317386` (`2026-12-12T18:49:26Z`) verified an existing object for UTC slot `20261212` and skipped duplicate export. No newer scheduled daily-backup run was visible at `2026-12-13T16:18Z`; the workflow's cron remains once daily at `03:30 UTC`. A green workflow run does not prove a new backup was written.
+- GitHub Actions repository secrets include B2 application credentials and the dedicated backup DSN; the hosted runner's B2 listing works. The remote workstation's local `rclone` B2 remote returned `401 bad_auth_token`; this is a local credential/configuration issue and does not invalidate hosted-runner access. No credential was printed or modified.
+- No authorized offline AGE private identity was found in checked local secure-config paths, and no AGE private key exists among repository Actions secret names. The authorized recovery custodian must provide the offline identity through a secure mount/process before the newest object can be decrypted/restored. Do not generate a new identity or put the private identity in GitHub.
+- No B2 object write/delete, backup dispatch, DB restore, production database change, or secret change occurred. Latest-object restore, PITR/WAL continuity, RTO <= 4 hours and observed 14-day expiry remain open. Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
