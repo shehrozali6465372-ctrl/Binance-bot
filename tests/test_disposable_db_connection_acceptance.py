@@ -50,3 +50,31 @@ class DisposableTargetValidationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class DisposableServerResultTests(unittest.TestCase):
+    def test_accepts_boolean_role_flags_from_psycopg_row(self):
+        from scripts.disposable_db_connection_acceptance import validate_server_acceptance_row
+        row = ('restore_lab', 'binance_backup_restore', 0, False, False, False, False, False, True, True, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384')
+        validate_server_acceptance_row(row, 'restore_lab', 'binance_backup_restore')
+
+    def test_rejects_elevated_role_or_sensitive_membership(self):
+        from scripts.disposable_db_connection_acceptance import validate_server_acceptance_row
+        base = ['restore_lab', 'binance_backup_restore', 0, False, False, False, False, False, True, True, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384']
+        elevated = list(base)
+        elevated[3] = True
+        sensitive = list(base)
+        sensitive[8] = False
+        for row in (elevated, sensitive):
+            with self.subTest(row=row), self.assertRaises(RuntimeError):
+                validate_server_acceptance_row(tuple(row), 'restore_lab', 'binance_backup_restore')
+
+    def test_rejects_nonempty_or_non_tls_target(self):
+        from scripts.disposable_db_connection_acceptance import validate_server_acceptance_row
+        base = ['restore_lab', 'binance_backup_restore', 0, False, False, False, False, False, True, True, 'TLSv1.3', 'TLS_AES_256_GCM_SHA384']
+        nonempty = list(base)
+        nonempty[2] = 1
+        no_tls = list(base)
+        no_tls[9] = False
+        for row in (nonempty, no_tls):
+            with self.subTest(row=row), self.assertRaises(RuntimeError):
+                validate_server_acceptance_row(tuple(row), 'restore_lab', 'binance_backup_restore')
