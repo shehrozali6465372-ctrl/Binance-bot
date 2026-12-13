@@ -28,6 +28,22 @@ def validate_target_config(config: dict[str, str]) -> None:
         raise ValueError('pooled Neon endpoints are not accepted for restore-target validation')
 
 
+def validate_server_acceptance_row(row: tuple, expected_database: str, expected_role: str) -> None:
+    if len(row) != 12:
+        raise RuntimeError('database acceptance query returned an invalid result shape')
+    database, role, relation_count = row[:3]
+    if database != expected_database or role != expected_role:
+        raise RuntimeError('connected database or role does not match pinned target')
+    if relation_count != 0:
+        raise RuntimeError('disposable restore target is not empty; refusing acceptance')
+    if tuple(row[3:8]) != (False, False, False, False, False):
+        raise RuntimeError('restore role has elevated PostgreSQL role attributes')
+    if row[8] is not True:
+        raise RuntimeError('restore role has a sensitive role membership')
+    if row[9] is not True or not row[10] or not row[11]:
+        raise RuntimeError('PostgreSQL session is not protected by verified TLS')
+
+
 def main() -> int:
     config = {
         'dsn': os.environ.get('BACKUP_RESTORE_POSTGRES_DSN', ''),
@@ -66,18 +82,8 @@ def main() -> int:
         ).fetchone()
         if row is None:
             raise RuntimeError('database acceptance query returned no identity row')
-        database, role, relation_count, *checks = row
-        if database != config['expected_database'] or role != config['expected_role']:
-            raise RuntimeError('connected database or role does not match pinned target')
-        if relation_count != 0:
-            raise RuntimeError('disposable restore target is not empty; refusing acceptance')
-        if checks[:5] != (False, False, False, False, False):
-            raise RuntimeError('restore role has elevated PostgreSQL role attributes')
-        if checks[5] is not True:
-            raise RuntimeError('restore role has a sensitive role membership')
-        ssl, tls_version, cipher = checks[6:]
-        if ssl is not True or not tls_version or not cipher:
-            raise RuntimeError('PostgreSQL session is not protected by verified TLS')
+        validate_server_acceptance_row(row, config['expected_database'], config['expected_role'])
+        tls_version, cipher = row[10], row[11]
         print('DISPOSABLE_DATABASE_IDENTITY=PASS')
         print('DISPOSABLE_ROLE_LEAST_PRIVILEGE=PASS')
         print('DISPOSABLE_DATABASE_EMPTY=PASS')
