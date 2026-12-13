@@ -544,3 +544,29 @@ This section supersedes the earlier 2026-12-13 entries that still listed authent
 - Read-only freshness monitor run `49126846592` passed at `2026-12-13T15:18:44Z`, but the newest object `binance_publisher_production-20261212T172059Z.dump.age` was modified at `2026-12-12T17:21:30.200Z` and was **21.95 hours old** at check time. The monitor's configured 36-hour threshold is not the approved one-hour RPO; the one-hour RPO remains FAILED/UNMET by approximately 20.95 hours.
 - Daily backup workflow `daily-database-backup.yml` runs once per day at `03:30 UTC`. Scheduled run `49012317386` at `2026-12-12T18:49:39Z` verified the existing object for UTC slot `20261212` and skipped duplicate export; no newer object was created by that run.
 - No backup workflow was dispatched manually and no B2 object was written/deleted. Do not change cadence, retention, or grace, or introduce WAL/PITR services, without a reviewed cost/restore plan and explicit owner approval. Restore, PITR/WAL continuity, RTO <= 4h and observed 14-day expiry remain open.
+
+## 2026-12-13 — detailed Neon and Render service reconciliation (read-only)
+
+This section preserves the useful account/service evidence from the prior PR #94 draft while superseding its older Cloudflare, DB acceptance and backup-age observations with the newer sections above.
+
+### Neon production project metadata
+
+- Last recorded read-only Neon metadata snapshot for production project `billowing-wildflower-89660878` (`Binance-bot-production-only`): primary branch `br-damp-bird-bi3ouq70`, PostgreSQL 18, Singapore, Free plan (`free_v3`), branch `protected=false`, PITR/history retention `21,600 seconds` (6 hours), compute cap `0.25 CU`, suspend timeout `0`, empty project IP allowlist, and `block_public_connections=false`. No automatic snapshot schedule was configured in that snapshot.
+- These are observations, not approval to change billing, branch protection, IP allowlists, public connection settings, compute or retention. Any allowlist change requires a verified source-IP plan to avoid locking out the application and external runners. The current production DB read-only acceptance run `49126465267` verifies connection identity/TLS/ACLs but does not alter these Neon project settings.
+- Existing provider snapshot-restore branch `br-purple-water-bi258ud1` is a prior Neon snapshot restore, not a restore of the latest encrypted B2 object. It does not prove B2 AGE decryptability, latest-backup application-data integrity, RPO <= 1 hour or RTO <= 4 hours.
+
+### Render workspace and media-recovery monitoring
+
+- Current Render CLI v2.43.0 inventory in the active `3rd render 3500` workspace contains the existing media-recovery Cron, CMS web service and unrelated Pinterest web service. No dedicated EVM/Bitcoin/Solana/XRPL Module 9 ingestion worker exists.
+- Media-recovery Cron `crn-dc67756c6qcc73bao9gg`: `main` branch, auto-deploy OFF, Starter plan, Singapore, `*/15 * * * *`, not suspended; latest observed successful run `2026-12-13T15:15:26Z`. Its application logs at `15:15Z` still report both `media recovery monitoring skipped: read-only database target settings are not configured` and `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. A successful Cron exit therefore proves only that the disabled path ran; it does not prove DB monitoring or recovery readiness.
+- The required monitor settings are `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, and `POSTGRES_ALLOWED_DATABASE`. The least-privilege candidate remains the dedicated `binance_backup_reader` connection, not the write-capable publisher app DSN. A previous read-only production query using `binance_backup_reader` confirmed LOGIN/non-elevated attributes, SELECT on `public.publication_media_upload_intents`, no UPDATE privilege, and zero persisted media-upload intent state rows. That query proves the monitoring query can run under this role; it does not provision the Render service environment.
+- Render CLI `services update --help` exposes no environment-variable update flags. No Render env values were read or changed, and no environment update was attempted. `MEDIA_RECOVERY_ENABLED` remains false. An approved Dashboard/API configuration step is still required to provide the read-only target and allowlists.
+- CMS service `srv-dbrr6ctg1s2s73dbi0cg`: `feature/binance-cms-announcement-worker`, auto-deploy ON, Free plan, Singapore, one instance, health path `/health`, public ingress `0.0.0.0/0`. Current HTTPS `/health` returned `{"status":"ok","service":"binance-cms-announcement-worker","ingestion":"disabled"}`. It remains health-only and is not accepted as an always-on production ingestion host. Keep CMS ingestion disabled.
+- No paid Module 9 worker exists. The owner previously declined the approximately $7/month Background Worker; do not create a paid worker or substitute a Free Cron/Web Service without a changed owner decision.
+
+### Current disposition
+
+- Render media monitoring is still NOT ACCEPTED because its read-only DB target is missing. Media recovery remains disabled.
+- CMS ingestion remains disabled; the Free/public service configuration is not accepted for production ingestion.
+- Neon Free-plan PITR history is 6 hours, no automatic snapshot schedule was observed, and the existing Neon snapshot restore is not a B2 restore drill.
+- Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production migration, SQL write, role/grant change, secret rotation, Render/Neon configuration change, deployment, CMS ingestion, media recovery, or Square publication was performed in this reconciliation.
