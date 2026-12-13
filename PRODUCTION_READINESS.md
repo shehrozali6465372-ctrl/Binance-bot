@@ -537,3 +537,10 @@ This section supersedes the earlier 2026-12-13 entries that still listed authent
 - Live Binance provider/media/Square publication, receipt reconciliation, failure/retry acceptance and final release verification remain open.
 
 **Overall verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.** The above verification does not authorize production migrations, role/grant changes, secret rotation, deployments, CMS ingestion, media recovery, backup Cron activation, or Square publishing.
+
+
+## 2026-12-13 — fresh B2 backup-age verification
+
+- Read-only freshness monitor run `49126846592` passed at `2026-12-13T15:18:44Z`, but the newest object `binance_publisher_production-20261212T172059Z.dump.age` was modified at `2026-12-12T17:21:30.200Z` and was **21.95 hours old** at check time. The monitor's configured 36-hour threshold is not the approved one-hour RPO; the one-hour RPO remains FAILED/UNMET by approximately 20.95 hours.
+- Daily backup workflow `daily-database-backup.yml` runs once per day at `03:30 UTC`. Scheduled run `49012317386` at `2026-12-12T18:49:39Z` verified the existing object for UTC slot `20261212` and skipped duplicate export; no newer object was created by that run.
+- No backup workflow was dispatched manually and no B2 object was written/deleted. Do not change cadence, retention, or grace, or introduce WAL/PITR services, without a reviewed cost/restore plan and explicit owner approval. Restore, PITR/WAL continuity, RTO <= 4h and observed 14-day expiry remain open.
