@@ -3,6 +3,7 @@ main = "src/index.js"
 compatibility_date = "2026-12-08"
 account_id = "81d020cda41d9d2ac3b1af88fbe286f4"
 workers_dev = true
+preview_urls = false
 
 # Deliberately no [triggers] block: staging must never dispatch the production backup workflow.
 [vars]

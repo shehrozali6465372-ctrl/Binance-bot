@@ -296,9 +296,58 @@ export class BackupDispatchLock {
   }
 }
 
+async function constantTimeSecretMatch(expected, supplied) {
+  if (typeof expected !== "string" || typeof supplied !== "string") return false;
+  const encoder = new TextEncoder();
+  const [expectedHash, suppliedHash] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(expected)),
+    crypto.subtle.digest("SHA-256", encoder.encode(supplied)),
+  ]);
+  const a = new Uint8Array(expectedHash);
+  const b = new Uint8Array(suppliedHash);
+  let difference = 0;
+  for (let i = 0; i < a.length; i += 1) difference |= a[i] ^ b[i];
+  return difference === 0;
+}
+
 export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil(runBackupFallback({ env, scheduledTime: event.scheduledTime }));
   },
-  async fetch() { return new Response("Not found", { status: 404 }); },
+  async fetch(request, env) {
+    const expectedKey = env?.STAGING_PROBE_KEY;
+    const suppliedKey = request.headers.get("x-staging-probe-key");
+    const pathname = new URL(request.url).pathname;
+    if (
+      pathname !== "/__staging/lock-contention" ||
+      request.method !== "POST" ||
+      env?.GITHUB_DEFAULT_BRANCH !== "staging" ||
+      env?.GITHUB_BACKUP_WORKFLOW_ID !== "0" ||
+      typeof expectedKey !== "string" || new TextEncoder().encode(expectedKey).length < 32 ||
+      !(await constantTimeSecretMatch(expectedKey, suppliedKey))
+    ) {
+      return new Response("Not found", { status: 404 });
+    }
+
+    const namespace = env.BACKUP_DISPATCH_LOCK;
+    if (!namespace || typeof namespace.idFromName !== "function" || typeof namespace.get !== "function") {
+      return new Response("Staging probe unavailable", { status: 503 });
+    }
+
+    const probeId = namespace.idFromName("staging-contention-probe-" + crypto.randomUUID());
+    const lock = namespace.get(probeId);
+    const claims = await Promise.all([
+      lock.fetch(new Request("https://backup-dispatch-lock/claim", { method: "POST" })),
+      lock.fetch(new Request("https://backup-dispatch-lock/claim", { method: "POST" })),
+    ]);
+    const claimStatuses = claims.map((response) => response.status);
+    const winnerCount = claimStatuses.filter((status) => status === 204).length;
+    let released = winnerCount === 0;
+    if (winnerCount === 1) {
+      const release = await lock.fetch(new Request("https://backup-dispatch-lock/release", { method: "POST" }));
+      released = release.status === 204;
+    }
+    const ok = winnerCount === 1 && claimStatuses.filter((status) => status === 409).length === 1 && released;
+    return Response.json({ ok, claim_statuses: claimStatuses, released }, { status: ok ? 200 : 503 });
+  },
 };

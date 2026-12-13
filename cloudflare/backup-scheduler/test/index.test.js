@@ -682,3 +682,82 @@ test("accepted dispatch acknowledgement is idempotent when the run was already o
   assert.equal((await lock.fetch(new Request("https://lock/accepted", { method: "POST" }))).status, 204);
   assert.deepEqual(values.get("dispatch"), observed);
 });
+
+test("authenticated staging-only HTTP probe proves one winner under concurrent Durable Object claims", async () => {
+  const values = new Map();
+  const namespace = {
+    idFromName: (name) => name,
+    get: (id) => ({
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/claim") {
+          await Promise.resolve();
+          if (values.has(id)) return new Response(null, { status: 409 });
+          values.set(id, { status: "pending" });
+          return new Response(null, { status: 204 });
+        }
+        if (path === "/release") {
+          if (values.get(id)?.status !== "pending") return new Response(null, { status: 409 });
+          values.delete(id);
+          return new Response(null, { status: 204 });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    }),
+  };
+  const response = await (await import("../src/index.js")).default.fetch(
+    new Request("https://staging.example/__staging/lock-contention", {
+      method: "POST", headers: { "x-staging-probe-key": "probe-secret-value-that-is-at-least-32-bytes" },
+    }),
+    {
+      ...env,
+      GITHUB_BACKUP_WORKFLOW_ID: "0",
+      GITHUB_DEFAULT_BRANCH: "staging",
+      STAGING_PROBE_KEY: "probe-secret-value-that-is-at-least-32-bytes",
+      BACKUP_DISPATCH_LOCK: namespace,
+    },
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true, claim_statuses: [204, 409], released: true });
+  assert.equal(values.size, 0);
+});
+
+test("staging contention probe stays hidden without exact staging markers and authentication", async () => {
+  let namespaceCalls = 0;
+  const namespace = {
+    idFromName: () => "probe",
+    get: () => { namespaceCalls += 1; return { fetch: async () => new Response(null, { status: 204 }) }; },
+  };
+  const worker = (await import("../src/index.js")).default;
+  const baseEnv = { ...env, STAGING_PROBE_KEY: "probe-secret-value-that-is-at-least-32-bytes", BACKUP_DISPATCH_LOCK: namespace };
+  const wrongBranch = await worker.fetch(new Request("https://staging.example/__staging/lock-contention", { method: "POST", headers: { "x-staging-probe-key": "probe-secret-value-that-is-at-least-32-bytes" } }), { ...baseEnv, GITHUB_BACKUP_WORKFLOW_ID: "0", GITHUB_DEFAULT_BRANCH: "main" });
+  const wrongKey = await worker.fetch(new Request("https://staging.example/__staging/lock-contention", { method: "POST", headers: { "x-staging-probe-key": "wrong" } }), { ...baseEnv, GITHUB_BACKUP_WORKFLOW_ID: "0", GITHUB_DEFAULT_BRANCH: "staging" });
+  assert.equal(wrongBranch.status, 404);
+  assert.equal(wrongKey.status, 404);
+  assert.equal(namespaceCalls, 0);
+});
+
+test("staging contention probe rejects every path except its exact POST endpoint", async () => {
+  let namespaceCalls = 0;
+  const namespace = { idFromName: () => "probe", get: () => { namespaceCalls += 1; return { fetch: async () => new Response(null, { status: 204 }) }; } };
+  const worker = (await import("../src/index.js")).default;
+  const baseEnv = { ...env, GITHUB_BACKUP_WORKFLOW_ID: "0", GITHUB_DEFAULT_BRANCH: "staging", STAGING_PROBE_KEY: "probe-secret-value-that-is-at-least-32-bytes", BACKUP_DISPATCH_LOCK: namespace };
+  const headers = { "x-staging-probe-key": baseEnv.STAGING_PROBE_KEY };
+  const wrongPath = await worker.fetch(new Request("https://staging.example/anything", { method: "POST", headers }), baseEnv);
+  const wrongMethod = await worker.fetch(new Request("https://staging.example/__staging/lock-contention", { method: "GET", headers }), baseEnv);
+  assert.equal(wrongPath.status, 404);
+  assert.equal(wrongMethod.status, 404);
+  assert.equal(namespaceCalls, 0);
+});
+
+
+test("staging Worker disables version preview URLs while retaining its explicit staging endpoint", () => {
+  const config = readFileSync(new URL("../wrangler.staging.toml", import.meta.url), "utf8");
+  assert.match(config, /^preview_urls = false$/m);
+});
+
+
+test("repository ignores Wrangler local secret files", () => {
+  const ignore = readFileSync(new URL("../../../.gitignore", import.meta.url), "utf8");
+  assert.match(ignore, /^\.dev\.vars\*?$/m);
+});
