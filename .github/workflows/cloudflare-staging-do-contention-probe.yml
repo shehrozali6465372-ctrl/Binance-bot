@@ -50,12 +50,12 @@ jobs:
       - name: Rotate the dedicated staging probe key and deploy staging Worker
         working-directory: probe-source/cloudflare/backup-scheduler
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
-            echo "::error::CLOUDFLARE_API_TOKEN secret or CLOUDFLARE_ACCOUNT_ID variable is missing"
+            echo "::error::CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN secret or CLOUDFLARE_ACCOUNT_ID variable is missing"
             exit 1
           fi
           umask 077
