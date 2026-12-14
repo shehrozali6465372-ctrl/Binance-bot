@@ -121,3 +121,9 @@ class PrivilegeAuditLabelTests(unittest.TestCase):
         source = Path('scripts/disposable_db_connection_acceptance.py').read_text()
         self.assertIn('DISPOSABLE_ROLE_ELEVATED_ROLE_MEMBERSHIP=PASS', source)
         self.assertNotIn('DISPOSABLE_ROLE_LEAST_PRIVILEGE=PASS', source)
+
+class DatabaseEmptinessLabelTests(unittest.TestCase):
+    def test_report_names_the_relation_scope_instead_of_claiming_total_database_emptiness(self):
+        source = Path('scripts/disposable_db_connection_acceptance.py').read_text()
+        self.assertIn('DISPOSABLE_USER_RELATIONS_EMPTY=PASS', source)
+        self.assertNotIn('DISPOSABLE_DATABASE_EMPTY=PASS', source)

@@ -35,7 +35,7 @@ def validate_server_acceptance_row(row: tuple, expected_database: str, expected_
     if database != expected_database or role != expected_role:
         raise RuntimeError('connected database or role does not match pinned target')
     if relation_count != 0:
-        raise RuntimeError('disposable restore target is not empty; refusing acceptance')
+        raise RuntimeError('disposable restore target contains user relation objects; refusing acceptance')
     if tuple(row[3:8]) != (False, False, False, False, False):
         raise RuntimeError('restore role has elevated PostgreSQL role attributes')
     if row[8] is not True:
@@ -101,7 +101,7 @@ def main() -> int:
         validate_client_tls(connection)
         print('DISPOSABLE_DATABASE_IDENTITY=PASS')
         print('DISPOSABLE_ROLE_ELEVATED_ROLE_MEMBERSHIP=PASS')
-        print('DISPOSABLE_DATABASE_EMPTY=PASS')
+        print('DISPOSABLE_USER_RELATIONS_EMPTY=PASS')
         print('DISPOSABLE_POSTGRES_TLS=PASS; client_libpq_ssl_in_use=true; certificate_and_hostname_verification=verify-full')
         print('TRANSACTION_MODE=READ_ONLY')
     return 0
