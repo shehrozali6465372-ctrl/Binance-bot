@@ -10276,3 +10276,23 @@ Render CLI v2.43.0 was used on the authorized remote device. No service settings
 - Required owner-controlled follow-up: provision the Render Cron's read-only target via the approved Dashboard/API path, verify the monitor and alert route, decide an approved always-on CMS runtime and pinned branch/deploy policy, then run a controlled disposable stream/receipt/replay acceptance while keeping ingestion disabled in production. No paid plan or runtime change is authorized by this inspection.
 
 Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Publisher, CMS ingestion and media recovery remain disabled.
+
+
+## 2026-12-15 — Cloudflare staging proof passed; production Worker absent
+
+This corrects the older checkpoint that described the staging contention probe as pending and PR #99 as awaiting token setup.
+
+- PR #98 (`ci: add manual Cloudflare staging contention probe`) merged at `ccd2bbce008e80da3565222ee2a42b518071b81a` on 13 Dec.
+- PR #99 (`ci: require per-Worker token for staging probe`) merged at `01f7e5938c952e7243d0284b2248db0d98db9b2f` on 13 Dec. It changed the staging probe's authentication boundary to the dedicated 256-bit `STAGING_PROBE_KEY`; it does not require a broad Cloudflare API token for the probe itself.
+- Successful authenticated staging Durable Object contention probe run `49125950936` completed SUCCESS on 13 Dec 15:10:13Z; its contention-probe step completed successfully. This supersedes the earlier failed run `49113093077` (which was the prior permission/auth attempt). The staging workflow validates the HTTP 200 response, simultaneous claim statuses `[204, 409]`, and successful lock release.
+- Cloudflare Workers architecture inspection found the staging Worker `binance-backup-fallback-scheduler-staging` in account `81d020cda41d9d2ac3b1af88fbe286f4`. Its checked-in staging config has no `[triggers]` block and sets `GITHUB_BACKUP_WORKFLOW_ID=0` and default branch `staging`; it is not permitted to dispatch production backup workflow.
+- Production Worker lookup for exact name `binance-backup-fallback-scheduler` in the same Cloudflare account returned **no Worker found**. This confirms the production Worker is currently absent, not merely missing a Cron binding. The local `cloudflare/backup-scheduler/wrangler.toml` describes intended production configuration with Cron `*/15 * * * *` and GitHub workflow ID `441503108`; local config is not deployed evidence.
+- The remote device does not have Wrangler installed (`wrangler: not found`). No Cloudflare deployment, secret update, binding change, Cron creation or API mutation was attempted.
+
+### Cloudflare disposition
+
+- Staging Durable Object contention/idempotency proof: PASS (run `49125950936`).
+- Staging Worker production-backup isolation: PASS by config (`workflow_id=0`, no triggers).
+- Production fallback Worker/Cron: ABSENT / NOT DEPLOYED. Keep it absent until the backup/RPO strategy, release gates and explicit production deployment approval are complete.
+- No need to repeat the successful staging contention probe unless source code or deployed staging Worker changes.
+- Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
