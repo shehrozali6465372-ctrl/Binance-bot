@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from scripts.disposable_db_connection_acceptance import validate_target_config
+from scripts.disposable_db_connection_acceptance import validate_target_config, connection_options
 
 
 class DisposableTargetValidationTests(unittest.TestCase):
@@ -17,6 +17,10 @@ class DisposableTargetValidationTests(unittest.TestCase):
 
     def test_accepts_only_pinned_direct_verified_connection(self):
         validate_target_config(self.config())
+
+    def test_uses_system_ca_bundle_without_weakening_hostname_verification(self):
+        options = connection_options()
+        self.assertEqual(options, {'sslrootcert': '/etc/ssl/certs/ca-certificates.crt'})
 
     def test_rejects_wrong_host_database_or_role(self):
         cases = [

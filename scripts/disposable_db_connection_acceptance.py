@@ -44,6 +44,11 @@ def validate_server_acceptance_row(row: tuple, expected_database: str, expected_
         raise RuntimeError('PostgreSQL session is not protected by verified TLS')
 
 
+def connection_options() -> dict[str, str]:
+    """Use Ubuntu's maintained CA bundle while retaining verify-full hostname checks."""
+    return {'sslrootcert': '/etc/ssl/certs/ca-certificates.crt'}
+
+
 def main() -> int:
     config = {
         'dsn': os.environ.get('BACKUP_RESTORE_POSTGRES_DSN', ''),
@@ -54,7 +59,7 @@ def main() -> int:
     validate_target_config(config)
     import psycopg
 
-    with psycopg.connect(config['dsn'], connect_timeout=15) as connection:
+    with psycopg.connect(config['dsn'], connect_timeout=15, **connection_options()) as connection:
         connection.execute('SET TRANSACTION READ ONLY')
         row = connection.execute(
             """
