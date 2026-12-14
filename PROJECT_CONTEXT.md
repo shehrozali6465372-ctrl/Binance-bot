@@ -10183,3 +10183,32 @@ The authoritative source was compared directly with the existing successful disp
 - Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, `MEDIA_RECOVERY_ENABLED=false`. No production migration, write, grant change, credential update, deployment, ingestion or publication was performed by this reconciliation.
 
 Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. The backup's schema and public-table data equivalence blocker is closed for this exact object and source snapshot; independent operational DR objectives and all other release gates remain open.
+
+
+## 2026-12-15 — sequence state, large objects and production-restore procedure gap
+
+Follow-up to the authoritative source/backup reconciliation in the preceding section. All queries below were SELECT-only. Source queries used `binance_backup_reader`, verify-full TLS, system CA trust, channel binding=require, and `default_transaction_read_only=on`; restore-target queries used the already restored disposable PG18 database.
+
+### Sequence and non-table object comparison
+
+- All **10 public sequences** were inspected by reading each sequence relation's `last_value` and `is_called` through `query_to_xml`. Source and restored target matched exactly:
+  - `binance_announcement_events_id_seq`: `5 / true`.
+  - The remaining nine sequences (`content_draft_validation_sequence_seq`, `layer1_event_transitions_transition_id_seq`, `layer1_onchain_project_domain_association_events_event_id_seq`, `metrics_id_seq`, `post_analytics_id_seq`, `posts_id_seq`, `publication_attempts_id_seq`, `runs_id_seq`, `visual_validation_sequence_seq`): `1 / false` each.
+- Source and restored target both contain **0 large objects** (`pg_largeobject_metadata`).
+- Both report the same installed extension inventory: `plpgsql:1.0`.
+- Database physical sizes differ slightly: source 10,764,288 bytes; disposable restored target 10,739,712 bytes (24,576-byte difference). This is a storage-layout/physical-size metric, not a logical data mismatch; schema, row-count, table-content, migration and sequence-state fingerprints all match.
+- Source `binance_backup_reader` has SELECT on all 10 sequences, but 0 sequence USAGE and 0 sequence UPDATE privileges. It is non-elevated and read-only by ACL. The audit explicitly set the session default transaction read-only to ON.
+
+### Important limitation of the current restore workflow
+
+- `scripts/restore_postgres_from_b2.py` is intentionally a **disposable-target-only** drill. It rejects the production host/database and requires the dedicated `binance_backup_restore` login plus a pinned empty target.
+- The actual restore command uses `pg_restore --no-owner --no-acl --exit-on-error --single-transaction`. This is correct for a disposable archive readability/data restore test, but it deliberately does not restore production object ownership or ACLs. Restored objects are owned under the disposable restore identity; the prior audit also found table write privileges on those restored objects.
+- Therefore the successful run `49411316162` plus matching fingerprints proves archive decryptability and logical public-schema/table-data restore fidelity. It does **not** yet prove a production disaster-recovery cutover can recreate role identities, NOLOGIN/LOGIN posture, membership edges, ownership, default privileges, table/column/sequence grants, RLS/policies, extension prerequisites, or service secret wiring.
+- The checked-in `scripts/production/role_ownership_handoff.sql`, `fresh_migration_runtime_grants.sql`, and `announcement_importer_prod_runtime_grants.sql` are migration/ownership/grant mechanisms, not yet an end-to-end tested post-restore recovery orchestrator. The production restore path must be a separate reviewed runbook/workflow, not a relaxation of the current disposable-only guard.
+
+### Revised backup/DR gate status
+
+- **Logical archive equivalence:** PASS for the exact 14-Dec object and public application schema/data/sequence scope: 54 tables, 428 columns, 609 constraints, 111 indexes, 28 migration ledger entries, 10 sequence states, 0 large objects, same extension inventory, and matching deterministic schema/data/row-count/migration fingerprints.
+- **Production recovery/cutover:** OPEN. Need an isolated, production-like recovery rehearsal that bootstraps exact role attributes/memberships, object owners, schema ownership, default ACLs, column/table/sequence grants, RLS/policies, and required extensions after a restore; then verifies runtime identities/ACLs and a rollback path. Do not alter the existing disposable-only restore workflow to permit production targets.
+- **RPO/RTO/retention/alerting:** still OPEN. The daily backup schedule alone cannot establish a <=1h RPO; Neon project history retention is 6 hours, but point-in-time restore selection and actual recoverable data-time continuity have not been demonstrated. Measured <=4h RTO, observed 14-day B2 hide/delete, and confirmed alert delivery/owner acknowledgement remain outstanding.
+- No production changes were made. Keep publishing, CMS ingestion and media recovery disabled; overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
