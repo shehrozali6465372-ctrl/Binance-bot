@@ -10243,3 +10243,36 @@ Follow-up to the authoritative source/backup reconciliation in the preceding sec
 - 36-hour B2 freshness monitor: suitable only as a broad liveness threshold; it does not detect an RPO breach at one hour. Do not lower the alert threshold or increase backup cadence without a cost/operational plan and explicit owner approval. The current monitor's green state must not be used as evidence of one-hour RPO compliance.
 - Next safe acceptance: prepare a separately approved, non-production PITR rehearsal and a full role/ACL/service recovery runbook; verify restore timestamp/LSN and recovery objectives without mutating the production root branch. Keep daily B2 backup and its retention unchanged until the revised strategy is approved.
 - No production changes were made. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## 2026-12-15 — Render live-service reconciliation (read-only CLI verification)
+
+Render CLI v2.43.0 was used on the authorized remote device. No service settings, environment variables, deploys, restarts or plans were changed.
+
+### Media-recovery Cron
+
+- Service `binance-media-upload-recovery`, ID `crn-dc67756c6qcc73bao9gg`, is present, not suspended, branch `main`, auto-deploy OFF, Starter plan, Singapore, schedule `*/15 * * * *`.
+- Command: `python scripts/recover_media_upload_tickets.py --limit 5`; build: `pip install -r requirements-onchain-postgres.txt`.
+- The latest service inventory reports `lastSuccessfulRunAt=2026-12-14T23:30:28Z`.
+- Read-only log inspection of 100 recent entries shows repeated 15-minute runs from 2026-12-14 16:00Z through 23:15Z logging both: `media recovery monitoring skipped: read-only database target settings are not configured` and `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`.
+- Therefore the Cron is scheduled and its disabled path executes, but the read-only backlog monitor is NOT configured/accepted. The missing target configuration remains `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, `POSTGRES_ALLOWED_DATABASE`. The intended credential source remains the existing dedicated `binance_backup_reader` DSN, never the publisher app DSN. No env values were read.
+- CLI v2.43.0 `render services update --help` exposes no environment-variable update flag. Do not try to repurpose service update flags or change the Cron command as a workaround. The environment change needs a separately approved Render Dashboard/API action and then read-only log/alert acceptance. Keep `MEDIA_RECOVERY_ENABLED=false`.
+
+### CMS announcement Web Service
+
+- Service `binance-cms-announcement-worker`, ID `srv-dbrr6ctg1s2s73dbi0cg`, is present, not suspended, branch `feature/binance-cms-announcement-worker`, auto-deploy ON, Free plan, Singapore, one configured instance, health check `/health`, public service URL. The branch/auto-deploy configuration is not aligned to a pinned production mainline release.
+- Latest live deploy at inspection: `dep-dce80ptbedkc73eis3ag`, commit `4ee119dae58a965ff8bbf8fb15dca0697405af17`, message `fix(cms): require explicit opt-in for ingestion`; deploy status `live`. Previous deploy `dep-dcdik5mq1p3s73e0mgf0` at commit `47db1ad64ea17e0cddbdf8ec1776b998bc3e3314` is deactivated.
+- The latest 200 relevant log entries show the worker had heartbeat pong activity on 11 Dec, followed by repeated `Binance CMS ingestion is disabled; health endpoint only` messages through 14 Dec 10:55Z. No new announcement receipt/stream ingestion is evidenced by these logs.
+- A direct HTTP GET to `https://binance-cms-announcement-worker.onrender.com/health` returned **HTTP 200** in 14.35 seconds with body `{"status":"ok","service":"binance-cms-announcement-worker","ingestion":"disabled"}`. Before the request, Render reported no active service instances; after the request, one instance appeared. This is consistent with a Free service waking on demand; it proves the health-only endpoint can respond, not an always-on WebSocket ingestion runtime.
+- Ingestion remains explicitly disabled. No credentials or env values were read. No service settings or deployment were changed.
+
+### Render disposition
+
+- Cron scheduled execution: PASS (disabled-path only).
+- Cron read-only backlog monitor: NOT CONFIGURED / NOT ACCEPTED.
+- Media recovery: intentionally disabled.
+- CMS health endpoint: HTTP 200 PASS (health-only, 14.35s response after idle).
+- CMS persistent WebSocket/stream ingestion and event/receipt/replay acceptance: NOT ACCEPTED; the Free service and feature-branch auto-deploy configuration are not an accepted always-on production runtime.
+- Required owner-controlled follow-up: provision the Render Cron's read-only target via the approved Dashboard/API path, verify the monitor and alert route, decide an approved always-on CMS runtime and pinned branch/deploy policy, then run a controlled disposable stream/receipt/replay acceptance while keeping ingestion disabled in production. No paid plan or runtime change is authorized by this inspection.
+
+Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Publisher, CMS ingestion and media recovery remain disabled.
