@@ -10131,3 +10131,55 @@ This is a concise superseding reconciliation, not a claim that every blocker rec
 - Result: **2,158 tests ran in 194.171 seconds; OK; 108 skipped; 0 failures/errors**. The earlier 187-second stall was caused by the incomplete initial interpreter/dependency environment; the dependency-complete run completed within the 240-second bound, including the abrupt-process projection-recovery test.
 - The 108 skips remain explicit and are not counted as passes. The full suite is local deterministic/mocked coverage, not live provider, production DB write, production media, CMS ingestion or Square publication acceptance.
 - This supersedes the earlier provisional note that the Python full suite had not completed and the isolated PostgreSQL test errors caused by missing `psycopg`. Future local full-suite verification should use the documented requirements set rather than the minimal base interpreter.
+
+
+## 2026-12-15 — authoritative Neon source found; restored backup data equivalence reconciled
+
+This section **supersedes** the provisional 2026-12-15 audit note that the authoritative source endpoint was not discoverable and that the restore target mismatched the visible publisher project. That earlier comparison used the wrong Neon project exposed by the connected MCP organization. The production source was subsequently found through the authenticated Neon CLI on the authorized remote device. No production data was changed.
+
+### Authoritative source identity
+
+- Neon CLI version: 9.15.5. The remote device's existing `DEFAULT` OAuth profile listed the project `Binance-bot-production-only` (`billowing-wildflower-89660878`) under organization `org-long-frog-46678902`.
+- `neon projects get billowing-wildflower-89660878` confirmed PostgreSQL 18 and AWS `ap-southeast-1`.
+- `neon branches list --project-id billowing-wildflower-89660878` confirmed primary branch `production` / `br-damp-bird-bi3ouq70`.
+- `neon postgres databases list` confirmed `binance_publisher_production` on that branch.
+- `neon postgres computes list --project-id billowing-wildflower-89660878 --branch production` confirmed endpoint/compute `ep-aged-breeze-bi2hrvmm`, type `read_write`, 0.25 CU min/max. This endpoint ID exactly matches the configured production host `ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech`.
+- The connected Neon MCP integration lists organization `org-falling-cake-29958307` (`Shehrozali`) and its four projects; it does not list `org-long-frog-46678902`. Neon MCP search for the endpoint/project ID therefore returned no results because its connected organization scope differs. This is an integration-scope mismatch, not evidence that the production project was deleted. The CLI project list and exact compute record resolve the source identity.
+
+### Production source connection security
+
+- Source inspection used the dedicated `binance_backup_reader` login against the exact production branch/database and direct endpoint, with `sslmode=verify-full`, system CA trust (`PGSSLROOTCERT=system`) and `channel_binding=require`.
+- The first connection attempt using verify-full without a configured root certificate failed closed because `/root/.postgresql/root.crt` was absent. The audit did not downgrade TLS. Retrying with system trust roots succeeded and hostname verification remained `verify-full`.
+- A first identity-only psql check reported session `transaction_read_only=off`; subsequent catalog/schema/data audit commands explicitly set `PGOPTIONS='-c default_transaction_read_only=on'`, and the final identity/security query confirmed `transaction_read_only=on`.
+- The connected role was `binance_backup_reader`: LOGIN true; SUPERUSER, CREATEDB, CREATEROLE, REPLICATION and BYPASSRLS all false. Catalog ACL checks returned **0 tables with INSERT/UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER privileges** and **0 sequences with USAGE/UPDATE privileges**. All source catalog and data inspection queries were SELECT-only. No production writes or migrations were issued.
+- Neon did not expose a read-only endpoint for the primary branch (`No read_only endpoint found`); therefore the direct primary endpoint was used with the dedicated SELECT-only backup role and PostgreSQL session default read-only enforcement. This is a least-privilege, fail-closed inspection path, not a production write path.
+
+### Exact source versus restored backup target
+
+The authoritative source was compared directly with the existing successful disposable restore target:
+
+- Source: project `billowing-wildflower-89660878`, branch `br-damp-bird-bi3ouq70`, database `binance_publisher_production`, PostgreSQL 18.
+- Restore target: project `purple-union-36345549`, branch `br-restless-cell-bi5z32cb`, database `binance_pg18_acceptance`, PostgreSQL 18. Target inspection used only SELECT statements; no additional restore was performed.
+- Both sides returned identical catalog counts: **54 public tables, 428 columns, 609 constraints, 111 indexes**.
+- Canonical schema fingerprint (tables + ordered columns + constraint definitions + index definitions) matched exactly: `298a69cd860574e6859f2d376a99a435`.
+- Both sides had 28 `layer1_schema_migrations` records. The ordered migration version list was identical, and the migration version/checksum fingerprint matched exactly: `5beaeb0ea950e3e2b571662c0a82cc6f`.
+- Exact row counts were computed for each of all 54 public tables on both sides. The ordered table/count fingerprint matched exactly: `4947faa88c1ff8d4e48bd17667354563`.
+- A deterministic content fingerprint was computed for every row in every public table (rows canonicalized as `row_to_json` text and ordered within each table, then table hashes ordered by table name). Both sides returned 54 tables and the identical aggregate data fingerprint: `b8b88f9ed2fda454ff5b305fa3c31d7a`.
+- The source backup role ACL checks above passed; the disposable target was not used for any write. The prior target audit's `binance_backup_restore` role had no elevated role attributes or memberships; its restored-table write-privilege aggregate was previously observed and remains a separate disposable-role hardening item, not a source-production privilege issue.
+
+### Backup object and restore evidence linkage
+
+- Scheduled encrypted backup run `49378501864` completed SUCCESS on 2026-12-14. Its job ran from `2026-12-14T19:55:47Z` to `19:56:37Z` and uploaded the object `binance_publisher_production-20261214T195604Z.dump.age`.
+- Protected disposable restore run `49411316162` completed SUCCESS for that exact object in the pinned PostgreSQL 18 acceptance target.
+- The source-versus-target schema, migration ledger, exact per-table row counts and all-public-table content fingerprints now match. This is strong evidence that the restored target contains the same public-table data observed on the authoritative production source at audit time.
+- Scope limits: these fingerprints do not compare PostgreSQL sequence last_value/is_called state, large objects, database/role/ownership/ACL metadata as a whole, extension/server configuration, WAL/PITR history, or prove a point-in-time RPO/RTO objective. The backup object's creation time is 2026-12-14 19:56:04 UTC; the audit comparison was made on 2026-12-15. Matching current data does not by itself prove the scheduled backup cadence, <=1h RPO, <=4h RTO or PITR recovery point selection.
+
+### Correction to previous checkpoint and revised next steps
+
+- The 2026-12-15 comparison against connected-MCP project `withered-cherry-74978567` (`Binance-bot-publisher-production`) was not an authoritative production comparison. Its 38-table/5-migration ledger mismatch must not be treated as backup corruption or as an open production equivalence failure. That project is not the authoritative `Binance-bot-production-only` source.
+- **Backup restore data-equivalence gate: PASS within the stated public-schema/table-data scope.** Do not repeat the restore solely to re-prove schema/data equality.
+- Remaining backup/DR gates: sequence-state and large-object inventory/equivalence; independent archive/metadata validation as needed; observed 14-day B2 lifecycle expiry; <=1h RPO proof including WAL/PITR or a sufficiently frequent backup strategy; measured <=4h RTO; alert delivery/ownership; restore-role least-privilege cleanup on the disposable target if it is retained.
+- Remaining overall production gates are unchanged: Render read-only monitor provisioning/alerts, CMS live stream/replay acceptance while ingestion stays disabled, media-ticket key custody/backup/rotation/retirement, Module 9 runtime and approved budgets/mapping authority, Module 14 owner-approved policy and calibration, live provider/media/Square controlled acceptance, and final release/activation approval.
+- Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, `MEDIA_RECOVERY_ENABLED=false`. No production migration, write, grant change, credential update, deployment, ingestion or publication was performed by this reconciliation.
+
+Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. The backup's schema and public-table data equivalence blocker is closed for this exact object and source snapshot; independent operational DR objectives and all other release gates remain open.
