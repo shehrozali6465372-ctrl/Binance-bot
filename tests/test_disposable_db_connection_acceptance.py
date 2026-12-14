@@ -94,3 +94,36 @@ class DisposableClientTlsEvidenceTests(unittest.TestCase):
         connection = SimpleNamespace(pgconn=SimpleNamespace(ssl_in_use=False))
         with self.assertRaisesRegex(RuntimeError, 'client connection is not using TLS'):
             validate_client_tls(connection)
+
+class ComprehensivePrivilegeAuditTests(unittest.TestCase):
+    def test_privilege_query_covers_predefined_data_and_server_access_roles(self):
+        source = Path('scripts/disposable_db_connection_acceptance.py').read_text()
+        for role in (
+            'pg_read_all_data', 'pg_write_all_data', 'pg_read_all_settings',
+            'pg_read_all_stats', 'pg_monitor', 'pg_signal_backend',
+            'pg_execute_server_program', 'pg_read_server_files',
+            'pg_write_server_files', 'pg_create_subscription',
+            'pg_use_reserved_connections', 'pg_checkpoint',
+        ):
+            with self.subTest(role=role):
+                self.assertIn(role, source)
+
+    def test_privilege_query_detects_membership_in_any_custom_elevated_role(self):
+        source = Path('scripts/disposable_db_connection_acceptance.py').read_text()
+        self.assertIn('sensitive.rolsuper', source)
+        self.assertIn('sensitive.rolcreaterole', source)
+        self.assertIn('sensitive.rolcreatedb', source)
+        self.assertIn('sensitive.rolreplication', source)
+        self.assertIn('sensitive.rolbypassrls', source)
+
+class PrivilegeAuditLabelTests(unittest.TestCase):
+    def test_report_names_the_specific_privilege_boundary_not_global_least_privilege(self):
+        source = Path('scripts/disposable_db_connection_acceptance.py').read_text()
+        self.assertIn('DISPOSABLE_ROLE_ELEVATED_ROLE_MEMBERSHIP=PASS', source)
+        self.assertNotIn('DISPOSABLE_ROLE_LEAST_PRIVILEGE=PASS', source)
+
+class DatabaseEmptinessLabelTests(unittest.TestCase):
+    def test_report_names_the_relation_scope_instead_of_claiming_total_database_emptiness(self):
+        source = Path('scripts/disposable_db_connection_acceptance.py').read_text()
+        self.assertIn('DISPOSABLE_USER_RELATIONS_EMPTY=PASS', source)
+        self.assertNotIn('DISPOSABLE_DATABASE_EMPTY=PASS', source)

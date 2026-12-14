@@ -35,7 +35,7 @@ def validate_server_acceptance_row(row: tuple, expected_database: str, expected_
     if database != expected_database or role != expected_role:
         raise RuntimeError('connected database or role does not match pinned target')
     if relation_count != 0:
-        raise RuntimeError('disposable restore target is not empty; refusing acceptance')
+        raise RuntimeError('disposable restore target contains user relation objects; refusing acceptance')
     if tuple(row[3:8]) != (False, False, False, False, False):
         raise RuntimeError('restore role has elevated PostgreSQL role attributes')
     if row[8] is not True:
@@ -76,10 +76,19 @@ def main() -> int:
                    r.rolreplication, r.rolbypassrls,
                    NOT EXISTS (
                      SELECT 1 FROM pg_roles sensitive
-                     WHERE sensitive.rolname IN (
-                       'cloud_admin', 'neon_superuser', 'binance_publisher_owner',
-                       'binance_publisher_migrator', 'binance_publisher_migration_login',
-                       'binance_publisher_app'
+                     WHERE (
+                       sensitive.rolsuper OR sensitive.rolcreatedb OR
+                       sensitive.rolcreaterole OR sensitive.rolreplication OR
+                       sensitive.rolbypassrls OR sensitive.rolname = ANY(ARRAY[
+                         'cloud_admin', 'neon_superuser', 'binance_publisher_owner',
+                         'binance_publisher_migrator', 'binance_publisher_migration_login',
+                         'binance_publisher_app', 'pg_read_all_data', 'pg_write_all_data',
+                         'pg_read_all_settings', 'pg_read_all_stats', 'pg_monitor',
+                         'pg_stat_scan_tables', 'pg_signal_backend', 'pg_checkpoint',
+                         'pg_use_reserved_connections', 'pg_create_subscription',
+                         'pg_execute_server_program', 'pg_read_server_files',
+                         'pg_write_server_files', 'pg_maintain'
+                       ])
                      ) AND pg_has_role(r.oid, sensitive.oid, 'MEMBER')
                    )
             FROM pg_roles r
@@ -91,8 +100,8 @@ def main() -> int:
         validate_server_acceptance_row(row, config['expected_database'], config['expected_role'])
         validate_client_tls(connection)
         print('DISPOSABLE_DATABASE_IDENTITY=PASS')
-        print('DISPOSABLE_ROLE_LEAST_PRIVILEGE=PASS')
-        print('DISPOSABLE_DATABASE_EMPTY=PASS')
+        print('DISPOSABLE_ROLE_ELEVATED_ROLE_MEMBERSHIP=PASS')
+        print('DISPOSABLE_USER_RELATIONS_EMPTY=PASS')
         print('DISPOSABLE_POSTGRES_TLS=PASS; client_libpq_ssl_in_use=true; certificate_and_hostname_verification=verify-full')
         print('TRANSACTION_MODE=READ_ONLY')
     return 0
