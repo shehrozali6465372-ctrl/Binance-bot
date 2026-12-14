@@ -10212,3 +10212,34 @@ Follow-up to the authoritative source/backup reconciliation in the preceding sec
 - **Production recovery/cutover:** OPEN. Need an isolated, production-like recovery rehearsal that bootstraps exact role attributes/memberships, object owners, schema ownership, default ACLs, column/table/sequence grants, RLS/policies, and required extensions after a restore; then verifies runtime identities/ACLs and a rollback path. Do not alter the existing disposable-only restore workflow to permit production targets.
 - **RPO/RTO/retention/alerting:** still OPEN. The daily backup schedule alone cannot establish a <=1h RPO; Neon project history retention is 6 hours, but point-in-time restore selection and actual recoverable data-time continuity have not been demonstrated. Measured <=4h RTO, observed 14-day B2 hide/delete, and confirmed alert delivery/owner acknowledgement remain outstanding.
 - No production changes were made. Keep publishing, CMS ingestion and media recovery disabled; overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## 2026-12-15 — RPO/RTO evidence and Neon PITR capability reconciliation
+
+### Observed B2 backup cadence versus the approved one-hour RPO
+
+- The scheduled daily backup workflow is configured with cron `30 3 * * *` (UTC). It is a once-daily schedule; it is not an hourly or continuous archive.
+- The ten most recent scheduled backup runs visible in GitHub Actions (5–14 Dec) were all SUCCESS. Their observed `createdAt` intervals ranged from **22.82 hours to 26.42 hours**. The maximum observed gap was 26.42 hours (between scheduled runs `48359264059` and `48620545410`). This is far outside the approved <=1-hour RPO if B2 daily backups are considered alone.
+- Backup run `49378501864` created object `binance_publisher_production-20261214T195604Z.dump.age`; its job completed at `19:56:37Z` on 14 Dec. Freshness run `49411201241` checked at `22:40:50Z`, measured the object's B2 modified timestamp as `19:56:31.784Z`, and reported `age_hours=2.74`.
+- The freshness workflow passed because its hard threshold is **36 hours**. At that exact check, the B2 object was already 2.74 hours old, so the B2 backup alone had already exceeded the approved <=1-hour recovery-point objective. A 36-hour freshness PASS is not an RPO PASS.
+
+### Neon PITR capability — potential short-term RPO mechanism, not yet accepted
+
+- The authoritative production Neon project reports `history_retention_seconds=21600` (6 hours), consistent with its Free plan.
+- Current official Neon documentation says Instant Restore/PITR can restore a root branch to a timestamp or LSN anywhere within its configured history window, down to millisecond precision; Neon retains WAL/change history in its storage layer. Free plan's history window is 6 hours (capped at 1 GB of change history). References: `https://neon.com/docs/postgres/backup-restore/branch-restore` and `https://neon.com/faqs/managed-postgres-providers-point-in-time-recovery`.
+- This capability could provide a <=1-hour recovery point while the production root branch's history remains available, independently of the slower daily B2 archive. However, this project has not yet completed a controlled production-like PITR recovery rehearsal, verified a chosen restore timestamp/LSN through Time Travel Assist, measured end-to-end application recovery, or tested the fallback when PITR is unavailable/expired. Therefore RPO <=1h remains **NOT ACCEPTED / UNPROVEN**, not a pass.
+- No PITR restore, branch creation, branch reset, or production mutation was performed during this inspection. Neon documentation notes that Instant Restore overwrites all databases on the selected branch and temporarily interrupts connections; a production restore must not be attempted as an informal test.
+
+### Restore duration evidence versus full RTO
+
+- Protected disposable restore run `49411316162`, job `152087081468`, ran from `22:41:53Z` to `22:43:29Z` on 14 Dec (96 seconds total job time).
+- The actual `Restore selected encrypted backup into disposable target` step ran from `22:42:14Z` to `22:43:29Z`: **75 seconds** for the download/decrypt/archive validation/database restore path after PostgreSQL client installation.
+- This is a measured disposable restore-mechanics duration and is comfortably below four hours. It is **not** a measured production RTO: it excludes production role/ownership/ACL recreation, application credential/service wiring, cutover, health checks, queue reconciliation and operator sign-off. Full RTO <=4h remains OPEN.
+
+### Operational conclusion
+
+- Daily B2 archive: PASS for backup/restore fidelity; FAIL as a standalone <=1h RPO mechanism.
+- Neon 6-hour PITR: documented capability and configured retention window, but not yet operationally rehearsed/accepted for this project.
+- 36-hour B2 freshness monitor: suitable only as a broad liveness threshold; it does not detect an RPO breach at one hour. Do not lower the alert threshold or increase backup cadence without a cost/operational plan and explicit owner approval. The current monitor's green state must not be used as evidence of one-hour RPO compliance.
+- Next safe acceptance: prepare a separately approved, non-production PITR rehearsal and a full role/ACL/service recovery runbook; verify restore timestamp/LSN and recovery objectives without mutating the production root branch. Keep daily B2 backup and its retention unchanged until the revised strategy is approved.
+- No production changes were made. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
