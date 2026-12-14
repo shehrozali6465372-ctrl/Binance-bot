@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.restore_postgres_from_b2 import RestoreConfig, validate_config
+from scripts.restore_postgres_from_b2 import RestoreConfig, restore_target_check_sql, validate_config
 
 
 class RestoreConfigTests(unittest.TestCase):
@@ -54,6 +54,12 @@ class RestoreConfigTests(unittest.TestCase):
             validate_config(self.config(b2_key=''))
         with self.assertRaisesRegex(ValueError, 'AGE identity'):
             validate_config(self.config(age_identity=''))
+
+    def test_restore_target_check_rejects_membership_in_any_role(self):
+        query = restore_target_check_sql()
+        self.assertIn("member_role.rolname <> current_user", query)
+        self.assertIn("pg_has_role(current_user, member_role.oid, 'MEMBER')", query)
+        self.assertNotIn("sensitive.rolname IN", query)
 
 
 class RestoreWorkflowSafetyTests(unittest.TestCase):
@@ -161,6 +167,31 @@ class RestoreRunTests(unittest.TestCase):
             if command[0] == 'age': Path(command[command.index('--output') + 1]).write_bytes(b'archive')
             if command[0] == 'psql':
                 return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\ttrue\tfalse\tfalse\tfalse\tfalse\ttrue\n')
+            return SimpleNamespace(stdout='')
+        with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, 'least-privilege'):
+                run_restore(cfg)
+        self.assertEqual([command[0] for command in calls], ['age-keygen','rclone','age','pg_restore','psql'])
+
+
+    def test_refuses_any_unexpected_role_membership_before_restore(self):
+        from types import SimpleNamespace
+        from scripts.restore_postgres_from_b2 import run_restore
+        cfg = RestoreConfig(
+            dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_database='restore_lab', expected_host='restore-db.example.neon.tech',
+            expected_role='binance_backup_restore', production_database='binance_publisher_production',
+            production_host='prod-db.example.neon.tech', bucket='backup-bucket',
+            filename='binance_publisher_production-20261212T172059Z.dump.age',
+            b2_account='read-account', b2_key='read-key', age_identity='unit-test', age_recipient='age1' + 'a' * 58,
+        )
+        calls=[]
+        def fake_run(command, check, env, **kwargs):
+            calls.append(command)
+            if command[0] == 'age-keygen': return SimpleNamespace(stdout='age1' + 'a' * 58 + '\n')
+            if command[0] == 'age': Path(command[command.index('--output') + 1]).write_bytes(b'archive')
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\tfalse\n')
             return SimpleNamespace(stdout='')
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'least-privilege'):

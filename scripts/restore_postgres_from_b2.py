@@ -100,6 +100,21 @@ def _pg_environment(cfg: RestoreConfig, pgpass: Path) -> dict[str, str]:
     }
 
 
+def restore_target_check_sql() -> str:
+    """Require an empty disposable database and a role with no unexpected memberships."""
+    return (
+        "SELECT current_database() || E'\\t' || current_user || E'\\t' || "
+        "(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+        "WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%') || E'\\t' || "
+        "r.rolsuper::text || E'\\t' || r.rolcreatedb::text || E'\\t' || r.rolcreaterole::text || E'\\t' || "
+        "r.rolreplication::text || E'\\t' || r.rolbypassrls::text || E'\\t' || "
+        "(NOT EXISTS (SELECT 1 FROM pg_roles member_role "
+        "WHERE member_role.rolname <> current_user "
+        "AND pg_has_role(current_user, member_role.oid, 'MEMBER')))::text "
+        "FROM pg_roles r WHERE r.rolname=current_user;"
+    )
+
+
 def run_restore(cfg: RestoreConfig) -> str:
     validate_config(cfg)
     base_env = os.environ.copy()
@@ -131,18 +146,7 @@ def run_restore(cfg: RestoreConfig) -> str:
         subprocess.run(["pg_restore", "--list", str(archive)], check=True, env=base_env, stdout=subprocess.DEVNULL)
         pg_env = base_env.copy()
         pg_env.update(_pg_environment(cfg, pgpass))
-        check_sql = (
-            "SELECT current_database() || E'\\t' || current_user || E'\\t' || "
-            "(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%') || E'\\t' || "
-            "r.rolsuper::text || E'\\t' || r.rolcreatedb::text || E'\\t' || r.rolcreaterole::text || E'\\t' || "
-            "r.rolreplication::text || E'\\t' || r.rolbypassrls::text || E'\\t' || "
-            "(NOT EXISTS (SELECT 1 FROM pg_roles sensitive WHERE sensitive.rolname IN "
-            "('cloud_admin','neon_superuser','binance_publisher_owner','binance_publisher_migrator',"
-            "'binance_publisher_migration_login','binance_publisher_app') "
-            "AND pg_has_role(r.oid, sensitive.oid, 'MEMBER')))::text "
-            "FROM pg_roles r WHERE r.rolname=current_user;"
-        )
+        check_sql = restore_target_check_sql()
         probe = subprocess.run(["psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", check_sql], check=True, env=pg_env, capture_output=True, text=True)
         fields = probe.stdout.strip().split("\t")
         if (len(fields) != 9 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
