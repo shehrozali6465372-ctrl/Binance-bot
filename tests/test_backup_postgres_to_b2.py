@@ -58,6 +58,10 @@ class BackupWorkflowSafetyTests(unittest.TestCase):
         self.assertIn("B2_APPLICATION_KEY:", workflow)
         self.assertNotIn("BACKUP_AGE_IDENTITY", workflow)
 
+    def test_backup_workflow_respects_explicit_enable_flag(self):
+        workflow = Path(".github/workflows/daily-database-backup.yml").read_text()
+        self.assertIn("if: vars.BINANCE_BACKUP_ENABLED == 'true'", workflow)
+
     def test_restore_identity_policy_is_manual_restore_only_and_requires_protected_environment(self):
         policy = Path("BACKBLAZE_BACKUP_SETUP.md").read_text()
         self.assertIn("BACKUP_AGE_IDENTITY", policy)
