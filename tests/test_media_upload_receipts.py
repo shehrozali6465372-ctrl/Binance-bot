@@ -376,6 +376,22 @@ class MediaTicketKeyringTests(unittest.TestCase):
         self.assertEqual(keyring.decrypt(old_envelope, identity=identity), "old-ticket")
         self.assertEqual(keyring.decrypt(new_envelope, identity=identity), "new-ticket")
 
+    def test_keyring_rejects_duplicate_json_key_ids(self):
+        import base64
+        from layer1.media_ticket_crypto import media_ticket_cipher_from_env
+
+        key_a = base64.b64encode(b"a" * 32).decode("ascii")
+        key_b = base64.b64encode(b"b" * 32).decode("ascii")
+        duplicate_keyring = (
+            '{"duplicate-id":"' + key_a + '",'
+            '"duplicate-id":"' + key_b + '"}'
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate.*key ID"):
+            media_ticket_cipher_from_env({
+                "BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS": duplicate_keyring,
+                "BINANCE_MEDIA_TICKET_ACTIVE_KEY_ID": "duplicate-id",
+            })
+
     def test_keyring_fails_closed_for_unknown_key_and_invalid_configuration(self):
         import base64
         import json
