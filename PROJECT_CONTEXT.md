@@ -10306,3 +10306,30 @@ This corrects the older checkpoint that described the staging contention probe a
 - Focused media upload/receipt suite: **19 tests PASS** (including duplicate-ID regression, legacy single-key compatibility, active-key encryption, historical-key decryption, unknown-key fail-closed behavior, and persistence/recovery contracts).
 - Full repository suite with documented optional dependencies: **2,159 tests, 108 skipped, 0 failures/errors** in 196.772 seconds. `compileall` and `git diff --check` passed. No production secrets, database, external providers, uploads, or Square APIs were accessed.
 - This is a code-level configuration-hardening fix only. It does not solve media-ticket key ownership, independent recovery custody, secure key backup, Render environment provisioning, rotation/retirement evidence, alert ownership, or production recovery activation. Do not rotate keys or enable media recovery based on this change.
+
+
+## 2026-12-15 — GitHub Actions kill-switch and secret-scope audit; backup flag wired
+
+### Repository variables (values inspected only for non-secret safety flags)
+
+- `BINANCE_AGENT_ENABLED=false` (updated 10-Dec-2026).
+- `BINANCE_CMS_INGESTION_ENABLED=false` (updated 10-Dec-2026).
+- `BINANCE_BACKUP_ENABLED=true` (updated 4-Dec-2026).
+- `PERSISTENCE_BACKEND` is not configured as a repository Actions variable. The `run_bot.yml` job requires BOTH `BINANCE_AGENT_ENABLED == 'true'` and `PERSISTENCE_BACKEND == 'postgresql'`; therefore it is currently skipped. If enabled later, the workflow additionally hardcodes `DRY_RUN=1`, `PUBLISHER_ENABLED=0`, and `GIT_HISTORY_PUSH_ENABLED=0`, and requires a non-empty PostgreSQL DSN before running. This is not a publishing path in its current configuration.
+- `binance-cms-announcement-ingestion.yml` has a job-level condition requiring `BINANCE_CMS_INGESTION_ENABLED == 'true'`; it is currently skipped. The worker also has its own fail-closed opt-in check.
+- `BINANCE_BACKUP_ENABLED` was documented as true but was not referenced by `daily-database-backup.yml`; the backup schedule therefore ignored the advertised kill switch. A TDD regression was added (RED before fix, GREEN after) and the workflow now has a job-level `if: vars.BINANCE_BACKUP_ENABLED == 'true'`. Current value is true, so the existing daily backup schedule is unchanged; false or unset now safely skips the backup job. No backup dispatch or upload was triggered by this change.
+
+### GitHub Actions secret names and environment protection (values never read)
+
+- Repository secret inventory includes names for Binance API credentials, DeepSeek, Square, Cloudflare, Render, production/read-only PostgreSQL DSNs, B2 backup/restore credentials, AGE identity and CMS/on-chain HMAC keyrings. Secret values were never requested, printed or copied. Presence in GitHub is not proof of validity or provider acceptance.
+- Environment `backup-restore` has a required reviewer (the repository owner), a custom deployment branch policy limited to `main`, and one environment-scoped secret `BACKUP_AGE_IDENTITY_PROTECTED`. The `BACKUP_RESTORE_POSTGRES_DSN`, `B2_RESTORE_APPLICATION_KEY_ID`, `B2_RESTORE_APPLICATION_KEY` and restore target pin variables remain repository-level; the workflows that reference them (`manual-disposable-database-restore.yml` and `disposable-db-connection-acceptance.yml`) explicitly use the protected `backup-restore` environment, so the reviewer/branch gate applies before those jobs receive their repo-level secrets.
+- Environment `Binance bot` exists but has no secrets, no variables, no protection rules and no current workflow references. It is not currently providing a production security boundary. Do not assume its name alone protects any job.
+- `backup-restore` environment has `prevent_self_review=false`; its sole reviewer is the repository owner, consistent with the approved no-third-party review policy. It is not a second-person approval requirement.
+
+### Current control disposition
+
+- Publisher execution: disabled (`BINANCE_AGENT_ENABLED=false`, plus no PostgreSQL persistence backend configured, and hard-coded dry-run/publisher-off settings).
+- CMS ingestion: disabled (`BINANCE_CMS_INGESTION_ENABLED=false`).
+- B2 scheduled backup: enabled (`BINANCE_BACKUP_ENABLED=true`) and now explicitly honors the flag in workflow logic.
+- Media recovery: remains disabled in Render; no GitHub Actions variable controls it.
+- No secret values were read, no GitHub secret/variable values were changed, and no production job was dispatched.

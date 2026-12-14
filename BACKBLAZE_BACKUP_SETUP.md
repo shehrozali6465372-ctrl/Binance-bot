@@ -110,7 +110,7 @@ The production database currently has one application schema (`public`); no addi
 
 ## Blocker #2 live backup evidence (2026-12-04 UTC)
 
-- Backup workflow is active on `main`; `BINANCE_BACKUP_ENABLED=true` is configured.
+- Backup workflow is active on `main`; the job now honors the explicit `BINANCE_BACKUP_ENABLED` repository variable and runs only when it is exactly `true`. Current value was verified as `true` on 2026-12-15.
 - Run `47450721015` completed with conclusion `success`: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/47450721015
 - Uploaded encrypted object: `postgres/daily/binance_publisher_production-20261204T235721Z.dump.age`
 - Remote comparison output: `0 differences found`; `1 matching files`. This is an actual B2 remote comparison, not only a successful upload command.
