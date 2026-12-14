@@ -10333,3 +10333,19 @@ This corrects the older checkpoint that described the staging contention probe a
 - B2 scheduled backup: enabled (`BINANCE_BACKUP_ENABLED=true`) and now explicitly honors the flag in workflow logic.
 - Media recovery: remains disabled in Render; no GitHub Actions variable controls it.
 - No secret values were read, no GitHub secret/variable values were changed, and no production job was dispatched.
+
+
+## 2026-12-15 — GitHub secret reference audit (names only; no values read)
+
+The repository secret-name inventory was cross-referenced against current `main` source and workflow references. This was a name/path search only; no secret values, metadata payloads or credential contents were retrieved.
+
+- `BACKUP_AGE_IDENTITY` (repository-level secret, updated 13-Dec) is not consumed by any current workflow or runtime source. Current restore and identity-verification workflows consume only `BACKUP_AGE_IDENTITY_PROTECTED`, which is stored in the `backup-restore` protected environment and was verified by successful identity run `49290341256`. The old repository-level secret is therefore a stale duplicate candidate. Do not delete it until the owner confirms no external consumer; it is not needed by the current repo workflow path.
+- `GOOGLE_SERVICE_ACCOUNT_JSON` (repository-level secret, updated 2-Jul) has no reference in current source or GitHub workflows. It is an unused-secret candidate; external integrations outside this repository were not inspected, so do not delete without owner confirmation.
+- `GEMINI_API_KEY` (repository-level secret, updated 1-Jul) is referenced only by legacy `Main.pay`, not by current `main.py` or any GitHub workflow. Treat as legacy-only; verify whether `Main.pay` is used by any external Render/host runtime before removal.
+- `SQUARE_API_KEY` is referenced by active `main.py` and `scripts/recover_media_upload_tickets.py`, but is not injected by current `run_bot.yml` (which is hard-coded dry-run/publisher-off) or by any current workflow. It may be consumed by an external Render runtime; no provider validity check was performed.
+- Other repository secrets with current source/workflow references include Binance API credentials, DeepSeek, Cloudflare, Render, PostgreSQL DSNs, B2 backup/restore credentials, CMS receipt HMAC keyring, on-chain receipt keyring and staging probe key. Presence is not validity; no values were read.
+- Media-ticket encryption keyring variables (`BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS`, `BINANCE_MEDIA_TICKET_ACTIVE_KEY_ID`) are required by the code but are not GitHub repository secret/variable names. Their Render/service environment provisioning and key ownership remain unverified and open. Do not put key material into repository variables.
+
+### Owner-only cleanup candidates
+
+After confirming no external consumer, the owner can remove the stale repository-level `BACKUP_AGE_IDENTITY` duplicate, unused `GOOGLE_SERVICE_ACCOUNT_JSON`, and legacy-only `GEMINI_API_KEY`. No secret was deleted or changed by this audit. The `SQUARE_API_KEY` must remain until its external runtime use is resolved.
