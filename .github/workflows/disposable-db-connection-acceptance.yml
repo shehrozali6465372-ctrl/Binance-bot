@@ -40,6 +40,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Ensure system CA bundle is installed
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ca-certificates
+          test -s /etc/ssl/certs/ca-certificates.crt
+
       - name: Install PostgreSQL client library
         run: python -m pip install --disable-pip-version-check -r requirements-announcement-importer.txt
 
