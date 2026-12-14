@@ -29,7 +29,7 @@ def validate_target_config(config: dict[str, str]) -> None:
 
 
 def validate_server_acceptance_row(row: tuple, expected_database: str, expected_role: str) -> None:
-    if len(row) != 12:
+    if len(row) != 9:
         raise RuntimeError('database acceptance query returned an invalid result shape')
     database, role, relation_count = row[:3]
     if database != expected_database or role != expected_role:
@@ -40,8 +40,12 @@ def validate_server_acceptance_row(row: tuple, expected_database: str, expected_
         raise RuntimeError('restore role has elevated PostgreSQL role attributes')
     if row[8] is not True:
         raise RuntimeError('restore role has a sensitive role membership')
-    if row[9] is not True or not row[10] or not row[11]:
-        raise RuntimeError('PostgreSQL session is not protected by verified TLS')
+
+
+def validate_client_tls(connection) -> None:
+    """Verify TLS on the actual libpq client connection, not the proxy backend."""
+    if connection.pgconn.ssl_in_use is not True:
+        raise RuntimeError('PostgreSQL client connection is not using TLS')
 
 
 def connection_options() -> dict[str, str]:
@@ -77,22 +81,19 @@ def main() -> int:
                        'binance_publisher_migrator', 'binance_publisher_migration_login',
                        'binance_publisher_app'
                      ) AND pg_has_role(r.oid, sensitive.oid, 'MEMBER')
-                   ),
-                   s.ssl, s.version, s.cipher
+                   )
             FROM pg_roles r
-            JOIN pg_stat_activity a ON a.pid = pg_backend_pid()
-            JOIN pg_stat_ssl s ON s.pid = a.pid
             WHERE r.rolname = current_user
             """
         ).fetchone()
         if row is None:
             raise RuntimeError('database acceptance query returned no identity row')
         validate_server_acceptance_row(row, config['expected_database'], config['expected_role'])
-        tls_version, cipher = row[10], row[11]
+        validate_client_tls(connection)
         print('DISPOSABLE_DATABASE_IDENTITY=PASS')
         print('DISPOSABLE_ROLE_LEAST_PRIVILEGE=PASS')
         print('DISPOSABLE_DATABASE_EMPTY=PASS')
-        print(f'DISPOSABLE_POSTGRES_TLS=PASS; protocol={tls_version}; cipher={cipher}')
+        print('DISPOSABLE_POSTGRES_TLS=PASS; client_libpq_ssl_in_use=true; certificate_and_hostname_verification=verify-full')
         print('TRANSACTION_MODE=READ_ONLY')
     return 0
 
