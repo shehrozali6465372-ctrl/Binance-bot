@@ -115,6 +115,26 @@ def restore_target_check_sql() -> str:
     )
 
 
+def validate_age_identity(identity: Path, env: dict[str, str]) -> str:
+    """Return the AGE recipient or fail without exposing private identity material."""
+    try:
+        result = subprocess.run(
+            ["age-keygen", "-y", str(identity)], check=True,
+            env=env, capture_output=True, text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        # age-keygen stderr is deliberately not propagated: keep the failure
+        # actionable without risking private identity material in Actions logs.
+        raise ValueError(
+            "protected restore secret is not a valid complete AGE private identity; "
+            "replace BACKUP_AGE_IDENTITY_PROTECTED with the full matching AGE-SECRET-KEY file contents"
+        ) from None
+    recipient = result.stdout.strip()
+    if not recipient.startswith("age1"):
+        raise ValueError("AGE private identity did not derive a valid public recipient")
+    return recipient
+
+
 def run_restore(cfg: RestoreConfig) -> str:
     validate_config(cfg)
     base_env = os.environ.copy()
@@ -137,8 +157,8 @@ def run_restore(cfg: RestoreConfig) -> str:
         pgpass = tmp / "pgpass"
         identity.write_text(cfg.age_identity.rstrip() + "\n", encoding="utf-8")
         os.chmod(identity, 0o600)
-        identity_check = subprocess.run(["age-keygen", "-y", str(identity)], check=True, env=base_env, capture_output=True, text=True)
-        if cfg.age_recipient not in {line.strip() for line in identity_check.stdout.splitlines()}:
+        identity_recipient = validate_age_identity(identity, base_env)
+        if identity_recipient != cfg.age_recipient:
             raise ValueError("protected AGE identity does not match the configured public recipient")
         subprocess.run(["rclone", "copyto", remote, str(encrypted)], check=True, env=rclone_env)
         subprocess.run(["age", "--decrypt", "--identity", str(identity), "--output", str(archive), str(encrypted)], check=True, env=base_env)

@@ -55,6 +55,20 @@ class RestoreConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'AGE identity'):
             validate_config(self.config(age_identity=''))
 
+    def test_invalid_private_identity_has_safe_actionable_error_without_echoing_secret(self):
+        from subprocess import CalledProcessError
+        from scripts.restore_postgres_from_b2 import validate_age_identity
+        private_value = "AGE-SECRET-KEY-1DO-NOT-LEAK-TEST"
+        identity = Path('/tmp/fake-age-identity')
+        identity.write_text(private_value)
+        try:
+            with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=CalledProcessError(1, ['age-keygen'], stderr='no identity found')):
+                with self.assertRaisesRegex(ValueError, 'complete AGE private identity') as caught:
+                    validate_age_identity(identity, {})
+            self.assertNotIn(private_value, str(caught.exception))
+        finally:
+            identity.unlink(missing_ok=True)
+
     def test_restore_target_check_rejects_membership_in_any_role(self):
         query = restore_target_check_sql()
         self.assertIn("member_role.rolname <> current_user", query)
