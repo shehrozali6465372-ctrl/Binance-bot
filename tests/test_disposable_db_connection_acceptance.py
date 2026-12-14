@@ -115,3 +115,9 @@ class ComprehensivePrivilegeAuditTests(unittest.TestCase):
         self.assertIn('sensitive.rolcreatedb', source)
         self.assertIn('sensitive.rolreplication', source)
         self.assertIn('sensitive.rolbypassrls', source)
+
+class PrivilegeAuditLabelTests(unittest.TestCase):
+    def test_report_names_the_specific_privilege_boundary_not_global_least_privilege(self):
+        source = Path('scripts/disposable_db_connection_acceptance.py').read_text()
+        self.assertIn('DISPOSABLE_ROLE_ELEVATED_ROLE_MEMBERSHIP=PASS', source)
+        self.assertNotIn('DISPOSABLE_ROLE_LEAST_PRIVILEGE=PASS', source)

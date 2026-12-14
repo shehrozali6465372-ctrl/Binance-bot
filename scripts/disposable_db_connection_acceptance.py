@@ -100,7 +100,7 @@ def main() -> int:
         validate_server_acceptance_row(row, config['expected_database'], config['expected_role'])
         validate_client_tls(connection)
         print('DISPOSABLE_DATABASE_IDENTITY=PASS')
-        print('DISPOSABLE_ROLE_LEAST_PRIVILEGE=PASS')
+        print('DISPOSABLE_ROLE_ELEVATED_ROLE_MEMBERSHIP=PASS')
         print('DISPOSABLE_DATABASE_EMPTY=PASS')
         print('DISPOSABLE_POSTGRES_TLS=PASS; client_libpq_ssl_in_use=true; certificate_and_hostname_verification=verify-full')
         print('TRANSACTION_MODE=READ_ONLY')
