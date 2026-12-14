@@ -651,3 +651,9 @@ This section preserves the useful account/service evidence from the prior PR #94
 - Staging Worker `binance-backup-fallback-scheduler-staging` exists in account `81d020cda41d9d2ac3b1af88fbe286f4`; staging config has no Cron triggers and `GITHUB_BACKUP_WORKFLOW_ID=0`.
 - Exact production Worker `binance-backup-fallback-scheduler` was not found in the same account. `cloudflare/backup-scheduler/wrangler.toml` is only local intended production config (15-minute Cron, workflow ID `441503108`), not deployed evidence. Production Worker/Cron remains absent and must stay absent pending separate release approval.
 - Remote device lacks Wrangler; no deployment or Cloudflare mutation was performed. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+### 2026-12-15 — media-ticket keyring configuration hardening
+
+- Fixed ambiguous JSON keyring configuration: duplicate IDs in `BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS` are now rejected via `object_pairs_hook` instead of silently accepting the final duplicate value. TDD regression reproduced the prior acceptance before the fix and passed after it.
+- Focused media-ticket/upload suite: 19 PASS. Full suite: **2,159 tests, 108 skipped, 0 failures/errors**; `compileall` and `git diff --check` PASS.
+- This closes only the duplicate-key parser defect. Operational key owner/custodian, secure key backup/restore, Render keyring provisioning, rotation/retirement audit and alerting remain OPEN; media recovery remains disabled.

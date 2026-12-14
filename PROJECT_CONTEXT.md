@@ -10296,3 +10296,13 @@ This corrects the older checkpoint that described the staging contention probe a
 - Production fallback Worker/Cron: ABSENT / NOT DEPLOYED. Keep it absent until the backup/RPO strategy, release gates and explicit production deployment approval are complete.
 - No need to repeat the successful staging contention probe unless source code or deployed staging Worker changes.
 - Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## 2026-12-15 — media-ticket keyring duplicate-ID parser hardening
+
+- Code review found `media_ticket_cipher_from_env()` parsed `BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS` with default `json.loads`, which silently keeps the last value when the same JSON key ID appears more than once. This can hide a malformed/ambiguous key-rotation configuration and differs from the duplicate-ID rejection already used by other project keyring loaders.
+- TDD RED: added `MediaTicketKeyringTests.test_keyring_rejects_duplicate_json_key_ids` using two distinct valid 32-byte test keys under the same JSON key ID. Before the fix the test failed because no `ValueError` was raised.
+- GREEN: added an `object_pairs_hook` that rejects duplicate JSON keys and converted parser/duplicate errors into a safe configuration error that does not expose key values. No key material is generated, logged, persisted, or accessed from production.
+- Focused media upload/receipt suite: **19 tests PASS** (including duplicate-ID regression, legacy single-key compatibility, active-key encryption, historical-key decryption, unknown-key fail-closed behavior, and persistence/recovery contracts).
+- Full repository suite with documented optional dependencies: **2,159 tests, 108 skipped, 0 failures/errors** in 196.772 seconds. `compileall` and `git diff --check` passed. No production secrets, database, external providers, uploads, or Square APIs were accessed.
+- This is a code-level configuration-hardening fix only. It does not solve media-ticket key ownership, independent recovery custody, secure key backup, Render environment provisioning, rotation/retirement evidence, alert ownership, or production recovery activation. Do not rotate keys or enable media recovery based on this change.

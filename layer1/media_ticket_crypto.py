@@ -18,6 +18,16 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 _ENV_KEY = "BINANCE_MEDIA_TICKET_ENCRYPTION_KEY"
 
 
+def _unique_keyring_object(pairs):
+    """Reject duplicate JSON key IDs instead of silently accepting the last value."""
+    result = {}
+    for key_id, encoded_key in pairs:
+        if key_id in result:
+            raise ValueError("duplicate media ticket encryption key ID")
+        result[key_id] = encoded_key
+    return result
+
+
 def _identity_bytes(identity: dict) -> bytes:
     if not isinstance(identity, dict):
         raise ValueError("media ticket identity is invalid")
@@ -133,9 +143,9 @@ def media_ticket_cipher_from_env(environ=None) -> MediaTicketCipher | MediaTicke
     keyring_json = values.get("BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS")
     if keyring_json is not None:
         try:
-            encoded_keys = json.loads(keyring_json)
-        except (TypeError, json.JSONDecodeError):
-            raise ValueError("BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS must be a JSON object") from None
+            encoded_keys = json.loads(keyring_json, object_pairs_hook=_unique_keyring_object)
+        except (TypeError, ValueError):
+            raise ValueError("BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS must be a JSON object without duplicate key IDs") from None
         if not isinstance(encoded_keys, dict) or not encoded_keys:
             raise ValueError("BINANCE_MEDIA_TICKET_ENCRYPTION_KEYS must be a non-empty JSON object")
         ciphers = {}
