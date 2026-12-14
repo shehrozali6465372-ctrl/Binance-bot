@@ -1,0 +1,74 @@
+name: Manual AGE identity verification only
+run-name: Verify protected AGE backup identity
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: binance-age-identity-verification
+  cancel-in-progress: false
+
+jobs:
+  verify-only:
+    name: Validate AGE private identity against public recipient
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: backup-restore
+    steps:
+      - name: Restrict verification dispatch to the default branch
+        env:
+          ACTUAL_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -eu
+          test "$ACTUAL_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo "::error::Verification is restricted to the default branch"
+            exit 2
+          }
+
+      - name: Fail closed unless restore environment protection is intact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_REVIEWER: ${{ github.repository_owner }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/environments/backup-restore"
+          environment_json="$(curl --fail --silent --show-error --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" "$api")"
+          jq -e --arg owner "$EXPECTED_REVIEWER" '
+            .can_admins_bypass == false and
+            ([.protection_rules[]? | select(.type == "required_reviewers" and .prevent_self_review == false and any(.reviewers[]?; .reviewer.login == $owner))] | length == 1) and
+            .deployment_branch_policy.custom_branch_policies == true and
+            .deployment_branch_policy.protected_branches == false
+          ' <<< "$environment_json" >/dev/null
+          policies="$(curl --fail --silent --show-error --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" "$api/deployment-branch-policies")"
+          jq -e '.total_count == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"' <<< "$policies" >/dev/null
+
+      - name: Checkout trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install age
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends age
+          age-keygen --version
+
+      - name: Verify protected private identity without exposing it
+        env:
+          BACKUP_AGE_IDENTITY_PROTECTED: ${{ secrets.BACKUP_AGE_IDENTITY_PROTECTED }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          python scripts/verify_age_identity.py
