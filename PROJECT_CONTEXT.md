@@ -10349,3 +10349,22 @@ The repository secret-name inventory was cross-referenced against current `main`
 ### Owner-only cleanup candidates
 
 After confirming no external consumer, the owner can remove the stale repository-level `BACKUP_AGE_IDENTITY` duplicate, unused `GOOGLE_SERVICE_ACCOUNT_JSON`, and legacy-only `GEMINI_API_KEY`. No secret was deleted or changed by this audit. The `SQUARE_API_KEY` must remain until its external runtime use is resolved.
+
+
+## 2026-12-15 — Module 14 runtime fail-closed audit
+
+Read-only inspection of exact `main` after PR #124 confirms Module 14 is deliberately unable to authorize `PROCEED`:
+
+- `MODULE14_OPPORTUNITY_SCORING_POLICY_PROPOSAL.md` remains `PROPOSAL ONLY — NOT APPROVED FOR RUNTIME`; it defines six factor rubrics but deliberately supplies no numeric weights, thresholds, per-factor floors or production factor values.
+- `main.py` calls `OpportunityEvaluationEngine.evaluate()` with `factors=None` and `policy=None`; `unsupported_causal_framing=False` and `materially_new=False` are still placeholders, and duplicate-angle input is currently derived from publication cooldown rather than semantic duplicate analysis.
+- With no policy, engine returns `DEFER` / `APPROVED_OPPORTUNITY_SCORING_POLICY_NOT_CONFIGURED`. Even if a structurally valid policy and raw numeric mapping are supplied, the current engine returns `DEFER` / `REGISTRY_BOUND_FACTOR_PROVENANCE_REQUIRED`; a raw caller-controlled mapping cannot authorize `PROCEED`.
+- `validate_persistable_opportunity_decision_state()` rejects `PROCEED` persistence until evaluator-issued authenticated decision proof exists. SQLite and PostgreSQL stores revalidate immutable decision payloads and reject caller-forged positive decisions; focused tests cover digest tampering and forged PROCEED cases.
+- The registry-bound factor resolver validates typed evidence provenance, claim support, source family independence, exact asset identity, snapshot digest and point-in-time cutoff. However, there is no production factor provider/evaluator consuming a complete immutable v3/v4 assessment plus exact ClaimRegistry and approved scoring policy.
+- The current duplicate-angle/cooldown mapping and constant `unsupported_causal_framing=False` are not accepted as complete editorial semantics. They must be replaced by source-backed semantic duplicate and causal-claim assessments before any positive decision path is considered.
+- This is correct fail-closed behavior, not a reason to invent weights. Do not implement or enable a numeric policy without point-in-time historical data, independently adjudicated labels, chronological out-of-time calibration, owner sign-off and separate shadow-mode acceptance.
+
+### Module 14 disposition
+
+- Hard gates and tamper-resistant persistence: code/test coverage present; positive decision path intentionally disabled.
+- Factor provider, semantic duplicate/causal assessments, approved policy, calibration dataset, out-of-time validation and shadow-mode evidence: OPEN.
+- Runtime `PROCEED` authorization: PROHIBITED. Preserve `policy=None` / `factors=None` and `DEFER` until all required gates and explicit owner approval are satisfied.

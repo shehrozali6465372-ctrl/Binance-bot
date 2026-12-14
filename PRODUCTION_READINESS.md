@@ -671,3 +671,9 @@ This section preserves the useful account/service evidence from the prior PR #94
 - `SQUARE_API_KEY` is used by active source but not injected by current GitHub publisher workflow (which is disabled); external Render use remains possible. Keep until that runtime is resolved.
 - Media-ticket keyring variables are required by source but not provisioned as GitHub Actions secrets/variables; their Render/service provisioning and key custody remain open.
 - No secret values were accessed or changed; no secret was deleted. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+### 2026-12-15 — Module 14 positive-decision path remains intentionally disabled
+
+- `main.py` supplies `factors=None` and `policy=None`; the evaluator returns `DEFER`. Raw caller-supplied numeric factor mappings cannot authorize `PROCEED` even when a policy object is passed: registry-bound immutable factor provenance is still required.
+- `validate_persistable_opportunity_decision_state()` rejects persisted `PROCEED` until evaluator-issued authenticated proof exists; SQLite/PostgreSQL store validation rejects caller-forged positive decisions. Tests cover tampering and forged decisions.
+- Proposal remains NOT APPROVED FOR RUNTIME and has no numeric weights/thresholds. Missing: production factor provider, exact ClaimRegistry-bound evaluator, semantic duplicate/causal assessment, historical point-in-time dataset, independent labels, out-of-time calibration, owner policy sign-off and shadow-mode acceptance. Preserve DEFER; do not guess weights or enable a positive decision path.
