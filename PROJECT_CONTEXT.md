@@ -10004,3 +10004,122 @@ This checkpoint supersedes the earlier 2026-12-13 notes that described the authe
 - The production database identity/role/ACL gate and synthetic CMS signing gate are PASS. CMS health-only deployment is operational but ingestion remains disabled.
 - Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Open gates include: protected disposable B2 restore approval and measured restore/RTO; one-hour RPO (current latest object ~16.7h old); observed 14-day B2 retention; Render media-monitor read-only DSN configuration and alert acceptance; Neon Free plan's 6-hour PITR/no protected primary branch risk; Module 9 dedicated runtime/owner mapping and operational budgets; live provider/media/Square end-to-end acceptance; and explicit production activation approval.
 - Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED` disabled. No production migrations, production writes, media recovery activation, CMS ingestion, or Square publishing are authorized by this checkpoint.
+
+
+## 2026-12-15 — ultra-deep repository, runtime, CI and recovery reconciliation
+
+This section is the current continuation checkpoint. It is based on the exact GitHub `main` commit `f883ca4863a9bcaff799d9167a8b8f2d5254fab5` (2026-12-14 17:50:58 +0500), a separate clean audit worktree created from that SHA, current GitHub CLI reads, and bounded local test runs. It supersedes earlier statements that the latest protected disposable restore was still awaiting approval. It does not certify the full project or authorize production activation.
+
+### 1. Repository identity and preservation
+
+- Current GitHub `main`: `f883ca4863a9bcaff799d9167a8b8f2d5254fab5` (`Diagnose protected AGE restore identity safely`). A read-only `git fetch origin main` refreshed `FETCH_HEAD`; no existing branch was reset or rebased.
+- The original remote-device checkout `/root/Binance-bot` remains on `feature/binance-cms-announcement-worker` at `672853f`, five commits behind its remote-tracking branch. It contains untracked `.agents/`, `.claude/`, `.codex/`, and `skills-lock.json`. These files and that worktree were not changed.
+- A separate worktree `/tmp/binance-ultra-deep-audit-20261215` was created from exact `main` SHA above on branch `docs/ultra-deep-audit-20261215`. This is the only worktree used for this audit/documentation update. It began clean; dependency installation was confined to ignored `announcement-worker/node_modules` in this separate worktree.
+- GitHub CLI reports no open pull requests at this checkpoint. `main` protection is active: required contexts are `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, `mocked-safety-tests`, `mocked-announcement-tests`, `postgres-security-integration`, `pull-request-safety`, and `python-layer1-tests`; required approving review count is 0 under AI-CRMP-001. Force pushes and branch deletion are disabled. Do not weaken these controls.
+- Repository inventory on `main`: 16 GitHub workflow files, 122 test files, 26 scripts, 90 Layer 1 files, 19 announcement-worker files, and 7 Cloudflare scheduler files. The repository contains the locked 21-module architecture and extensive audit/runbook material; file presence is not module acceptance.
+
+### 2. Latest GitHub Actions evidence
+
+- Manual AGE identity-only verification `49290341256`: SUCCESS on `f883ca4`. It proves the protected identity is valid and derives the configured recipient; it is not a B2 restore.
+- B2 freshness monitor `49411201241`: SUCCESS on `f883ca4`. Its success is limited to the monitor's configured freshness threshold and must not be represented as proof of the one-hour RPO.
+- Daily encrypted backup `49378501864`: SUCCESS on `f883ca4`; this records the scheduled backup workflow result, not proof that daily cadence meets the approved one-hour RPO.
+- Protected manual disposable restore `49411316162`: SUCCESS on `f883ca4`. Log confirms the exact object `binance_publisher_production-20261214T195604Z.dump.age` was restored and verified in the pinned disposable PostgreSQL 18 target. This supersedes the earlier `49270761860` restore attempt that failed before successful completion. The restore is not a production restore and did not write to production.
+- The CMS ingestion scheduled run `49397487515` was SKIPPED; this is consistent with the disabled ingestion posture, not evidence of an ingestion failure or successful stream acceptance.
+- The recent production DB read-only acceptance run recorded in the prior checkpoint (`49269628840`) passed exact database/role identity, verified client TLS, channel binding, read-only transaction, role attributes, membership and runtime ACL assertions for the three production runtime DSNs. It is not a live application write or publishing test.
+
+### 3. Restore result — scope and limitations
+
+- AGE identity verification and protected restore both completed successfully. The restore workflow is manual-only, protected by the `backup-restore` environment, restricted to `main`, uses the dedicated disposable `binance_backup_restore` role, pins the target host/database/role, requires `sslmode=verify-full` and `channel_binding=require`, rejects production targets/non-empty targets/unexpected memberships/elevated role attributes, and restores transactionally without `--clean`.
+- Verified archive/object: `binance_publisher_production-20261214T195604Z.dump.age`. Restore target: dedicated PostgreSQL 18 acceptance database `binance_pg18_acceptance`; no production DB was restored or modified.
+- The successful workflow proves B2 download/decryption/archive readability and PostgreSQL restore mechanics for that exact object/target. It does not by itself prove complete source/target schema equivalence, row-count/checksum equivalence, PITR/WAL continuity, RPO <= 1 hour, RTO <= 4 hours, or production cutover readiness.
+- A subsequent read-only schema comparison against a Neon project visible through the currently connected Neon integration showed a mismatch: the restored target contained 54 public tables, while the visible `Binance-bot-publisher-production` project showed 38; 16 tables were extra in the restored target. For the common 38-table subset, restored target counts were 296 columns / 398 constraints / 76 indexes versus visible production 294 columns / 145 constraints / 70 indexes; schema digests differed. The migration ledger also differed (28 records in restored target versus 5 in the visible project). These results mean equivalence was NOT established; they do not prove the backup is corrupt.
+- The configured source endpoint `ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech` could not be found in the connected Neon integration's visible project list. The repo's prior read-only Neon CLI evidence identifies a separate `Binance-bot-production-only` project (`billowing-wildflower-89660878`, PostgreSQL 18), whereas the connected integration exposed a different set of projects. Do not compare against a similarly named project and declare equivalence. Exact source project/account identity must be resolved first, then schema and data checks repeated against the authoritative source. No further restore is needed merely to repeat the already successful restore mechanics.
+- Disposable restore-role audit showed no superuser/CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS attributes and zero role memberships. A table-level write-privilege aggregate showed the restore role had write privileges on restored tables; this may reflect ownership/restore semantics and must be assessed separately before treating that role as least-privilege. It is disposable-only and must never be reused as a production runtime role.
+
+### 4. Local verification performed on exact `main`
+
+- Cloudflare backup scheduler: `npm test` completed **34/34 PASS**, 0 failures, 0 skipped. This is local package-level deterministic test coverage; it does not prove production Worker deployment or scheduled runtime acceptance.
+- CMS announcement worker: initial test invocation failed because this fresh worktree had no installed Node dependencies (`@binance/cms` could not be resolved). `npm ci --ignore-scripts --no-audit --no-fund` installed the lockfile-pinned dependencies in the audit worktree only. Re-run completed **73 PASS, 0 FAIL, 1 SKIP** (74 total). The skipped PostgreSQL role integration test was not exercised in this local run; hosted PostgreSQL integration evidence remains the source for that scope.
+- Python `python -m unittest discover -s tests -q` did not complete. It ran for approximately 187 seconds and stalled in `tests/test_publication_projection_recovery.py::test_process_exit_after_analytics_commit_is_recovered_on_next_run`, where the test waits for a child process created with `subprocess.run(..., timeout=30)`. The process was interrupted after the stall; exit code 130. No full-suite pass count is claimed from this run. This is a test-runner/environment or test-child-process issue requiring isolated reproduction; it is not evidence that the assertion passed or failed.
+- The Python test log included expected mocked fail-closed cases (e.g. missing announcement DB URL, absent historical market baselines, unavailable provider responses, and dry-run media upload skipped). These are test fixtures/diagnostics, not live provider acceptance.
+- No live Binance, DeepSeek, Cloudflare Workers AI, Square publishing, media upload, CMS production ingestion, production database write, migration, role/grant change, production secret change, or deployment was performed during this audit.
+
+### 5. Deep architecture and module-level disposition
+
+The locked architecture remains the controlling specification. It defines 21 modules across four layers and explicit evidence, event, candidate, research, content, visual asset, publication-intent and publication-record contracts. The audit did not redesign the architecture. Current disposition remains **0/21 production-certified**; individual code/test maturity varies and must not be conflated with production acceptance.
+
+| Module | Domain | Current disposition | Principal unresolved acceptance |
+|---:|---|---|---|
+| 1 | Configuration & orchestration | PARTIAL | Exact production config and run orchestration, durable state, current runtime/host acceptance and complete safety-gate proof. |
+| 2 | Market data intelligence | PARTIAL | Durable multi-run time series, source authenticity, historical baselines, provider budgets and live acceptance. |
+| 3 | Binance listing eligibility | PARTIAL | Reproducible Binance Spot source receipt and end-to-end eligibility acceptance on current production runtime. |
+| 4 | Announcement intelligence | PARTIAL / DISABLED | CMS stream replay/coverage, worker health versus persisted state, downstream receipt-to-evidence propagation, live disposable stream acceptance and approved host. |
+| 5 | Trending & narrative intelligence | PARTIAL | Independent-source provenance and durable temporal baselines; live provider acceptance. |
+| 6 | Candidate discovery & filtering | PARTIAL | Full event-to-candidate path with verified source coverage and live acceptance. |
+| 7 | Relevance & scoring | PARTIAL | Documented/policy-justified coefficients and calibrated evaluation; do not confuse with Module 14. |
+| 8 | Market analysis | PARTIAL | Durable timestamped 1h/24h history and reproducible baseline completeness; no synthetic substitution. |
+| 9 | Blockchain/on-chain intelligence | PARTIAL / NOT ACTIVATED | Provider-response trust, mapping authority, chain coverage declarations, owner-approved budgets, dedicated runtime/supervision, alerts and end-to-end acceptance. |
+| 10 | Event intelligence graph | PARTIAL | Cross-source conflict/lifecycle acceptance and full hosted/current-SHA integration. |
+| 11 | Evidence verification | PARTIAL | Trusted verifier-issued provenance and independence; caller-controlled provenance cannot establish authenticity; CMS receipt propagation. |
+| 12 | Event lifecycle | PARTIAL | Authority-bound resolution/withdrawal evidence and production parity/recovery. |
+| 13 | Deep research | PARTIAL | Verifier-issued provenance, reproducible package integrity and multi-source acceptance. |
+| 14 | Opportunity evaluation | DEFER / NOT ACCEPTED | Owner-approved factor policy, feature availability, point-in-time reproducibility, independent labels, out-of-time calibration and store-level anti-forgery. |
+| 15 | AI decision / DeepSeek | PARTIAL | Authenticated live inference, cost/latency/retry budgets, response limits and provider acceptance. |
+| 16 | Editorial strategy | PARTIAL | End-to-end brief identity/integrity and policy enforcement across persistence backends. |
+| 17 | Content generation | PARTIAL | Live model acceptance, canonical draft ordering/versioning and complete provenance/quality validation. |
+| 18 | Content verification & safety | PARTIAL | Semantic entailment, approved-brief boundary, attribution and full PostgreSQL/live acceptance. |
+| 19 | Image generation | PARTIAL | Authenticated live Workers AI acceptance, quota/cost, media upload and byte-authenticity proof, key custody. |
+| 20 | Visual QA & consistency | PARTIAL / NOT ACCEPTED | Full pixel/overlay correctness, actual image acceptance, persisted validation/upload atomicity and hosted proof. |
+| 21 | Publishing, persistence & autonomous operations | PARTIAL / NO-GO | Live Square/media acceptance, durable receipt lifecycle, projection/recovery, idempotency/retry drills, quotas, backup/RPO/RTO, operator alerts and release authorization. |
+
+### 6. Cross-cutting architecture findings and operational gaps
+
+- **Evidence authority:** hashes prove integrity of supplied bytes, not that the provider/source is authentic. Provider identity, endpoint/host binding, response provenance, source independence, freshness and verifier authority must be preserved end-to-end.
+- **Decision authority:** Module 14 must remain DEFER where factor policy/provenance/calibration is incomplete. It must not inherit Module 7 heuristic scores or accept caller-crafted PROCEED decisions based only on raw numbers/digests.
+- **CMS:** ingestion remains disabled by default and the latest scheduled ingestion workflow was skipped. A healthy HTTP endpoint or heartbeat is not proof of persisted stream freshness, replay coverage, or trusted EvidenceRecord propagation.
+- **Market history:** test evidence confirms missing 24-hour baselines are surfaced as partial/unavailable rather than synthesized. Historical baselines remain an operational data-collection requirement.
+- **Module 9:** worker config parsing, chain-specific bounds, shared aggregation scratch cap and several provider/ingestion invariants have extensive tests, but no dedicated production ingestion runtime exists. Owner mapping authority, per-provider budgets, global concurrency, host disk alerting, dead-letter/operator handling and explicit chain scope remain gates.
+- **Publishing safety:** scheduled `run_bot.yml` must be treated as a high-risk autonomous entrypoint. Keep `BINANCE_AGENT_ENABLED=false` and the publisher kill-switch/default-off behavior intact. A successful mocked CI run is not authorization to publish.
+- **Media recovery:** keep `MEDIA_RECOVERY_ENABLED=false`. Render monitor target configuration and operational alert acceptance remain incomplete; live media PUT/acknowledgement/receipt/CDN byte-authenticity acceptance has not been done.
+- **Key custody:** media-ticket encryption key owner, independent recovery custodian, protected key backup/restore, rotation, outstanding-ticket inventory and retirement proof remain open.
+- **Backup/DR:** latest object restore mechanics passed, but one-hour RPO is not met by once-daily backup evidence; PITR/WAL data-time continuity, <=4-hour RTO, actual 14-day B2 expiry and verified alert delivery/ownership remain open.
+- **Cloudflare:** authenticated staging Durable Object contention was previously proven, but production Worker/Cron are absent/disabled. Staging proof cannot be promoted to production acceptance.
+- **Render:** CMS service remains health-only, ingestion disabled, and not accepted as an always-on production host. Media recovery Cron's disabled path is not proof of functioning read-only monitoring.
+- **Security:** external-runner production DB read-only identity/TLS/ACL acceptance passed its declared scope. Client TLS terminates at Neon proxy; backend proxy-to-PostgreSQL transport was not independently observed. Keep this boundary explicit.
+
+### 7. Updated blocker disposition (30-blocker register)
+
+This is a concise superseding reconciliation, not a claim that every blocker received a fresh live test on 2026-12-15:
+
+- **Closed within explicitly bounded scope:** #1 production DB target identity; #3 media migrations/checksums on the accepted target (do not rerun); #4 production role boundary; #5 runtime least-privilege ACL contract; #7 isolated PostgreSQL integration; #14 disabled-path guard; #20 hosted CI acceptance; #21 branch protection/merge controls. These closures do not imply application activation.
+- **Partial/open:** #2 backup/recovery/RPO/RTO/retention; #6 database transport/security boundary (client TLS verified, backend hop not independently observed); #12 key rotation code versus operational acceptance; #19 monitoring; #22 release promotion/reconciliation; #25 provider receipt implementation versus live evidence; #26 publication DB receipt lifecycle.
+- **Open/not accepted:** #8 key owner; #9 independent recovery custodian; #10 secure key backup/restore; #11 Render production secret/environment provisioning; #13 key retirement; #16 production recovery execution; #17 live media upload; #18 alert delivery/ownership; #23 final release verification; #24 live provider acceptance; #27 production Square credential scope; #28 live Square publication; #29 live publication authorization acceptance; #30 end-to-end failure/retry acceptance.
+- **Intentionally disabled:** #15 recovery enablement. CMS ingestion, publisher execution and production backup fallback Worker/Cron also remain disabled/absent.
+
+### 8. Immediate next actions — dependency order
+
+1. Resolve the exact source Neon project/account for `ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech`; verify against the owner-controlled source of truth without exposing DSN/secret values. Repeat schema, migration ledger, row-count and selected data-integrity comparisons only against that exact source.
+2. Investigate the local Python full-suite hang in `test_process_exit_after_analytics_commit_is_recovered_on_next_run` with an isolated bounded reproduction. Preserve the test's crash semantics; do not weaken or delete it merely to obtain a green suite.
+3. Prove backup objectives: schedule/cadence compatible with <=1h RPO, WAL/PITR data-time proof, measured restore/cutover <=4h, real 14-day B2 lifecycle expiry, and alert delivery/ownership. Keep cost/retention changes behind explicit approval.
+4. Complete Render read-only monitor target and alert acceptance using only `binance_backup_reader`; do not enable media recovery. Separately reconcile CMS service plan/branch/ingress and complete disposable stream/receipt/replay acceptance while ingestion remains off.
+5. Close media-ticket key owner/custodian, protected key backup/restore, rotation and retirement proof.
+6. Complete Module 9 owner mapping authority, provider profiles, budget/limits/alert policy, dedicated runtime/supervision and isolated end-to-end acceptance. Do not create paid runtime without a changed owner decision.
+7. Complete Module 14 owner-approved policy, provenance/data availability, independent labels and chronological out-of-time calibration; keep DEFER as default for unsupported cases.
+8. Complete live Binance provider/media, Square authorization/publication and end-to-end duplicate/timeout/retry/quota/receipt reconciliation only in separately approved controlled tests.
+9. Reconcile deployed SHAs, rollback/runbooks, all module acceptance evidence and final activation approvals. Only then reconsider production GO.
+
+### 9. Non-negotiable safety state
+
+- `BINANCE_AGENT_ENABLED=false`.
+- `BINANCE_CMS_INGESTION_ENABLED=false`.
+- `MEDIA_RECOVERY_ENABLED=false`.
+- Production backup fallback Worker/Cron absent/disabled.
+- No production migrations, SQL writes, grants/revokes, credential rotation, environment changes, production deployments, media recovery, CMS ingestion, Binance Square publication or publisher activation are authorized by this audit.
+- The disposable B2 restore approval has already been used successfully for run `49411316162`; do not repeat the restore without a concrete new acceptance requirement.
+- Overall project verdict: **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No module is production-certified by this checkpoint.
+
+### Python test follow-up — isolated reproduction and dependency qualification
+
+- The previously stalled method `test_process_exit_after_analytics_commit_is_recovered_on_next_run` passed when the complete `test_publication_projection_recovery.py` module was run in isolation. Therefore the earlier full-discovery stall is not yet a confirmed defect in that test's own crash/recovery assertion; it appears dependent on full-suite execution order/environment and needs reproduction.
+- That isolated module ran 20 tests and reported 4 errors, all due to the audit interpreter lacking the optional `psycopg` dependency (`ModuleNotFoundError` in PostgreSQL-specific test cases). SQLite-only crash/recovery, concurrent locking, dry-run and projection repair cases passed in that isolated run.
+- The repository documents the correct optional runtime/test dependency set in `requirements-onchain-postgres.txt` (which includes `requirements-announcement-importer.txt`, Pillow and cryptography). A separate worktree virtual environment was created to install this documented set; dependency installation had not completed at the time of this note. Do not report the Python suite as green until the documented dependency environment is ready and the full run completes with a final summary.
