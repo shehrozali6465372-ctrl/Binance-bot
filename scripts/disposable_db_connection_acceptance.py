@@ -76,10 +76,19 @@ def main() -> int:
                    r.rolreplication, r.rolbypassrls,
                    NOT EXISTS (
                      SELECT 1 FROM pg_roles sensitive
-                     WHERE sensitive.rolname IN (
-                       'cloud_admin', 'neon_superuser', 'binance_publisher_owner',
-                       'binance_publisher_migrator', 'binance_publisher_migration_login',
-                       'binance_publisher_app'
+                     WHERE (
+                       sensitive.rolsuper OR sensitive.rolcreatedb OR
+                       sensitive.rolcreaterole OR sensitive.rolreplication OR
+                       sensitive.rolbypassrls OR sensitive.rolname = ANY(ARRAY[
+                         'cloud_admin', 'neon_superuser', 'binance_publisher_owner',
+                         'binance_publisher_migrator', 'binance_publisher_migration_login',
+                         'binance_publisher_app', 'pg_read_all_data', 'pg_write_all_data',
+                         'pg_read_all_settings', 'pg_read_all_stats', 'pg_monitor',
+                         'pg_stat_scan_tables', 'pg_signal_backend', 'pg_checkpoint',
+                         'pg_use_reserved_connections', 'pg_create_subscription',
+                         'pg_execute_server_program', 'pg_read_server_files',
+                         'pg_write_server_files', 'pg_maintain'
+                       ])
                      ) AND pg_has_role(r.oid, sensitive.oid, 'MEMBER')
                    )
             FROM pg_roles r
