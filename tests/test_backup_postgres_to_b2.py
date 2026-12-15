@@ -58,6 +58,13 @@ class BackupWorkflowSafetyTests(unittest.TestCase):
         self.assertIn("B2_APPLICATION_KEY:", workflow)
         self.assertNotIn("BACKUP_AGE_IDENTITY", workflow)
 
+    def test_backup_workflow_exposes_explicit_manual_recovery_override_only(self):
+        workflow = Path(".github/workflows/daily-database-backup.yml").read_text()
+        self.assertIn("recovery_run:", workflow)
+        self.assertIn("type: boolean", workflow)
+        self.assertIn("default: false", workflow)
+        self.assertIn("BACKUP_RECOVERY_DISPATCH: ${{ inputs.recovery_run }}", workflow)
+
     def test_backup_workflow_respects_explicit_enable_flag(self):
         workflow = Path(".github/workflows/daily-database-backup.yml").read_text()
         self.assertIn("if: vars.BINANCE_BACKUP_ENABLED == 'true'", workflow)
@@ -146,6 +153,40 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(calls[0][1], "lsf")
         self.assertIn("backup-complete-20261208.txt", calls[0])
+
+    def test_explicit_recovery_dispatch_bypasses_same_day_marker(self):
+        from types import SimpleNamespace
+        from datetime import datetime, timezone
+        from scripts.backup_postgres_to_b2 import run_backup
+
+        cfg = BackupConfig(
+            dsn='postgresql://binance_backup_reader:secret@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='key-secret',
+        )
+        commands = []
+        def fake_run(command, check, env, **kwargs):
+            commands.append(command)
+            if command[0] == 'rclone' and command[1] == 'lsf':
+                if '--include' in command and any(x.startswith('backup-complete-') for x in command):
+                    return SimpleNamespace(stdout='backup-complete-20261208.txt\n')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'pg_dump':
+                Path(command[command.index('--file') + 1]).write_bytes(b'dump')
+            elif command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'encrypted')
+            return SimpleNamespace(stdout='')
+
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run), \
+             patch.dict(os.environ, {'BACKUP_RECOVERY_DISPATCH': 'true'}):
+            result = run_backup(cfg, now=datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc))
+
+        self.assertTrue(result.uploaded)
+        self.assertEqual(result.filename, 'binance_publisher_production-20261208T220000Z.dump.age')
+        self.assertIn('pg_dump', [command[0] for command in commands])
+        self.assertIn('age', [command[0] for command in commands])
 
     def test_completion_marker_for_missing_backup_object_fails_closed(self):
         from types import SimpleNamespace
