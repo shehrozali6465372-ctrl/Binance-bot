@@ -198,7 +198,15 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
 
   const dispatchUrl = base + "/actions/workflows/" + workflow + "/dispatches";
   try {
-    await githubRequest(dispatchUrl, token, fetchImpl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: branch }) });
+    const recoverySlotUtc = window.start.toISOString().replace(".000Z", "Z");
+    await githubRequest(dispatchUrl, token, fetchImpl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ref: branch,
+        inputs: { recovery_run: true, recovery_slot_utc: recoverySlotUtc },
+      }),
+    });
     const accepted = await lock.fetch(new Request("https://backup-dispatch-lock/accepted", { method: "POST" }));
     if (!accepted.ok) {
       throw new Error("GitHub accepted workflow dispatch but durable acceptance state could not be recorded");
