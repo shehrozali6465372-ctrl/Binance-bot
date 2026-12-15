@@ -1,0 +1,46 @@
+name: Manual read-only B2 backup bucket configuration audit
+run-name: Read-only B2 bucket audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binance-b2-bucket-config-audit
+  cancel-in-progress: false
+
+jobs:
+  audit-bucket:
+    name: Inspect B2 lifecycle and Object Lock without mutation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Restrict audit dispatch to the default branch
+        env:
+          ACTUAL_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -eu
+          test "$ACTUAL_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo "::error::B2 bucket configuration audit is restricted to the default branch"
+            exit 2
+          }
+
+      - name: Checkout trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Read B2 bucket configuration
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          python scripts/audit_b2_bucket_config.py
