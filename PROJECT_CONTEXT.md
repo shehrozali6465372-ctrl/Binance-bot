@@ -10510,3 +10510,22 @@ No passwords, DSNs, signing keys or secret values were read. No role/grant chang
 - Backblaze lifecycle rules run once per day; minimum retention interval is one day. Lifecycle and Object Lock settings can interact, so the configured B2 retention and any immutability policy must be verified independently rather than inferred from the backup script's cleanup command. Source: https://www.backblaze.com/docs/en/cloud-storage-lifecycle-rules.
 - Next gate: owner-approved recovery architecture and cost decision (Neon PITR history window plus independent B2 archive cadence/retention, or a separately engineered higher-frequency encrypted logical backup). No paid plan change, history-window change, hourly schedule, lifecycle change, or production setting change is authorized by this evidence.
 - Safety: `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, `MEDIA_RECOVERY_ENABLED=false`; production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## 2026-12-15 — Neon production project recovery and branch-guard audit
+
+Read-only Neon CLI inspection of project `billowing-wildflower-89660878` (project name `Binance-bot-production-only`) found:
+
+- Project plan `free_v3`; PostgreSQL 18; region `aws-ap-southeast-1`; project history retention `21,600` seconds (6 hours); project branch logical-size limit 1 GiB; logical replication disabled.
+- The root/default `production` branch (`br-damp-bird-bi3ouq70`) is READY and currently reports `protected=false`.
+- Current branch inventory includes the production root plus three rehearsal/restore branches: `snapshot-restore-drill-2026-12-10`, `production-bootstrap-rehearsal-2026-12-10`, and `bootstrap-pg18-rehearsal-2026-12-10`.
+- Snapshot inventory contains one manual snapshot `pre-bootstrap-baseline-2026-12-10` from 2026-12-10 08:32:05Z. No expiry timestamp was returned by the CLI for this snapshot; do not infer an expiry or delete it.
+- Neon official plan documentation confirms Free instant-restore history is capped at 6 hours and 1 GB of WAL history per project, and Free permits one manual snapshot; scheduled backups are not included. Paid Launch supports up to 7 days and Scale up to 30 days, with retained history charged at $0.20/GB-month. Current production project settings match the Free plan limits.
+- Neon official branch-management documentation confirms branch protection is paid-plan-only and protects branches against deletion/reset (and prevents project deletion while protected branches exist). The production root's `protected=false` therefore means that additional protection is not enabled. The current Free plan cannot enable this feature. No plan upgrade or protection setting was changed.
+- The branch list and project details were read only. No branch restore/reset/create/delete, snapshot create/delete, project plan/history change, database connection, SQL write, or production configuration change was performed.
+- Owner decision (2026-12-15): keep the production-only project on the Free plan; no paid upgrade is authorized. Continue with Free-compatible safeguards and recovery procedures. The unprotected production branch and six-hour/1 GiB PITR cap remain explicit residual risks; do not claim they are mitigated. Do not modify the plan or protection setting.
+- Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**; publishing, CMS ingestion and media recovery remain disabled.
+
+Official references reviewed 2026-12-15:
+- Neon plans/history/snapshot limits: https://neon.com/docs/introduction/plans
+- Neon history window: https://neon.com/docs/postgres/backup-restore/history-window
+- Neon branch protection and limitations: https://neon.com/docs/manage/branches
