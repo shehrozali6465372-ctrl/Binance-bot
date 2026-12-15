@@ -42,7 +42,10 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
 
         result = summarize_render_cron_events([], now=self.now)
 
-        self.assertTrue(result["healthy"])
+        # Without any observed completed execution, the inventory is not
+        # evidence of health. This does not infer a missed-run threshold.
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["completed_count"], 0)
         self.assertIsNone(result["latest_completed_at"])
         self.assertEqual(result["missed_run_status"], "NOT_EVALUATED_NO_APPROVED_GRACE")
 

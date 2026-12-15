@@ -534,7 +534,10 @@ def summarize_render_cron_events(
             unknown += 1
     latest = max(completed) if completed else None
     return {
-        "healthy": failed == 0 and canceled == 0 and unknown == 0,
+        # An empty event inventory is not evidence of a healthy Cron. Keep
+        # missed-run timing unevaluated until an owner-approved grace policy
+        # exists, but fail closed when no completed execution was observed.
+        "healthy": bool(completed) and failed == 0 and canceled == 0 and unknown == 0,
         "completed_count": len(completed),
         "successful_count": successful,
         "failed_count": failed,
