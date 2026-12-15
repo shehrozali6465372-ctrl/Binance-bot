@@ -36,8 +36,8 @@ jobs:
 
       - name: Read B2 bucket configuration
         env:
-          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
-          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_AUDIT_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_AUDIT_APPLICATION_KEY }}
           B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
         shell: bash
         run: |

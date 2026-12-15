@@ -55,15 +55,17 @@ if __name__ == "__main__":
     unittest.main()
 
 class B2AuditWorkflowSafetyTests(unittest.TestCase):
-    def test_workflow_is_manual_default_branch_read_only_and_uses_existing_key(self):
+    def test_workflow_is_manual_default_branch_read_only_and_uses_dedicated_audit_key(self):
         from pathlib import Path
         workflow = Path('.github/workflows/manual-audit-b2-bucket-config.yml').read_text(encoding='utf-8')
         self.assertIn('workflow_dispatch:', workflow)
         self.assertIn('contents: read', workflow)
         self.assertIn('ACTUAL_REF', workflow)
         self.assertIn('DEFAULT_BRANCH', workflow)
-        self.assertIn('B2_APPLICATION_KEY_ID', workflow)
-        self.assertIn('B2_APPLICATION_KEY', workflow)
+        self.assertIn('B2_AUDIT_APPLICATION_KEY_ID', workflow)
+        self.assertIn('B2_AUDIT_APPLICATION_KEY', workflow)
+        self.assertNotIn('secrets.B2_APPLICATION_KEY_ID', workflow)
+        self.assertNotIn('secrets.B2_APPLICATION_KEY }}', workflow)
         self.assertIn('B2_BUCKET_NAME', workflow)
         self.assertIn('python scripts/audit_b2_bucket_config.py', workflow)
         self.assertNotIn('b2_update_bucket', workflow)

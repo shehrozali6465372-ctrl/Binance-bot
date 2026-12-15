@@ -10539,3 +10539,9 @@ Official references reviewed 2026-12-15:
 - The backup script's `rclone delete --min-age 14d` plus `RCLONE_B2_HARD_DELETE=true` is application-level cleanup; it does not establish server-side lifecycle or Object Lock retention. No B2 object was deleted or changed.
 - Official API contracts: `b2_list_buckets` returns lifecycle rules and exposes Object Lock settings only with `readBucketRetentions`; `b2_authorize_account` returns the application's allowed capabilities. https://www.backblaze.com/apidocs/b2-list-buckets and https://www.backblaze.com/apidocs/b2-authorize-account.
 - No production DB/config/deployment change occurred. Keep all publishing, CMS ingestion and media recovery flags disabled; overall verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+### 2026-12-15 — B2 audit credential separation
+
+- The manual B2 bucket-configuration audit workflow now reads only dedicated secrets `B2_AUDIT_APPLICATION_KEY_ID` and `B2_AUDIT_APPLICATION_KEY`, while continuing to pass them to the audit script through its existing process environment names. It no longer references the backup/restore credentials `B2_APPLICATION_KEY_ID` or `B2_APPLICATION_KEY`.
+- This prevents a read-only retention-audit key from replacing the backup key used by daily backup, freshness checks and disposable restore. The audit key must be bucket-restricted and limited to `listBuckets` plus `readBucketRetentions`; do not grant write/delete capabilities.
+- The dedicated audit secrets are not yet provisioned. Until the owner creates and stores them, the manual audit is expected to fail closed/unverified. Existing backup and restore credentials were not read, changed, or replaced. Focused B2 audit suite: 5/5 PASS.

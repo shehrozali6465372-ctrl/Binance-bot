@@ -781,3 +781,10 @@ No active CMS importer privilege escalation was found. This is a role/ACL audit 
 - Backblaze documents that `b2_list_buckets` returns `lifecycleRules`; Object Lock details require `readBucketRetentions`. Sources: https://www.backblaze.com/apidocs/b2-list-buckets and https://www.backblaze.com/apidocs/b2-authorize-account.
 - The backup script still invokes `rclone delete --min-age 14d` with hard-delete enabled. This is application-level cleanup, not proof of B2 lifecycle or Object Lock policy. No B2 object was deleted or changed during this audit.
 - Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. All activation flags remain disabled.
+
+### B2 audit-key separation — 2026-12-15
+
+- Updated `.github/workflows/manual-audit-b2-bucket-config.yml` to consume dedicated `B2_AUDIT_APPLICATION_KEY_ID` and `B2_AUDIT_APPLICATION_KEY` secrets. Backup and restore workflows continue to use their existing `B2_APPLICATION_KEY_ID` / `B2_APPLICATION_KEY` secrets; the audit workflow no longer references those credentials.
+- Owner action: provision the two dedicated audit secrets from a bucket-restricted B2 application key with only `listBuckets` and `readBucketRetentions`, then dispatch the default-branch-only manual audit. Do not grant `writeBuckets`, `writeBucketRetentions`, `deleteBuckets`, or other mutation capabilities.
+- Until those secrets exist and the workflow completes, Object Lock/default retention/lifecycle configuration remains **UNVERIFIED**. No secret was created or changed in this code update.
+- Focused verification: `python -m unittest tests.test_audit_b2_bucket_config -v` — **5/5 PASS**; `git diff --check` — PASS.
