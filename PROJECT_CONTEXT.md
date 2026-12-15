@@ -10379,3 +10379,60 @@ Read-only inspection of exact `main` after PR #124 confirms Module 14 is deliber
 - Current remote-shell preflight result: **BLOCKED**, 12 required runtime settings missing (`POSTGRES_DSN`, expected DB host/name, migration/application roles, provider response-byte cap, `ALCHEMY_API_KEY`, `CHAINSTACK_XRPL_ENDPOINT`, explicit `XRPL_PROVIDER`, and three receipt HMAC keyring settings). This inspects only the current shell process environment; it does not inspect Render or GitHub secret stores and does not prove those values are absent there. Evidence capture defaults off, so B2/signing checks are `NOT_REQUIRED` in this shell result.
 - Full repository suite after the change: **2,165 tests ran in 188.793 seconds; 108 skipped; 0 failures/errors**. `compileall` and `git diff --check` passed.
 - Module 9 remains NOT ACTIVATED: no dedicated production worker/runtime, owner-approved provider mapping/budgets, live provider acceptance, host-wide disk quota/alerting, or end-to-end ingestion acceptance. This preflight hardening improves detection; it does not authorize activation.
+
+
+## 2026-12-15 — live continuation checkpoint after PR #126
+
+This is the newest continuation checkpoint and supersedes earlier next-action statements that still describe the authoritative Neon source as undiscovered or the expected PostgreSQL owner bootstrap membership as a provider-removal blocker.
+
+### GitHub and code integration
+
+- Exact `main` HEAD: `59be577eaf09b1bd83629f9c7e9fa3674d3bcb64` (`Merge pull request #126 from .../fix/onchain-preflight-evidence-capture-gates-20261215`), merged 2026-12-15 05:10:14 +0500.
+- PR #126 merged: `adbbd88c7c94a356094c379412db37ab03ded5aa` (`fix: validate Module 9 evidence capture preflight`). Required PR checks observed SUCCESS: mocked announcement tests, pull-request safety, mocked Module 9 validation, mocked safety tests, Python Layer 1 tests, PostgreSQL security integration, and isolated PostgreSQL 16/18/integration acceptance. The publisher `run-agent` job was SKIPPED as intended.
+- PRs #115–#126 are merged; GitHub API reported no open PRs at this checkpoint. The preflight feature branch is already contained in `origin/main`; do not recreate or re-merge it.
+- The remote device is online. Three inspected audit worktrees were clean; the preflight branch commit is merged. No active Remote Desktop Commander process sessions remained after the test run. `list_processes` is unavailable on this host because `/usr/bin/ps` cannot read system boot time; this is a host inspection limitation, not evidence of a running project process.
+- Re-ran `python -m unittest discover -s tests -v` in the dependency-complete audit environment after PR #126: process completed with exit code 0 in 206.71 seconds. The prior recorded aggregate for this exact preflight change is 2,165 tests, 108 skipped, 0 failures/errors. `compileall` and `git diff --check` also passed on the feature worktree.
+
+### Module 9 preflight result and activation boundary
+
+- Focused `test_onchain_runtime_preflight.py`: 20/20 PASS.
+- The preflight now fails closed on partial event-manifest trust settings and requires correctly shaped B2 plus isolated signer configuration when evidence capture is enabled. It does not activate capture or contact providers, databases, signer IPC, or B2.
+- Current remote-shell preflight remains BLOCKED by 12 missing settings in that shell environment. This is not an inspection of Render or GitHub secret stores and does not prove those settings are absent from deployed services.
+- Module 9 remains NOT ACTIVATED: no dedicated production ingestion runtime, accepted owner-controlled mappings/seeds/start positions, provider budgets/global concurrency/resource-alert policy, or live end-to-end acceptance. Do not create paid runtime or activate ingestion without the required owner decision and acceptance evidence.
+
+### Fresh read-only production Neon role verification
+
+- Reconnected to the exact authoritative production project `billowing-wildflower-89660878`, branch `production`, database `binance_publisher_production`, using `binance_backup_reader`, `sslmode=verify-full`, system CA trust, `channel_binding=require`, and `default_transaction_read_only=on`.
+- Session identity confirmed: `current_user=binance_backup_reader`, `current_database=binance_publisher_production`, `transaction_read_only=on`.
+- `binance_publisher_migrator`: NOLOGIN and non-elevated. `binance_publisher_migration_login`: LOGIN and non-elevated. `binance_publisher_app`: LOGIN and non-elevated.
+- Exact direct membership edges observed:
+  - `neondb_owner` → `binance_publisher_migrator`, grantor `cloud_admin`, `ADMIN=true`, `INHERIT=false`, `SET=false`.
+  - `binance_publisher_migration_login` → `binance_publisher_migrator`, grantor `neondb_owner`, `ADMIN=false`, `INHERIT=false`, `SET=true`.
+- The first edge is the expected PostgreSQL 16+ `CREATEROLE` bootstrap ADMIN-only membership already accepted by the repository's production DB acceptance policy and isolated PG16/18 tests. It is not a Neon Support removal blocker. Do not attempt to revoke it. The dedicated migration-login edge is the intended SET-only edge. This supersedes older PB-5/owner-membership instructions that referred to `binance_publisher_owner` and requested provider removal.
+- This was a SELECT-only catalog check; no role, grant, credential, schema, or data change was performed. The privileged `neondb_owner` principal remains a protected administrative identity; do not expose it to application runtime.
+
+### Production readiness disposition
+
+- Authoritative Neon source identity is resolved. Existing disposable restore matches the source for public schema, migration ledger, exact row counts, public-table content fingerprints, all 10 sequence states, zero large objects, and extension inventory. Do not repeat the restore merely to re-prove equivalence.
+- Backup/DR remains OPEN: daily backup gaps of 22.82–26.42 hours do not meet RPO <=1 hour; PITR/WAL data-time recovery is not rehearsed; full application RTO <=4 hours is not measured; actual 14-day B2 expiry and alert delivery/owner acknowledgement remain unproven. Disposable restore duration is not full production RTO.
+- Render media monitor remains unable to execute its read-only target checks because `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, and `POSTGRES_ALLOWED_DATABASE` are not provisioned in that service. `MEDIA_RECOVERY_ENABLED` remains false. CMS service remains health-only, on a feature branch/Free plan, with ingestion disabled; live stream/replay/receipt acceptance remains open.
+- Production Cloudflare fallback Worker/Cron is absent; staging contention proof is not production deployment proof. Keep production Worker absent pending an approved RPO/release design and explicit deployment approval.
+- Media-ticket encryption key owner, independent recovery custodian, protected backup/restore, Render provisioning, rotation/retirement and alerting remain open. Do not generate or rotate production keys.
+- Module 14 remains deliberately fail-closed with `DEFER`: no approved scoring policy, production factor provider, semantic duplicate/causal assessments, adjudicated historical dataset, out-of-time calibration or shadow-mode acceptance. Do not invent numeric weights or enable `PROCEED`.
+- Live provider/media/Square acceptance, end-to-end duplicate/timeout/retry/quota/receipt reconciliation, deployed-SHA/rollback reconciliation and final release verification remain open.
+
+### Safety state
+
+- `BINANCE_AGENT_ENABLED=false`; `BINANCE_CMS_INGESTION_ENABLED=false`; `MEDIA_RECOVERY_ENABLED=false`.
+- Publisher workflow `run-agent` remains skipped; CMS ingestion remains disabled; production backup fallback Worker/Cron remains absent.
+- No production migration, SQL write, grant/revoke, secret rotation, environment mutation, deployment, media upload/recovery, CMS ingestion, provider write, or Square publication was performed in this continuation.
+- Overall verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Green CI, restore equivalence, and the accepted Neon bootstrap membership do not close operational recovery, runtime, live acceptance, or activation gates.
+
+### Next execution order
+
+1. Reconcile backup schedule, PITR/WAL recovery-point evidence, B2 lifecycle expiry and alert ownership against RPO <=1h / RTO <=4h; prepare a costed option without changing cadence, plan or retention until approved.
+2. Resolve Render read-only monitor target provisioning through the authorized owner path; keep recovery disabled and verify alert delivery before any activation.
+3. Prepare and validate a separate production-like DR role/ownership/ACL recovery runbook and rehearsal; preserve the current disposable-only restore guard.
+4. Close media-ticket key custody and controlled rotation/retirement evidence.
+5. Continue Module 9 runtime acceptance and Module 14 policy/data readiness only when their owner decisions and required evidence exist.
+6. Reconcile live service SHAs, rollback, all module acceptance and final release approvals. Do not activate publishing, CMS ingestion or media recovery until every production gate passes and the owner explicitly approves.
