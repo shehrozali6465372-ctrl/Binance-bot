@@ -10473,3 +10473,22 @@ This is the newest continuation checkpoint and supersedes earlier next-action st
 - Fresh read-only production catalog inventory on 2026-12-15: 54 public base tables and 10 sequences, all owned by `binance_publisher_migrator`; no public views/materialized views/foreign tables, no public routines, no RLS-enabled or forced tables, no policies, and no non-internal triggers. This supports the tested `pg_restore --role` topology for the current source inventory.
 - Created `PRODUCTION_DISASTER_RECOVERY_RUNBOOK.md` as a DRAFT. It records the current role topology, protected restore sequence, exact runtime-grant scripts, acceptance checks, RPO/RTO gates and explicit cutover boundary. It specifically forbids using the legacy 44-table `role_ownership_handoff.sql` for the current 54-table migrator-owned source and preserves the disposable-only `scripts/restore_postgres_from_b2.py` unchanged.
 - This is a CI semantics proof plus a runbook, not a full production-like restore rehearsal. A full encrypted archive must still be restored into a newly approved disposable target with all roles, ACLs, CMS service grants and application acceptance; measure complete RTO <=4h and recovery-point age <=1h. No new target was created and no production DB or service was modified.
+
+
+## 2026-12-15 — live production CMS importer role/ACL audit
+
+A fresh read-only PostgreSQL catalog/privilege inspection was run against the authoritative Neon production database using `binance_backup_reader`, strict TLS hostname verification, system CA trust, channel binding required, and `default_transaction_read_only=on`. No SQL write or role mutation was issued.
+
+### Current importer roles
+
+- `binance_announcement_importer_prod`: LOGIN; SUPERUSER/CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS all false. It has USAGE but not CREATE on `public`, and CONNECT on the database. It has exactly SELECT on `binance_announcement_events` and `binance_announcement_receipt_observations`; INSERT/UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER are false on both. It has no sequence USAGE/SELECT/UPDATE and no column UPDATE. Its only role-membership edge is `neondb_owner` → importer with ADMIN=true, INHERIT=false, SET=false (provider-managed bootstrap membership).
+- Both CMS event/receipt tables are owned by `binance_publisher_migrator`.
+- `binance_announcement_importer` (legacy role): NOLOGIN; non-elevated; it retains SELECT-only on the same two tables, with no DML/other table privileges and no sequence privileges. Its only membership edge is also `neondb_owner` → legacy importer, ADMIN=true, INHERIT=false, SET=false. Since it is NOLOGIN and has no other members, this is a dormant compatibility principal, not an active application credential. Treat removal as an optional owner-approved cleanup, not a production blocker; do not revoke/drop it automatically.
+- `binance_announcement_worker`: schema CREATE false. The importer prod role likewise cannot create objects in `public`.
+- The `binance_publisher_migrator` default privileges include SELECT for `binance_backup_reader` on future tables and sequences. `neondb_owner` has a database-level default table SELECT grant to backup reader. This is separate from importer permissions.
+
+### Acceptance result
+
+The production importer role matches `scripts/production/announcement_importer_prod_runtime_grants.sql` and `announcement-worker/migrations/001_runtime_role_grants.sql` for the inspected table-level permission boundary. No active importer permission escalation was found. The legacy NOLOGIN principal's retained read-only ACL is noted for a future explicit least-privilege cleanup review, but does not justify a live role change.
+
+No passwords, DSNs, signing keys or secret values were read. No role/grant changes, migration, deployment, CMS ingestion, or publication were performed. CMS service remains health-only/ingestion-disabled; production verdict remains NO-GO.

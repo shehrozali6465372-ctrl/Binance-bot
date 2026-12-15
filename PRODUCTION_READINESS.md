@@ -737,3 +737,15 @@ Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `
 - Fresh read-only production catalog check: 54 public tables and 10 sequences all owned by `binance_publisher_migrator`; zero public views/materialized views/foreign tables, zero public routines, zero RLS-enabled/forced tables, zero policies and zero non-internal triggers. Existing source/archive logical equivalence remains PASS.
 - Draft `PRODUCTION_DISASTER_RECOVERY_RUNBOOK.md` now defines the production-like rehearsal, current role topology, restore and ACL sequence, read-only acceptance gates, RPO/RTO measurement and explicit cutover approval. The existing `scripts/restore_postgres_from_b2.py` remains disposable-only and unchanged; the legacy `role_ownership_handoff.sql` is explicitly excluded because it targets the retired `binance_publisher_owner`/44-table topology.
 - **Still OPEN:** full encrypted archive restore into a new owner-approved disposable target using the production-like role topology; complete runtime/CMS ACL recreation; full application recovery; PITR/WAL rehearsal; RPO <=1h; full RTO <=4h; B2 14-day expiry; and alert delivery/acknowledgement. No new Neon target or production mutation was performed. Keep all activation flags false and the overall verdict NO-GO.
+
+
+## 2026-12-15 — live production CMS importer role/ACL audit
+
+Read-only verification against the authoritative Neon production database (backup-reader identity; `sslmode=verify-full`; system CA; `channel_binding=require`; transaction read-only) confirmed:
+
+- `binance_announcement_importer_prod` is LOGIN and non-elevated. It has USAGE but not CREATE on `public`, and exactly SELECT on `binance_announcement_events` and `binance_announcement_receipt_observations`. INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES and TRIGGER are false on both tables; no sequence privileges or column UPDATE were found. It has only the provider-managed `neondb_owner` ADMIN-only membership (INHERIT=false, SET=false).
+- Both importer tables are owned by `binance_publisher_migrator`.
+- Legacy `binance_announcement_importer` is NOLOGIN and non-elevated, retains SELECT-only on those two tables, has no sequence privileges, and has no members other than the provider-managed owner ADMIN-only membership. It is dormant and not a runtime credential. Optional cleanup may be considered through an owner-approved change; no drop/revoke is required for the active importer acceptance gate.
+- `binance_announcement_worker` and the production importer have no `public` schema CREATE privilege. Existing grants match the intended CMS importer read-only contract.
+
+No active CMS importer privilege escalation was found. This is a role/ACL audit only, not proof of live CMS ingestion or always-on worker acceptance. No production writes, grants, revokes, credentials, deployments, ingestion or publication occurred. CMS ingestion remains disabled and overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
