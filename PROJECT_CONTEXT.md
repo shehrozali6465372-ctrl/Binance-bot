@@ -10436,3 +10436,31 @@ This is the newest continuation checkpoint and supersedes earlier next-action st
 4. Close media-ticket key custody and controlled rotation/retirement evidence.
 5. Continue Module 9 runtime acceptance and Module 14 policy/data readiness only when their owner decisions and required evidence exist.
 6. Reconcile live service SHAs, rollback, all module acceptance and final release approvals. Do not activate publishing, CMS ingestion or media recovery until every production gate passes and the owner explicitly approves.
+
+
+## 2026-12-15 — live operational follow-up after PR #127
+
+### GitHub production DB acceptance
+
+- Latest `production-db-connection-acceptance.yml` run remains `49269628840`, completed SUCCESS on 2026-12-14 10:53:38Z. The external GitHub runner passed default-branch dispatch guard, DNS/TCP reachability, Neon client TLS certificate/hostname verification, production DB TLS/identity/least-privilege acceptance, synthetic CMS receipt generation with the production signer, Python importer HMAC verification, and final independent-gate enforcement. This is read-only DB acceptance plus synthetic signing/verification; it is not live CMS ingestion or publishing acceptance.
+- Fresh 2026-12-15 direct Neon catalog verification independently reconfirmed the read-only backup-reader session and accepted role-membership pattern, as recorded in the preceding checkpoint.
+
+### GitHub backup workflow state
+
+- Latest scheduled daily encrypted backup is still run `49378501864`, SUCCESS on 2026-12-14 19:55:44Z; its object was created at `2026-12-14T19:56:04Z`. No 2026-12-15 daily scheduled backup had run by the 2026-12-15 10:15Z observation; the next daily slot had not yet become due.
+- Latest scheduled freshness monitor is run `49437711074`, SUCCESS at `2026-12-15T01:23:13Z`. Its configured check is only the 36-hour maximum-age threshold. A PASS does not establish the approved RPO <=1 hour.
+- Latest backup workflow health-alert run is `49366649044`, SUCCESS on 2026-12-14 18:58:22Z. This proves the workflow completed, not that an email was received/acknowledged by an accountable operator.
+- At the latest Render log observation (`2026-12-15T10:15:32Z`), the latest encrypted backup object was approximately 14 hours 19 minutes old. This is already outside the approved one-hour RPO even though it remains inside the freshness monitor's 36-hour threshold. Do not manually dispatch another backup or alter cadence/retention without the approved cost and operational decision.
+
+### Render live operational evidence
+
+- Read-only Render CLI v2.43.0 inventory returned three services. Media recovery Cron `crn-dc67756c6qcc73bao9gg` is on `main`, auto-deploy OFF, not suspended, and its live deploy remains `2759d3f8dbd7605bffd334dc6e788bec4129be2d` (`dep-dcepr4t9el5s73bho0r0`).
+- Its latest 100 logs contained 20 scheduled executions between `2026-12-15T05:30Z` and `10:15Z`. Each invocation ran the recovery entrypoint, then logged `media recovery monitoring skipped: read-only database target settings are not configured` and `media recovery disabled: MEDIA_RECOVERY_ENABLED is not true`. Thus the Cron is running, but the read-only monitoring path is not operating. The missing settings remain `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, `POSTGRES_ALLOWED_DATABASE`. Keep recovery disabled.
+- CMS Web Service `srv-dbrr6ctg1s2s73dbi0cg` remains on `feature/binance-cms-announcement-worker`, auto-deploy ON, with live deploy `dep-dce80ptbedkc73eis3ag` at commit `4ee119dae58a965ff8bbf8fb15dca0697405af17`. Its latest available logs end at `2026-12-14T23:30:13Z` and state `Binance CMS ingestion is disabled; health endpoint only`. The instance list was empty at the time of inspection; this is consistent with a cold/sleeping Free service and is not evidence of always-on worker readiness.
+- No Render environment values were read or changed. No service setting, plan, branch, deploy, restart, or secret was modified.
+
+### Immediate external dependencies
+
+- Render monitor acceptance requires the owner to provision the dedicated `binance_backup_reader` connection as `POSTGRES_DSN` plus exact host/database allowlists in the media Cron service, using the secure Render environment interface. Do not reuse publisher/app credentials or put the DSN in chat. After owner provisioning, rerun only the read-only monitor acceptance and verify alerts; do not enable media recovery.
+- One-hour RPO remains unmet. A successful 36-hour freshness check and once-daily backup schedule are not a substitute. A higher-frequency B2 backup or an accepted Neon PITR/WAL recovery design requires a costed owner decision and controlled recovery-point rehearsal.
+- No production mutation or activation was performed. Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
