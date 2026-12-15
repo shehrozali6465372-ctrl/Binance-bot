@@ -756,3 +756,11 @@ No active CMS importer privilege escalation was found. This is a role/ACL audit 
 - Regression test: a 59-minute-old backup passes; a 61-minute-old backup fails. The new test was observed failing before the implementation change and passing afterward.
 - Focused backup freshness and backup-workflow health tests: 43/43 PASS.
 - The daily backup still runs once per day at 03:30 UTC. Therefore the monitor will correctly alert on RPO breach until a separate approved higher-frequency backup/PITR design is implemented. This change does not itself achieve RPO <=1h and does not change backup cadence, retention, credentials, B2 objects, or deployed services.
+
+
+## 2026-12-15 — live one-hour RPO monitor result
+
+- Read-only GitHub Actions dispatch `49528734833` on `main` SHA `268e297e5273530b98c51e182ba2404080c85ba5` failed at the freshness assertion because the newest B2 archive was `55,640s` old, exceeding the 3,600-second threshold. B2 inventory access succeeded; the failure is the real RPO breach, not a credentials/connectivity failure.
+- The one-hour monitor is now live and effective. The daily backup remains daily at 03:30 UTC and cannot satisfy <=1h RPO. No backup upload, schedule/retention modification, PITR setting change, database mutation, or deployment occurred.
+- Official Neon docs currently describe PITR history windows of Free 6h (1 GB cap), Launch up to 7d and Scale up to 30d, with paid retained history at $0.20/GB-month. PITR history is project-wide; branch restore overwrites the selected branch, so rehearsal must use a separate recovery branch. Official Backblaze lifecycle rules run once daily and have a minimum one-day interval; actual bucket retention/Object Lock must be independently verified.
+- Owner decision required before any paid plan/history-window change or backup schedule/retention change. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**; publishing, CMS ingestion and media recovery remain disabled.
