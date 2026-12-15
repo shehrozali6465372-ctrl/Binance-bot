@@ -798,7 +798,7 @@ No active CMS importer privilege escalation was found. This is a role/ACL audit 
 
 ### Backup freshness and watchdog availability — live evidence 2026-12-15
 
-- Scheduled backup run `49378501864` succeeded but started at `2026-12-14T19:55:44Z` despite workflow cron `30 3 * * *`; the verified encrypted object was uploaded at `19:56:04Z`. This observed scheduler delay must be included in cadence/RPO calculations.
+- Scheduled backup run `49378501864` succeeded but started at `2026-12-14T19:55:44Z` despite workflow cron `30 3 * * *`; the verified encrypted object was uploaded at `19:56:04Z`. The observed run timestamp does not align with the configured nominal cron slot. Available evidence does not establish whether this reflects scheduler delay or another dispatch/timestamp behavior; track it as an unresolved schedule-time anomaly rather than a proven cause.
 - Freshness run `49528734833` failed at `2026-12-15T11:23:52Z` because the newest B2 object was about **15.45 hours old**, versus the 1-hour target. This confirms the RPO breach remains live.
 - Manual watchdog run `49532145717` dispatched freshness recovery for the missed `2026-12-15T06:07Z` slot; the recovery failed due to stale backup data. The watchdog successfully sent 3 alert emails.
 - The watchdog also alerted that its own latest scheduled run was older than its 8-hour health limit (last observed scheduled run `49366649044`, `2026-12-14T18:58:08Z`). Its own missed scheduled slots can only be detected when a later watchdog run executes or an operator manually dispatches it. **No independent external watchdog has been proven.**
