@@ -1,10 +1,16 @@
 name: Daily encrypted PostgreSQL backup to Backblaze B2
+run-name: Encrypted PostgreSQL backup recovery [${{ inputs.recovery_slot_utc || 'scheduled-or-manual' }}]
 
 on:
   schedule:
     - cron: "30 3 * * *"
   workflow_dispatch:
     inputs:
+      recovery_slot_utc:
+        description: Exact UTC cron slot recovered by the watchdog
+        required: false
+        type: string
+        default: ""
       recovery_run:
         description: Bypass same-day completion marker for an explicitly authorized recovery backup
         required: false
@@ -38,6 +44,12 @@ jobs:
             echo "::error::Backup dispatch is restricted to the default branch"
             exit 2
           }
+          if [ "${{ inputs.recovery_run }}" = "true" ]; then
+            [[ "${{ inputs.recovery_slot_utc }}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T03:30:00Z$ ]] || {
+              echo "::error::Recovery dispatch requires the exact daily 03:30 UTC slot"
+              exit 2
+            }
+          fi
 
       - name: Checkout trusted default-branch source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

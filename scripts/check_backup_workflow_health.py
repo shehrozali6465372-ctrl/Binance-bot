@@ -326,6 +326,104 @@ def recover_missed_freshness_slot(
     }
 
 
+
+def recover_missed_daily_backup(
+    repository: str,
+    token: str,
+    api_url: str,
+    *,
+    now: datetime | None = None,
+    enabled: bool = False,
+) -> dict[str, Any]:
+    """Dispatch one encrypted backup after the daily cron slot grace expires."""
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    schedule = SCHEDULES["daily-database-backup.yml"]
+    grace = timedelta(hours=schedule["grace_hours"])
+    enforcement_start = schedule["enforcement_start_utc"].astimezone(timezone.utc)
+    due_slots = []
+    hour, minute = schedule["slots"][0]
+    for day_offset in (1, 0):
+        day = (current - timedelta(days=day_offset)).date()
+        candidate = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
+        if candidate < enforcement_start or candidate < current - timedelta(hours=24):
+            continue
+        if candidate + grace <= current:
+            due_slots.append(candidate)
+    if not due_slots:
+        return {"state": "not_due", "reason": "daily backup slot has not passed its grace deadline"}
+    slot = max(due_slots)
+
+    slot_text = slot.isoformat().replace("+00:00", "Z")
+    if not enabled:
+        return {"state": "approval_required", "slot": slot_text, "reason": "automatic production backup recovery is disabled pending explicit owner authorization"}
+    root = api_url.rstrip("/")
+    workflows_payload = _github_get(
+        f"{root}/repos/{repository}/actions/workflows?per_page=100", token
+    )
+    workflow = next((
+        item for item in workflows_payload.get("workflows", [])
+        if item.get("path", "").rsplit("/", 1)[-1] == "daily-database-backup.yml"
+    ), None)
+    if not workflow:
+        return {"state": "dispatch_failed", "slot": slot_text, "reason": "daily backup workflow was not found"}
+    if workflow.get("state") != "active":
+        return {"state": "dispatch_failed", "slot": slot_text, "reason": f"daily backup workflow is not active ({workflow.get('state') or 'unknown'})"}
+    workflow_id_value = workflow.get("id")
+    if not isinstance(workflow_id_value, int) or workflow_id_value <= 0:
+        return {"state": "dispatch_failed", "slot": slot_text, "reason": "daily backup workflow ID is invalid"}
+    workflow_id = urllib.parse.quote(str(workflow_id_value), safe="")
+    runs_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/runs"
+    created_range = f"{slot.date().isoformat()}..{current.date().isoformat()}"
+
+    def runs_for_event(event: str) -> list[dict[str, Any]]:
+        query = urllib.parse.urlencode({"event": event, "branch": "main", "created": created_range, "per_page": "100"})
+        payload = _github_get(runs_url + "?" + query, token)
+        runs = payload.get("workflow_runs")
+        if not isinstance(runs, list) or any(not isinstance(item, dict) for item in runs):
+            raise ValueError("GitHub daily backup run history response is invalid")
+        return runs
+
+    scheduled_runs = runs_for_event("schedule")
+    matching_scheduled = [
+        item for item in scheduled_runs
+        if isinstance(item.get("created_at"), str)
+        and slot <= _timestamp(item["created_at"]) <= current
+    ]
+    if matching_scheduled:
+        latest_scheduled = max(matching_scheduled, key=lambda item: _timestamp(item["created_at"]))
+        status = latest_scheduled.get("status")
+        conclusion = latest_scheduled.get("conclusion")
+        if status != "completed" or conclusion == "success":
+            return {"state": "scheduled_run_observed", "slot": slot_text, "reason": f"a scheduled encrypted backup run already started after this slot ({status}/{conclusion or 'in-flight'})", "url": str(latest_scheduled.get("html_url") or "")}
+
+    recovery_runs = runs_for_event("workflow_dispatch")
+    recovery_title = f"Encrypted PostgreSQL backup recovery [{slot_text}]"
+    existing = next((
+        item for item in recovery_runs
+        if item.get("display_title") == recovery_title
+        and isinstance(item.get("created_at"), str)
+        and slot + grace <= _timestamp(item["created_at"]) <= current
+    ), None)
+    if existing:
+        status = existing.get("status")
+        conclusion = existing.get("conclusion")
+        if status == "completed" and conclusion == "success":
+            state = "recovered"
+        elif status in {"queued", "in_progress", "requested", "waiting", "pending"}:
+            state = "pending"
+        else:
+            state = "failed"
+        return {"state": state, "slot": slot_text, "reason": f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}", "url": str(existing.get("html_url") or "")}
+
+    dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
+    payload = {"ref": "main", "inputs": {"recovery_run": True, "recovery_slot_utc": slot_text}}
+    try:
+        _github_post(dispatch_url, token, payload)
+    except Exception as exc:
+        return {"state": "dispatch_failed", "slot": slot_text, "reason": f"encrypted backup workflow dispatch failed ({type(exc).__name__})"}
+    return {"state": "dispatched", "slot": slot_text, "reason": "encrypted production backup recovery dispatched; awaiting completion"}
+
+
 def collect_health(
     repository: str,
     token: str,
@@ -628,6 +726,23 @@ def main() -> int:
     token = os.environ["GITHUB_TOKEN"]
     api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     results = collect_health(repository, token, api_url)
+    try:
+        daily_recovery = recover_missed_daily_backup(
+            repository, token, api_url,
+            enabled=os.environ.get("BACKUP_AUTO_RECOVERY_ENABLED", "false").strip().lower() == "true",
+        )
+    except Exception as exc:
+        daily_recovery = {"state": "dispatch_failed", "reason": f"daily backup recovery check failed ({type(exc).__name__})"}
+    print(
+        f"BACKUP_DAILY_RECOVERY={daily_recovery['state'].upper()} "
+        f"slot={daily_recovery.get('slot', '')} reason={daily_recovery.get('reason', '')}"
+    )
+    daily_result = next((item for item in results if item["workflow"] == "daily-database-backup.yml"), None)
+    if daily_result and daily_recovery["state"] == "recovered":
+        daily_result.update(healthy=True, reason=f"daily slot {daily_recovery['slot']} recovered by successful encrypted backup", url=daily_recovery.get("url", ""))
+    elif daily_result and daily_recovery["state"] in {"dispatched", "pending", "failed", "dispatch_failed"}:
+        daily_result.update(healthy=False, reason=f"{daily_recovery.get('reason', daily_recovery['state'])}; slot={daily_recovery.get('slot', '')}", url=daily_recovery.get("url", ""))
+
     try:
         recovery = recover_missed_freshness_slot(repository, token, api_url)
     except Exception as exc:
