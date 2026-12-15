@@ -1,3 +1,36 @@
+# HIGHLIGHTED CORRECTION — Neon migrator membership diagnosis and permanent fix (2026-12-16)
+
+> **AUTHORITATIVE CORRECTION: The expected `cloud_admin` membership is NOT a production privilege-escalation defect and must NOT be revoked or dropped.** This section supersedes earlier historical notes that classified this exact row as a Neon Support removal blocker. Keep the historical notes for audit traceability, but follow this corrected disposition.
+
+## What was initially misdiagnosed
+
+- The original production acceptance rule treated the presence of any direct `neondb_owner` → `binance_publisher_migrator` membership, or the `cloud_admin` grantor, as a violation. That was a **preflight/validator false positive**.
+- On PostgreSQL 16+ the `CREATEROLE` role-creation semantics can create a bootstrap ADMIN membership edge for the role that created another role. In the verified Neon production topology the exact row is: member `neondb_owner`; granted role `binance_publisher_migrator`; grantor `cloud_admin`; `ADMIN=true`, `INHERIT=false`, `SET=false`.
+- Because `INHERIT=false` and `SET=false`, this row does not grant inherited migrator privileges and does not allow `SET ROLE binance_publisher_migrator`. The `ADMIN` option is a membership-administration capability, not runtime role assumption. It must be allowlisted only for this exact trusted owner/bootstrap tuple; it must never be accepted for application runtime roles.
+- Do not confuse this current production identity (`neondb_owner`) with older historical notes referring to `binance_publisher_owner` or a different Neon project/account. Those references are historical and are not the current production role tuple.
+
+## Correct permanent solution already merged
+
+1. **PR #92** (`b2b05a3a3dffc66d2226afd6a871b1bb80cc7582`) corrected the acceptance policy and SQL/test semantics. It permits only the exact provider bootstrap row above, while rejecting any unexpected member, grantor, ADMIN/INHERIT/SET combination, or runtime-role membership.
+2. The dedicated migration-login edge remains strictly separate: `binance_publisher_migration_login` → `binance_publisher_migrator`, grantor `neondb_owner`, `ADMIN=false`, `INHERIT=false`, `SET=true`. This is the intended SET-only migration path.
+3. The legacy runtime-grant remediation query was made deterministic: it selects the row granted by `current_user` and explicitly excludes the PostgreSQL bootstrap ADMIN-only signature. This prevents an unordered grantor lookup from selecting or revoking the wrong membership.
+4. PostgreSQL 16 and 18 isolated integration tests passed for the bootstrap membership and remediation behavior. PR #92 passed all seven required branch-protection contexts and merged.
+5. **Post-merge read-only production acceptance `49019869768` passed all three production DSNs**, including the exact expected membership edges, client TLS/identity checks, and runtime ACL boundary. No production role changes, GRANT/REVOKE, migrations, or data writes were needed.
+6. **PR #93** (`4a6516970f1d8a2ae8ccd9938c191e68cc5c1355`) added read-only role-attribute verification. Production acceptance run `49020760458` passed all three DSNs: `binance_publisher_migrator` is NOLOGIN; `binance_publisher_migration_login` is LOGIN; both are non-superuser and have CREATEDB, CREATEROLE, REPLICATION and BYPASSRLS disabled.
+
+## Required operational disposition
+
+- **Do not** run `REVOKE binance_publisher_migrator FROM neondb_owner` to remove the expected bootstrap row. A normal owner-issued REVOKE cannot remove a row owned by the bootstrap grantor; repeating it is ineffective and can create confusion.
+- **Do not** `DROP ROLE binance_publisher_migrator`; it owns production objects and is required by the migration topology.
+- **Do not** open a Neon Support request to remove this exact expected bootstrap row. No provider removal is required for this corrected state.
+- Keep the production acceptance validator strict: allow only the exact bootstrap tuple and the exact migration-login SET-only tuple; fail closed on every other membership or elevated role attribute.
+- This correction closes the previously misclassified **migration-role membership acceptance blocker** for the verified production role boundary. It does **not** make the whole project production-ready. Backup RPO/AGE restore/RTO/B2 retention, Render operational acceptance, Cloudflare production scheduler/lock proof, remaining module/live-provider acceptance and release gates remain separate.
+- Production publishing, CMS ingestion and media recovery must remain disabled until all mandatory production gates pass.
+
+**Evidence boundary:** The PR merge and run IDs above are historical verified evidence from 2026-12-13, not a fresh 2026-12-16 database query. No new production DB operation was performed for this documentation correction.
+
+---
+
 # 2026-12-12 governance update — AI-only review and merge policy approved
 
 - Project owner approved `AI-CRMP-001_AI_ONLY_CODE_REVIEW_AND_MERGE_POLICY.md`. ChatGPT is authorized to perform exact-head technical reviews and execute PR merges after all required CI, security, mergeability, and conversation-resolution gates pass. Third-party human approval is no longer required; this supersedes earlier handoff text requiring independent human review.
