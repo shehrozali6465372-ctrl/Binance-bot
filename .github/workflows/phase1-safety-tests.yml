@@ -106,6 +106,16 @@ jobs:
           tests.test_onchain_quarantine_keyset_postgres
           tests.test_onchain_provider_quota_postgres
           tests.test_onchain_provider_request_rate_postgres
+      - name: Verify production-like logical restore role topology
+        shell: bash
+        run: |
+          set -euo pipefail
+          container_id="$(docker ps -q --filter 'publish=5432' | head -n 1)"
+          if [ -z "$container_id" ]; then
+            echo "isolated PostgreSQL service container was not found"
+            exit 1
+          fi
+          bash tests/integration/production_like_restore_role_topology.sh "$container_id"
       - name: Start Neon-style PostgreSQL bootstrap superuser container
         run: |
           set -euo pipefail
