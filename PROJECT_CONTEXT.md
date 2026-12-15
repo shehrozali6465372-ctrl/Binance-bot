@@ -10492,3 +10492,11 @@ A fresh read-only PostgreSQL catalog/privilege inspection was run against the au
 The production importer role matches `scripts/production/announcement_importer_prod_runtime_grants.sql` and `announcement-worker/migrations/001_runtime_role_grants.sql` for the inspected table-level permission boundary. No active importer permission escalation was found. The legacy NOLOGIN principal's retained read-only ACL is noted for a future explicit least-privilege cleanup review, but does not justify a live role change.
 
 No passwords, DSNs, signing keys or secret values were read. No role/grant changes, migration, deployment, CMS ingestion, or publication were performed. CMS service remains health-only/ingestion-disabled; production verdict remains NO-GO.
+
+## 2026-12-15 — backup freshness monitor aligned to approved RPO
+
+- The previous freshness monitor defaulted to 36 hours, despite the approved RPO being <=1 hour. A successful 36-hour check could therefore report PASS while the actual RPO was breached by more than a day.
+- Added a regression test proving the default accepts a 59-minute-old archive and rejects a 61-minute-old archive. The test first failed against the 36-hour implementation, then passed after changing the default to 1 hour.
+- Updated `scripts/check_backup_freshness.py` default threshold and the scheduled workflow step label to the 1-hour RPO target. Explicit custom thresholds remain supported for tests/callers.
+- Focused backup freshness and workflow-health suites: 43/43 PASS; `git diff --check` PASS.
+- Important expected operational result: the daily backup schedule (`03:30 UTC`) is not capable of sustaining a one-hour RPO. Until backup cadence/PITR is separately approved and implemented, scheduled freshness checks will correctly fail and should surface the RPO breach instead of a false green. This PR does not change backup cadence, retention, B2 data, credentials, or any production service.

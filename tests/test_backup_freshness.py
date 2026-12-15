@@ -21,6 +21,13 @@ class BackupFreshnessTests(unittest.TestCase):
         self.assertEqual(result["name"], "binance_publisher_production-20261206T091650Z.dump.age")
         self.assertEqual(result["age_seconds"], 600)
 
+    def test_default_freshness_window_matches_one_hour_rpo(self):
+        fresh = [self.item("binance_publisher_production-20261206T110100Z.dump.age", self.now - timedelta(minutes=59))]
+        stale = [self.item("binance_publisher_production-20261206T105900Z.dump.age", self.now - timedelta(minutes=61))]
+        self.assertEqual(evaluate_inventory(fresh, now=self.now)["age_seconds"], 59 * 60)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            evaluate_inventory(stale, now=self.now)
+
     def test_rejects_empty_inventory(self):
         with self.assertRaisesRegex(ValueError, "no encrypted production backups"):
             evaluate_inventory([], now=self.now)
@@ -60,6 +67,7 @@ class BackupFreshnessWorkflowTests(unittest.TestCase):
         self.assertIn("B2_APPLICATION_KEY_ID:", workflow)
         self.assertIn("B2_APPLICATION_KEY:", workflow)
         self.assertIn("python scripts/check_backup_freshness.py", workflow)
+        self.assertIn("1-hour RPO target", workflow)
         self.assertNotIn("BACKUP_POSTGRES_DSN:", workflow)
 
 

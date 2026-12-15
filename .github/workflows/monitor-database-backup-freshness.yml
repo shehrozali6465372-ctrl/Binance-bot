@@ -47,7 +47,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends rclone
 
-      - name: Fail if latest encrypted production backup is older than 36 hours
+      - name: Fail if latest encrypted production backup is older than the 1-hour RPO target
         env:
           B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
           B2_PREFIX: postgres/daily

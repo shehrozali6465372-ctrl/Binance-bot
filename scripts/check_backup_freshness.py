@@ -26,7 +26,7 @@ def evaluate_inventory(
     items: list[dict[str, Any]],
     *,
     now: datetime | None = None,
-    max_age_hours: int = 36,
+    max_age_hours: int = 1,
     allowed_clock_skew_seconds: int = 300,
 ) -> dict[str, Any]:
     """Return the newest encrypted production backup or fail closed."""
