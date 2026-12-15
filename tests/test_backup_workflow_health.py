@@ -726,3 +726,17 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
     def test_workflow_registry_includes_watchdog_with_eight_hour_freshness_limit(self):
         from scripts.check_backup_workflow_health import WORKFLOWS
         self.assertEqual(WORKFLOWS["backup-workflow-health-alert.yml"], 8)
+
+
+class RenderCronEmptyInventoryRegressionTests(unittest.TestCase):
+    def test_empty_render_cron_event_inventory_is_not_reported_healthy(self):
+        from scripts.check_backup_workflow_health import summarize_render_cron_events
+
+        result = summarize_render_cron_events(
+            [], now=datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+        )
+
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["completed_count"], 0)
+        self.assertIsNone(result["latest_completed_at"])
+        self.assertEqual(result["missed_run_status"], "NOT_EVALUATED_NO_APPROVED_GRACE")
