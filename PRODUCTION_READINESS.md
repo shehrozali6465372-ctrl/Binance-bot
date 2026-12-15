@@ -749,3 +749,10 @@ Read-only verification against the authoritative Neon production database (backu
 - `binance_announcement_worker` and the production importer have no `public` schema CREATE privilege. Existing grants match the intended CMS importer read-only contract.
 
 No active CMS importer privilege escalation was found. This is a role/ACL audit only, not proof of live CMS ingestion or always-on worker acceptance. No production writes, grants, revokes, credentials, deployments, ingestion or publication occurred. CMS ingestion remains disabled and overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## 2026-12-15 — backup freshness monitor RPO correction (pending review)
+
+- The monitor previously passed backups up to 36 hours old, which contradicted the approved RPO <=1 hour. The code default and workflow step description are changed to enforce the one-hour RPO target.
+- Regression test: a 59-minute-old backup passes; a 61-minute-old backup fails. The new test was observed failing before the implementation change and passing afterward.
+- Focused backup freshness and backup-workflow health tests: 43/43 PASS.
+- The daily backup still runs once per day at 03:30 UTC. Therefore the monitor will correctly alert on RPO breach until a separate approved higher-frequency backup/PITR design is implemented. This change does not itself achieve RPO <=1h and does not change backup cadence, retention, credentials, B2 objects, or deployed services.
