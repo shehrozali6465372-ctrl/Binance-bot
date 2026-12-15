@@ -10529,3 +10529,13 @@ Official references reviewed 2026-12-15:
 - Neon plans/history/snapshot limits: https://neon.com/docs/introduction/plans
 - Neon history window: https://neon.com/docs/postgres/backup-restore/history-window
 - Neon branch protection and limitations: https://neon.com/docs/manage/branches
+
+## 2026-12-15 — B2 backup bucket retention/Object Lock live audit
+
+- PR #134 merged: added `.github/workflows/manual-audit-b2-bucket-config.yml` and `scripts/audit_b2_bucket_config.py`. It is manual-only, restricted to the default branch, uses `contents: read`, and calls only B2 Native API authorization plus `b2_list_buckets` for the configured bucket. It does not mutate bucket/object settings or data.
+- TDD: four script tests first failed because the module was absent; after implementation the new five-test suite passed. Focused backup/freshness/watchdog/Render monitoring suite passed 76/76; compileall and `git diff --check` passed. All required PR #134 CI checks passed; `run-agent` was skipped by policy.
+- Live run `49532905823` authenticated to B2 and found the configured bucket, but failed closed because the existing backup application key does not include `readBucketRetentions`. Actual bucket `fileLockConfiguration` and `lifecycleRules` are consequently **UNVERIFIED**; do not interpret the missing permission as Object Lock being disabled.
+- Existing key was not changed. To complete the audit, add a separate bucket-restricted read-only B2 key with only the required `listBuckets` and `readBucketRetentions` capabilities, then wire it to dedicated audit secrets and rerun. Do not add write capabilities to the backup key.
+- The backup script's `rclone delete --min-age 14d` plus `RCLONE_B2_HARD_DELETE=true` is application-level cleanup; it does not establish server-side lifecycle or Object Lock retention. No B2 object was deleted or changed.
+- Official API contracts: `b2_list_buckets` returns lifecycle rules and exposes Object Lock settings only with `readBucketRetentions`; `b2_authorize_account` returns the application's allowed capabilities. https://www.backblaze.com/apidocs/b2-list-buckets and https://www.backblaze.com/apidocs/b2-authorize-account.
+- No production DB/config/deployment change occurred. Keep all publishing, CMS ingestion and media recovery flags disabled; overall verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
