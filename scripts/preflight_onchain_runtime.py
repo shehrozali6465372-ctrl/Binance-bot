@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -22,6 +23,7 @@ from layer1.onchain_providers import (
     _max_provider_response_bytes_from_env,
 )
 from layer1.onchain_receipt_config import load_onchain_receipt_config_from_env
+from layer1.onchain_event_manifest_config import load_onchain_event_manifest_trust_config_from_env
 
 
 _REQUIRED_SETTINGS = (
@@ -39,6 +41,181 @@ _REQUIRED_SETTINGS = (
     "ONCHAIN_RECEIPT_ACTIVE_KEY_ID",
     "ONCHAIN_RECEIPT_TRUSTED_KEY_IDS",
 )
+
+
+_EVENT_MANIFEST_TRUST_SETTINGS = (
+    "ONCHAIN_EVENT_MANIFEST_PUBLIC_KEYS_JSON",
+    "ONCHAIN_EVENT_MANIFEST_TRUSTED_KEY_IDS",
+    "ONCHAIN_EVENT_MANIFEST_AUTHORITY_ID",
+)
+_B2_EVIDENCE_REQUIRED_SETTINGS = (
+    "B2_EVIDENCE_S3_ENDPOINT",
+    "B2_EVIDENCE_BUCKET",
+    "B2_EVIDENCE_KEY_ID",
+    "B2_EVIDENCE_AGE_RECIPIENT",
+    "B2_EVIDENCE_AGE_IDENTITY_FILE",
+    "B2_EVIDENCE_RETENTION_DAYS",
+    "B2_EVIDENCE_RETENTION_MODE",
+    "B2_EVIDENCE_APPLICATION_KEY_ID",
+    "B2_EVIDENCE_APPLICATION_KEY",
+)
+
+
+def _audit_event_manifest_and_capture_config(source, checks, errors) -> None:
+    """Validate optional event-manifest trust and all config gates when capture is enabled.
+
+    This is constructor/configuration-only: no signer IPC, filesystem read,
+    B2 request, provider call, or database connection is performed.
+    """
+    capture_raw = str(source.get("ONCHAIN_EVIDENCE_CAPTURE_ENABLED", "false")).strip().lower()
+    if capture_raw not in {"true", "false"}:
+        checks["ONCHAIN_EVIDENCE_CAPTURE_ENABLED"] = "INVALID"
+        errors["ONCHAIN_EVIDENCE_CAPTURE_ENABLED"] = "INVALID_BOOLEAN_TOGGLE"
+        capture_enabled = False
+    else:
+        capture_enabled = capture_raw == "true"
+        checks["ONCHAIN_EVIDENCE_CAPTURE_ENABLED"] = "PASS" if capture_enabled else "NOT_REQUIRED"
+
+    try:
+        trust_config = load_onchain_event_manifest_trust_config_from_env(source)
+    except (TypeError, ValueError):
+        trust_config = None
+        checks["ONCHAIN_EVENT_MANIFEST_TRUST_CONFIG"] = "INVALID"
+        errors["ONCHAIN_EVENT_MANIFEST_TRUST_CONFIG"] = "INVALID_OR_INCOMPLETE_TRUST_CONFIGURATION"
+        for name in _EVENT_MANIFEST_TRUST_SETTINGS:
+            checks[name] = "INVALID" if str(source.get(name, "")).strip() else (
+                "NOT_CONFIGURED" if capture_enabled else "NOT_REQUIRED"
+            )
+    else:
+        trust_present = bool(
+            trust_config.public_keys and trust_config.trusted_key_ids and trust_config.authority_id
+        )
+        if capture_enabled and not trust_present:
+            checks["ONCHAIN_EVENT_MANIFEST_TRUST_CONFIG"] = "NOT_CONFIGURED"
+            for name in _EVENT_MANIFEST_TRUST_SETTINGS:
+                checks[name] = "NOT_CONFIGURED"
+        else:
+            checks["ONCHAIN_EVENT_MANIFEST_TRUST_CONFIG"] = "PASS" if trust_present else "NOT_REQUIRED"
+            for name in _EVENT_MANIFEST_TRUST_SETTINGS:
+                checks[name] = "PASS" if str(source.get(name, "")).strip() else "NOT_REQUIRED"
+
+    if not capture_enabled:
+        checks["B2_EVIDENCE_CAPTURE_CONFIG"] = "NOT_REQUIRED"
+        checks["ONCHAIN_EVENT_MANIFEST_SIGNER_CONFIG"] = "NOT_REQUIRED"
+        return
+
+    b2_missing = []
+    for name in _B2_EVIDENCE_REQUIRED_SETTINGS:
+        if str(source.get(name, "")).strip():
+            checks[name] = "PRESENT"
+        else:
+            checks[name] = "NOT_CONFIGURED"
+            b2_missing.append(name)
+    b2_invalid = False
+    if not b2_missing:
+        endpoint = str(source.get("B2_EVIDENCE_S3_ENDPOINT", "")).strip().rstrip("/")
+        key_id = str(source.get("B2_EVIDENCE_KEY_ID", "")).strip()
+        recipient = str(source.get("B2_EVIDENCE_AGE_RECIPIENT", "")).strip()
+        retention_raw = str(source.get("B2_EVIDENCE_RETENTION_DAYS", "")).strip()
+        mode = str(source.get("B2_EVIDENCE_RETENTION_MODE", "")).strip().upper()
+        restore_raw = str(source.get("B2_EVIDENCE_AGE_RESTORE_IDENTITIES_JSON", "{}")).strip()
+        try:
+            retention_days = int(retention_raw)
+        except (TypeError, ValueError):
+            retention_days = 0
+        restore_invalid = len(restore_raw.encode("utf-8")) > 65536
+        restore_identities = None
+        if not restore_invalid:
+            def reject_duplicate_restore_ids(pairs):
+                result = {}
+                for restore_key_id, restore_path in pairs:
+                    if restore_key_id in result:
+                        raise ValueError("duplicate restore key ID")
+                    result[restore_key_id] = restore_path
+                return result
+            try:
+                restore_identities = json.loads(restore_raw, object_pairs_hook=reject_duplicate_restore_ids)
+            except (TypeError, ValueError):
+                restore_invalid = True
+        if not restore_invalid:
+            restore_invalid = (
+                not isinstance(restore_identities, dict)
+                or len(restore_identities) > 32
+                or any(
+                    not isinstance(restore_key_id, str)
+                    or re.fullmatch(r"[A-Za-z0-9._-]{1,64}", restore_key_id) is None
+                    or restore_key_id == key_id
+                    or not isinstance(restore_path, str)
+                    or not restore_path.strip()
+                    for restore_key_id, restore_path in restore_identities.items()
+                )
+            )
+        if (re.fullmatch(r"https://s3\.[a-z0-9-]+\.backblazeb2\.com", endpoint) is None
+                or re.fullmatch(r"[A-Za-z0-9._-]{1,64}", key_id) is None
+                or not recipient.startswith("age1") or len(recipient) < 30
+                or re.fullmatch(r"[1-9][0-9]{0,4}", retention_raw) is None
+                or not 1 <= retention_days <= 3000
+                or mode not in {"GOVERNANCE", "COMPLIANCE"}
+                or restore_invalid):
+            b2_invalid = True
+            errors["B2_EVIDENCE_CAPTURE_CONFIG"] = "INVALID_ENDPOINT_KEY_RECIPIENT_RETENTION_OR_RESTORE_KEY_SHAPE"
+    if b2_missing:
+        checks["B2_EVIDENCE_CAPTURE_CONFIG"] = "NOT_CONFIGURED"
+    elif b2_invalid:
+        checks["B2_EVIDENCE_CAPTURE_CONFIG"] = "INVALID"
+    else:
+        checks["B2_EVIDENCE_CAPTURE_CONFIG"] = "PASS"
+
+    signer_required = ["ONCHAIN_EVENT_MANIFEST_KEY_ID", "ONCHAIN_EVENT_MANIFEST_AUTHORITY_ID"]
+    on_render = (str(source.get("RENDER", "")).strip().lower() == "true"
+                 or bool(str(source.get("RENDER_SERVICE_ID", "")).strip()))
+    if on_render:
+        signer_required.extend((
+            "ONCHAIN_EVENT_MANIFEST_SIGNER_HOST",
+            "ONCHAIN_EVENT_MANIFEST_SIGNER_PORT",
+            "ONCHAIN_EVENT_MANIFEST_SIGNER_CA_FILE",
+            "ONCHAIN_EVENT_MANIFEST_SIGNER_CLIENT_CERT_FILE",
+            "ONCHAIN_EVENT_MANIFEST_SIGNER_CLIENT_KEY_FILE",
+        ))
+    else:
+        signer_required.append("ONCHAIN_EVENT_MANIFEST_SIGNER_SOCKET")
+    signer_missing = []
+    for name in signer_required:
+        if str(source.get(name, "")).strip():
+            checks[name] = "PRESENT"
+        else:
+            checks[name] = "NOT_CONFIGURED"
+            signer_missing.append(name)
+    signer_invalid = False
+    if not signer_missing and trust_config is not None:
+        key_id = str(source.get("ONCHAIN_EVENT_MANIFEST_KEY_ID", "")).strip()
+        authority_id = str(source.get("ONCHAIN_EVENT_MANIFEST_AUTHORITY_ID", "")).strip()
+        if (key_id not in trust_config.public_keys
+                or authority_id != trust_config.authority_id):
+            signer_invalid = True
+            errors["ONCHAIN_EVENT_MANIFEST_SIGNER_CONFIG"] = "SIGNER_IDENTITY_NOT_IN_TRUSTED_PUBLIC_KEY_CONFIG"
+        elif on_render:
+            host = str(source.get("ONCHAIN_EVENT_MANIFEST_SIGNER_HOST", "")).strip()
+            port_raw = str(source.get("ONCHAIN_EVENT_MANIFEST_SIGNER_PORT", "")).strip()
+            try:
+                port = int(port_raw)
+            except (TypeError, ValueError):
+                port = 0
+            if (not host or any(char.isspace() for char in host)
+                    or not 1 <= port <= 65535):
+                signer_invalid = True
+                errors["ONCHAIN_EVENT_MANIFEST_SIGNER_CONFIG"] = "INVALID_MTLS_HOST_OR_PORT"
+        else:
+            socket_path = str(source.get("ONCHAIN_EVENT_MANIFEST_SIGNER_SOCKET", "")).strip()
+            if not socket_path.startswith("/") or len(socket_path) > 100:
+                signer_invalid = True
+                errors["ONCHAIN_EVENT_MANIFEST_SIGNER_CONFIG"] = "INVALID_UNIX_SOCKET_PATH"
+    if signer_missing or trust_config is None or not trust_config.public_keys:
+        checks["ONCHAIN_EVENT_MANIFEST_SIGNER_CONFIG"] = "NOT_CONFIGURED"
+    elif signer_invalid:
+        checks["ONCHAIN_EVENT_MANIFEST_SIGNER_CONFIG"] = "INVALID"
+    else:
+        checks["ONCHAIN_EVENT_MANIFEST_SIGNER_CONFIG"] = "PASS"
 
 
 def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) -> dict:
@@ -178,6 +355,8 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
             "PASS" if config.trusted_key_ids else "NOT_CONFIGURED"
         )
 
+    _audit_event_manifest_and_capture_config(source, checks, errors)
+
     missing = [name for name, status in checks.items() if status == "NOT_CONFIGURED"]
     blocking = [name for name, status in checks.items() if status not in {"PASS", "PRESENT", "NOT_REQUIRED"}]
     return {
@@ -196,6 +375,7 @@ def audit_onchain_runtime_config(environ: Optional[Mapping[str, str]] = None) ->
             "Checks only the current process environment; does not inspect Render or GitHub secret stores.",
             "Does not load .env files or print secret values, endpoint paths, or key IDs.",
             "Does not prove production runtime composition, network egress, key custody, or owner policy approval.",
+            "Evidence-capture checks validate environment shape only; they do not stat identity/certificate files, contact the signer, or verify B2 bucket versioning/Object Lock.",
             "Does not compare aggregation thresholds with the live verified-mapping inventory; exact coverage is enforced by runtime construction.",
             "The aggregation scratch-byte limit is per run and does not establish a host-wide concurrent-process disk quota or low-disk alert.",
             "Does not contact providers or databases and does not activate Module 9.",

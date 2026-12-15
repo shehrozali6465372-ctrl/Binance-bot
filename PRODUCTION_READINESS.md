@@ -677,3 +677,10 @@ This section preserves the useful account/service evidence from the prior PR #94
 - `main.py` supplies `factors=None` and `policy=None`; the evaluator returns `DEFER`. Raw caller-supplied numeric factor mappings cannot authorize `PROCEED` even when a policy object is passed: registry-bound immutable factor provenance is still required.
 - `validate_persistable_opportunity_decision_state()` rejects persisted `PROCEED` until evaluator-issued authenticated proof exists; SQLite/PostgreSQL store validation rejects caller-forged positive decisions. Tests cover tampering and forged decisions.
 - Proposal remains NOT APPROVED FOR RUNTIME and has no numeric weights/thresholds. Missing: production factor provider, exact ClaimRegistry-bound evaluator, semantic duplicate/causal assessment, historical point-in-time dataset, independent labels, out-of-time calibration, owner policy sign-off and shadow-mode acceptance. Preserve DEFER; do not guess weights or enable a positive decision path.
+
+### 2026-12-15 — Module 9 preflight false-pass hardening
+
+- Fixed a preflight gap: it now validates `ONCHAIN_EVIDENCE_CAPTURE_ENABLED`, rejects partial event-manifest trust configuration, and when capture is enabled requires correctly shaped B2 evidence-store and isolated signer configuration (local Unix socket or Render mTLS). It validates signer key/authority IDs against trusted public keys and rejects duplicate/invalid B2 restore key IDs.
+- TDD tests cover partial trust config, enabled capture with missing B2/signer settings, valid local-signer/B2 configuration, invalid toggle and duplicate restore identities. Full suite: **2,165 tests, 108 skipped, 0 failures/errors**; compileall and diff check PASS.
+- Current remote-shell preflight is BLOCKED with 12 missing settings. This only inspects the shell environment, not Render/GitHub stores. No provider/database calls or writes occurred. Evidence capture remains off. Preflight does not validate filesystem permissions, signer connectivity or B2 Object Lock/versioning.
+- Module 9 production runtime, owner-approved mapping/budgets and live acceptance remain OPEN; no activation authorized.

@@ -53,6 +53,98 @@ class OnChainRuntimePreflightTests(unittest.TestCase):
         self.assertNotIn("test-token", repr(report))
         self.assertNotIn(TEST_KEY.hex(), repr(report))
 
+    def test_partial_event_manifest_trust_configuration_is_reported_invalid(self):
+        env = {
+            **VALID_ENV,
+            "ONCHAIN_EVENT_MANIFEST_PUBLIC_KEYS_JSON": "{}",
+        }
+        report = audit_onchain_runtime_config(env)
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["ONCHAIN_EVENT_MANIFEST_TRUST_CONFIG"], "INVALID")
+        self.assertIn("ONCHAIN_EVENT_MANIFEST_TRUST_CONFIG", report["blocking_settings"])
+        self.assertNotIn("{}", repr(report))
+
+    def test_enabled_evidence_capture_requires_b2_and_isolated_signer_configuration(self):
+        report = audit_onchain_runtime_config({
+            **VALID_ENV,
+            "ONCHAIN_EVIDENCE_CAPTURE_ENABLED": "true",
+        })
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["ONCHAIN_EVIDENCE_CAPTURE_ENABLED"], "PASS")
+        self.assertEqual(report["checks"]["B2_EVIDENCE_CAPTURE_CONFIG"], "NOT_CONFIGURED")
+        self.assertEqual(report["checks"]["ONCHAIN_EVENT_MANIFEST_SIGNER_CONFIG"], "NOT_CONFIGURED")
+        self.assertIn("B2_EVIDENCE_APPLICATION_KEY", report["missing_settings"])
+        self.assertIn("ONCHAIN_EVENT_MANIFEST_PUBLIC_KEYS_JSON", report["missing_settings"])
+        self.assertNotIn("test_alchemy_key", repr(report))
+
+    def test_valid_evidence_capture_configuration_is_never_reported_as_activated(self):
+        import base64
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        public_der = Ed25519PrivateKey.generate().public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        env = {
+            **VALID_ENV,
+            "ONCHAIN_EVIDENCE_CAPTURE_ENABLED": "true",
+            "ONCHAIN_EVENT_MANIFEST_PUBLIC_KEYS_JSON": json.dumps({
+                "manifest-v1": base64.b64encode(public_der).decode("ascii"),
+            }),
+            "ONCHAIN_EVENT_MANIFEST_TRUSTED_KEY_IDS": "manifest-v1",
+            "ONCHAIN_EVENT_MANIFEST_AUTHORITY_ID": "authority-v1",
+            "ONCHAIN_EVENT_MANIFEST_KEY_ID": "manifest-v1",
+            "ONCHAIN_EVENT_MANIFEST_SIGNER_SOCKET": "/run/onchain-signer.sock",
+            "B2_EVIDENCE_S3_ENDPOINT": "https://s3.us-west-004.backblazeb2.com",
+            "B2_EVIDENCE_BUCKET": "test-evidence-bucket",
+            "B2_EVIDENCE_KEY_ID": "b2-key-v1",
+            "B2_EVIDENCE_AGE_RECIPIENT": "age1" + "a" * 30,
+            "B2_EVIDENCE_AGE_IDENTITY_FILE": "/run/secrets/age-identity",
+            "B2_EVIDENCE_RETENTION_DAYS": "30",
+            "B2_EVIDENCE_RETENTION_MODE": "COMPLIANCE",
+            "B2_EVIDENCE_APPLICATION_KEY_ID": "test-b2-id",
+            "B2_EVIDENCE_APPLICATION_KEY": "test-b2-secret",
+        }
+        report = audit_onchain_runtime_config(env)
+        self.assertEqual(report["status"], "CONFIGURED_BUT_NOT_ACTIVATED")
+        self.assertEqual(report["checks"]["B2_EVIDENCE_CAPTURE_CONFIG"], "PASS")
+        self.assertEqual(report["checks"]["ONCHAIN_EVENT_MANIFEST_SIGNER_CONFIG"], "PASS")
+        self.assertEqual(report["runtime_activation"], "NOT_VERIFIED")
+        self.assertEqual(report["side_effects"], {
+            "provider_calls": 0, "database_connections": 0, "writes": 0,
+        })
+        self.assertNotIn("test-b2-secret", repr(report))
+        self.assertNotIn("age1", repr(report))
+
+    def test_enabled_evidence_capture_rejects_duplicate_restore_identity_ids(self):
+        report = audit_onchain_runtime_config({
+            **VALID_ENV,
+            "ONCHAIN_EVIDENCE_CAPTURE_ENABLED": "true",
+            "B2_EVIDENCE_S3_ENDPOINT": "https://s3.us-west-004.backblazeb2.com",
+            "B2_EVIDENCE_BUCKET": "test-evidence-bucket",
+            "B2_EVIDENCE_KEY_ID": "active-key-v1",
+            "B2_EVIDENCE_AGE_RECIPIENT": "age1" + "a" * 30,
+            "B2_EVIDENCE_AGE_IDENTITY_FILE": "/run/secrets/age-identity",
+            "B2_EVIDENCE_AGE_RESTORE_IDENTITIES_JSON": '{"old-key":"/old/a","old-key":"/old/b"}',
+            "B2_EVIDENCE_RETENTION_DAYS": "30",
+            "B2_EVIDENCE_RETENTION_MODE": "COMPLIANCE",
+            "B2_EVIDENCE_APPLICATION_KEY_ID": "test-b2-id",
+            "B2_EVIDENCE_APPLICATION_KEY": "test-b2-secret",
+        })
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["B2_EVIDENCE_CAPTURE_CONFIG"], "INVALID")
+        self.assertNotIn("/old/a", repr(report))
+        self.assertNotIn("test-b2-secret", repr(report))
+
+    def test_invalid_evidence_capture_toggle_blocks_preflight(self):
+        report = audit_onchain_runtime_config({
+            **VALID_ENV,
+            "ONCHAIN_EVIDENCE_CAPTURE_ENABLED": "sometimes",
+        })
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["checks"]["ONCHAIN_EVIDENCE_CAPTURE_ENABLED"], "INVALID")
+
     def test_missing_or_invalid_database_target_identity_blocks_runtime_preflight(self):
         missing = dict(VALID_ENV); missing.pop("ONCHAIN_EXPECTED_DATABASE_HOST")
         report = audit_onchain_runtime_config(missing)
