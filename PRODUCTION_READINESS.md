@@ -815,7 +815,7 @@ No active CMS importer privilege escalation was found. This is a role/ACL audit 
 
 ### Current continuation checkpoint — 2026-12-15
 
-- Current main SHA: `d314f368a061f35d1e9e926f88e82e4a99fa1d62`. PRs #137, #139, #141 and #142 merged after required CI checks passed; `run-agent` was skipped under repository policy. Superseded PRs #136, #138 and #140 were closed. No open PRs remain.
+- Current main SHA: `d314f368a061f35d1e9e926f88e82e4a99fa1d62`. PRs #137, #139, #141 and #142 merged after required CI checks passed; `run-agent` was skipped under repository policy. Superseded PRs #136, #138 and #140 were closed. No other PRs were open at the time of inventory; this checkpoint is tracked separately in PR #143.
 - Current CMS Render branch divergence: **794 behind / 2 ahead** of main (branch SHA `4ee119dae58a965ff8bbf8fb15dca0697405af17`). `announcement-worker/src`, `package.json` and `package-lock.json` remain byte-identical to current main. Workflow/migration/test differences remain; Render auto-deploy is ON, so do not change the service branch or push to it without an approved deployment plan.
 - GitHub secret-name inventory confirms dedicated B2 audit secrets `B2_AUDIT_APPLICATION_KEY_ID` and `B2_AUDIT_APPLICATION_KEY` are not present; only existing backup-key names are present. Values were not read. Actual B2 Object Lock/default retention/lifecycle remain **UNVERIFIED**.
 - Focused tests `test_backup_freshness`, `test_backup_workflow_health`, and `test_audit_b2_bucket_config`: **48/48 PASS**. A later full-suite attempt in the older worktree stalled without a final result and was terminated; it is not a pass. The previously completed mainline full suite remains 2,158 tests / 108 skipped / 0 failures.
