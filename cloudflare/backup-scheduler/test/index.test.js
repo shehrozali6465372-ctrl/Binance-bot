@@ -111,8 +111,22 @@ test("dispatches fallback only when the scheduled backup is absent after grace",
   assert.equal(calls.length, 2);
   assert.match(calls[0].url, /actions\/workflows\/441503108\/runs\?branch=main/);
   assert.match(calls[1].url, /actions\/workflows\/441503108\/dispatches$/);
-  assert.deepEqual(JSON.parse(calls[1].init.body), { ref: "main" });
+  assert.deepEqual(JSON.parse(calls[1].init.body), { ref: "main", inputs: { recovery_run: true, recovery_slot_utc: "2026-12-08T03:30:00Z" } });
   assert.equal(calls[1].init.headers.Authorization, "Bearer test-token");
+});
+
+test("fallback dispatch includes the explicit recovery slot contract required by the daily backup workflow", async () => {
+  let dispatchPayload;
+  const fetchImpl = async (_url, init = {}) => {
+    if (init.method === "POST") {
+      dispatchPayload = JSON.parse(init.body);
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+  const result = await runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl });
+  assert.equal(result.action, "dispatched");
+  assert.deepEqual(dispatchPayload, { ref: "main", inputs: { recovery_run: true, recovery_slot_utc: "2026-12-08T03:30:00Z" } });
 });
 
 test("does not dispatch the same slot twice while an accepted dispatch is not yet visible", async () => {
