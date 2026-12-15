@@ -111,6 +111,7 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     slot_date = current.strftime("%Y%m%d")
     marker_name = f"backup-complete-{slot_date}.txt"
+    recovery_dispatch = os.environ.get("BACKUP_RECOVERY_DISPATCH", "false").strip().lower() == "true"
     env = os.environ.copy()
     env.update({
         "RCLONE_CONFIG_B2_TYPE": "b2",
@@ -126,7 +127,7 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         ["rclone", "lsf", remote_dir, "--files-only", "--include", marker_name],
         check=True, env=env, capture_output=True, text=True,
     ).stdout.splitlines()
-    if marker_name in {line.strip() for line in marker_listing}:
+    if marker_name in {line.strip() for line in marker_listing} and not recovery_dispatch:
         existing_filename = subprocess.run(
             ["rclone", "cat", marker_remote], check=True, env=env,
             capture_output=True, text=True,

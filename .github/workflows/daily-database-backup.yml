@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "30 3 * * *"
   workflow_dispatch:
+    inputs:
+      recovery_run:
+        description: Bypass same-day completion marker for an explicitly authorized recovery backup
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,4 +60,5 @@ jobs:
           B2_PREFIX: postgres/daily
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          BACKUP_RECOVERY_DISPATCH: ${{ inputs.recovery_run }}
         run: python scripts/backup_postgres_to_b2.py
