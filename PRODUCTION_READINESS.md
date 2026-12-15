@@ -781,3 +781,12 @@ No active CMS importer privilege escalation was found. This is a role/ACL audit 
 - Backblaze documents that `b2_list_buckets` returns `lifecycleRules`; Object Lock details require `readBucketRetentions`. Sources: https://www.backblaze.com/apidocs/b2-list-buckets and https://www.backblaze.com/apidocs/b2-authorize-account.
 - The backup script still invokes `rclone delete --min-age 14d` with hard-delete enabled. This is application-level cleanup, not proof of B2 lifecycle or Object Lock policy. No B2 object was deleted or changed during this audit.
 - Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. All activation flags remain disabled.
+
+### Backup freshness and watchdog availability — live evidence 2026-12-15
+
+- Scheduled backup run `49378501864` succeeded but started at `2026-12-14T19:55:44Z` despite workflow cron `30 3 * * *`; the verified encrypted object was uploaded at `19:56:04Z`. This observed scheduler delay must be included in cadence/RPO calculations.
+- Freshness run `49528734833` failed at `2026-12-15T11:23:52Z` because the newest B2 object was about **15.45 hours old**, versus the 1-hour target. This confirms the RPO breach remains live.
+- Manual watchdog run `49532145717` dispatched freshness recovery for the missed `2026-12-15T06:07Z` slot; the recovery failed due to stale backup data. The watchdog successfully sent 3 alert emails.
+- The watchdog also alerted that its own latest scheduled run was older than its 8-hour health limit (last observed scheduled run `49366649044`, `2026-12-14T18:58:08Z`). Its own missed scheduled slots can only be detected when a later watchdog run executes or an operator manually dispatches it. **No independent external watchdog has been proven.**
+- Required architecture decision: add an independent external scheduler/monitor for GitHub Actions watchdog availability, with an independently delivered alert. Do not change backup cadence or provision paid services without explicit approval.
+- No backup dispatch, B2 mutation, retention change, Neon change, production DB write, or deployment was performed during this audit. RPO<=1h and watchdog availability remain **OPEN**; production remains **NO-GO**.
