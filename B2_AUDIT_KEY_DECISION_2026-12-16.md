@@ -179,3 +179,33 @@ Official Backblaze references:
 4. Complete a full recovery drill proving RTO <= 4 hours, including application cutover rehearsal and integrity checks.
 5. Verify independently delivered alert receipt/acknowledgement and scheduler reliability.
 6. Keep production publishing, CMS ingestion, media recovery and production DB changes disabled until every gate passes and the user explicitly approves.
+
+
+## Implementation-level retention compatibility review — 2026-12-16
+
+Reviewed default-branch source files (read-only):
+
+- `scripts/backup_postgres_to_b2.py` at `e6adc25c7b32c22395e1ecc60858b212ebf92edf`
+- `.github/workflows/daily-database-backup.yml` at `f5d911b9abc712c5d8e8d1873e444a6c99fb1eee`
+- `BACKBLAZE_BACKUP_SETUP.md` at `219662fb2cf3abd1ff207d121263441ae5ce8b90`
+
+### Existing operational cleanup behavior
+
+The backup runner sets `RCLONE_B2_HARD_DELETE=true`, uploads the uniquely timestamped encrypted archive, performs remote verification, then runs `rclone delete --min-age 14d` on the `postgres/daily` prefix. This is active application-level hard-delete behavior and is independent of B2 lifecycle rules. It intentionally removes current backup objects older than 14 days after a successful upload. The per-day completion marker is also under the same prefix and cleanup scope.
+
+### Consequence for an immutable design
+
+Do not point the existing cleanup-enabled backup runner at an Object-Lock-enabled bucket with a retention duration that overlaps the 14-day cleanup. Locked objects cannot be deleted/modified before retention expiry; the cleanup command would encounter retention failures. Do not assume rclone will safely skip and report all locked files without testing. Do not grant the routine backup key `bypassGovernance` or `writeFileRetentions` to work around this conflict.
+
+### Safer candidate architecture (proposal only; no implementation)
+
+1. Keep `binance-w2e-db-backups-2026` as the operational 14-day bucket and preserve its current upload/verify/cleanup behavior.
+2. If immutable protection is required, create a **separate** private bucket dedicated to immutable recovery copies. Enable Object Lock and set an explicitly approved default retention policy before any production backup is sent there.
+3. Use a separate restricted upload credential for the immutable bucket; never reuse the Master Key. Do not grant governance bypass. Configure bucket-level Object Lock/default retention through a controlled administrator setup step, not from the routine application runner.
+4. Add a separate manual-only proof workflow first, operating only on a synthetic disposable archive. Verify upload, file retention metadata, attempted deletion rejection, restore/decryption, and post-expiry deletion behavior without touching real production backups.
+5. Only after the proof passes, consider a separately reviewed production immutable-copy workflow. It must not invoke the 14-day hard-delete cleanup against the immutable bucket and must have its own object naming, marker/concurrency, restore credential, lifecycle and cost controls.
+6. Do not choose a retention duration yet. It requires owner decision after calculating storage growth, backup size, upload frequency, restore needs, and the required immutable recovery window. Current backup cadence is daily and cannot meet the approved RPO <= 1 hour regardless of Object Lock.
+
+### No-change verification
+
+This was a source/documentation review only. No code, workflow, GitHub secret/variable, B2 bucket, key, object, database, Render service, or deployment was changed. No workflow was dispatched. Production remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
