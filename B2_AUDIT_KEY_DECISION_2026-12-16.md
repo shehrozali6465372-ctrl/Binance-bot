@@ -2,46 +2,71 @@
 
 ## Decision recorded
 
-The user selected **Option 1: reuse the existing `binance-w2e-restore-readonly` Backblaze B2 Application Key for a limited, read-only audit attempt**. Do not create a new key at this stage.
+The user initially selected **Option 1: reuse the existing `binance-w2e-restore-readonly` Backblaze B2 Application Key for a limited, read-only audit attempt**. Subsequently, the user authorized a local-only Master Application Key workflow for B2 audit authorization, provided the credential stays in a local environment file with restrictive permissions. The Master Key must not be placed in GitHub Actions or repository secrets.
 
 ## Security constraints
 
-- Do not use the Backblaze Master Application Key in GitHub Actions, repository secrets, or the audit workflow.
+- Master Application Key may be used only from the authorized local device for the narrowly scoped B2 authorization/audit task.
+- Do not place the Master Key in GitHub Actions, repository secrets, source control, chat, logs, or workflow output.
 - Do not modify, delete, regenerate, or replace the existing backup key (`binance-w2e-backup`) or restore key (`binance-w2e-restore-readonly`).
-- Do not expose or request either key's secret value in chat, logs, commits, or workflow output.
+- Do not expose or request any key's secret value in chat, logs, commits, or workflow output.
 - No B2 bucket configuration, object, retention, lifecycle, or backup data may be modified by this audit.
+- Any newly created credential, if technically supported and explicitly needed, must be least-privilege and audit-only. Do not broaden permissions or weaken audit checks merely to obtain a green result.
 
-## GitHub secret mapping
+## Local environment file — inspected 2026-12-16
 
-If not already present, the user will add these repository Actions secrets directly in GitHub:
+The authorized remote device was online and the following existing file was located:
 
-- `B2_AUDIT_APPLICATION_KEY_ID`: Key ID of the existing `binance-w2e-restore-readonly` key.
-- `B2_AUDIT_APPLICATION_KEY`: Application Key secret belonging to that same key.
+- Path: `/root/.config/binance-b2-audit.env`
+- Owner: `root:root`
+- Mode: `600`
+- Size: 107 bytes
+- Variables present by name only: `B2_APPLICATION_KEY_ID`, `B2_APPLICATION_KEY`
+- No secret values were displayed, copied into logs, or committed.
+- The repository's conventional `.env`, `.env.local`, and `.env.production` files were absent at the inspected paths. The dedicated config file above is the current local credential source.
 
-These are dedicated audit-workflow secret names. They must not replace or overwrite the backup workflow secrets `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY`.
+The file contains a Unicode left-to-right mark (U+200E) before the second variable name and on a blank line. The file was not modified. A one-off in-memory parser safely ignored that formatting character for the authorization test.
+
+### Authorization test result
+
+A direct read-only Backblaze B2 authorization request was made using the two values from the local file, without printing either value.
+
+- Environment-file parsing after in-memory normalization: **VALID**
+- B2 authorization: **FAILED**
+- HTTP status: **401**
+- B2 error code: `bad_auth_token`
+- Account identity and granted capabilities: **NOT VERIFIED**
+- No bucket listing, bucket configuration read, key creation, key rotation, key revocation, or bucket mutation was performed.
+
+The 401 response does not establish the exact cause. Possible causes include a mismatched key ID/key pair, an invalid or revoked key, or an issue with the stored credential text. Do not guess which cause applies. Do not repeatedly retry credentials without a reason. The next safe step is for the user to verify the key ID and corresponding Application Key in Backblaze Console, then update the local file themselves if necessary; never request the secret in chat.
+
+## Previous GitHub audit workflow design
+
+The repository's manual audit workflow uses these dedicated Actions secret names:
+
+- `B2_AUDIT_APPLICATION_KEY_ID`
+- `B2_AUDIT_APPLICATION_KEY`
+
+These names are intended for a restricted audit credential only. They must not be populated with the Master Application Key. They must not replace or overwrite the backup workflow secrets `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY`.
 
 Target bucket remains the repository variable `B2_BUCKET_NAME`, expected to identify `binance-w2e-db-backups-2026`.
 
-## Expected limitation — fail closed
-
-The existing restore key's displayed capabilities include read/list capabilities such as `listBuckets`, `listFiles`, `readFiles`, and other bucket-read permissions. The screenshot did not show `readBucketRetentions`.
-
-The current `scripts/audit_b2_bucket_config.py` explicitly requires both `listBuckets` and `readBucketRetentions`. Therefore, if the restore key lacks `readBucketRetentions`, the manual workflow `.github/workflows/manual-audit-b2-bucket-config.yml` is expected to authenticate/check capabilities and then fail closed with Object Lock retention reported as **UNVERIFIED**. This is an expected permission limitation, not evidence that Object Lock is disabled.
-
-Do not weaken the script's capability check or report retention/Object Lock as verified without a successful API response.
+The audit script explicitly requires both `listBuckets` and `readBucketRetentions`. If the selected restricted key lacks `readBucketRetentions`, the audit must fail closed and retention/Object Lock remains **UNVERIFIED**. This is not evidence that Object Lock is disabled. Do not weaken the capability check.
 
 ## Workflow execution status
 
-At the time this decision was recorded:
-- Workflow source and audit script were inspected on the repository default branch.
-- The user had selected reuse of the existing restore key.
-- The two `B2_AUDIT_*` GitHub secrets had not yet been confirmed as configured.
-- The manual audit workflow had not yet been run with this key.
-- Audit result remains **PENDING / UNVERIFIED** until the user adds the secrets and the workflow run is inspected.
+- The manual GitHub audit workflow has not been dispatched as part of this local Master Key authorization attempt.
+- The previous restore-key audit attempt remains pending until GitHub secret configuration and workflow execution are separately confirmed.
+- Current local Master Key authorization test failed with `401 bad_auth_token`; no capabilities have been established.
+- B2 audit and Object Lock retention status remain **UNVERIFIED**.
 
 ## Next action
 
-After the user confirms the two secrets are saved in GitHub, manually dispatch `manual-audit-b2-bucket-config.yml` from the default branch. Inspect the run result and logs without exposing secret values. Preserve fail-closed behavior. If `readBucketRetentions` is missing, record that specific blocker and leave Object Lock retention unverified.
+1. User verifies in Backblaze Console that the local file's key ID and Application Key belong to the same active Master Application Key.
+2. If correction is needed, user updates the local file directly, preserving mode `600`; never send the value through chat.
+3. Re-run one local authorization test that reports only success/failure and non-secret capability metadata.
+4. Only after successful authorization, inspect the minimum required bucket-read capabilities and perform the read-only audit.
+5. If a restricted audit key can be created safely, use that key for any GitHub Actions workflow; never put the Master Key in GitHub Secrets.
 
 ## Production safety
 
