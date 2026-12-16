@@ -1,4 +1,7 @@
 from pathlib import Path
+import os
+import subprocess
+import sys
 import unittest
 
 
@@ -34,6 +37,16 @@ class ProductionSchemaPostflightWorkflowTests(unittest.TestCase):
         self.assertNotIn("ALTER TABLE", source)
         self.assertNotIn("CREATE INDEX", source)
         self.assertNotIn("DROP TABLE", source)
+
+    def test_direct_script_execution_uses_local_import_fallback(self):
+        env = os.environ.copy()
+        env.pop("POSTGRES_DSN", None)
+        result = subprocess.run(
+            [sys.executable, "scripts/audit_postgres_schema_postflight.py"],
+            capture_output=True, text=True, env=env, timeout=10,
+        )
+        self.assertNotIn("No module named 'scripts'", result.stderr)
+        self.assertIn("required production PostgreSQL DSN is missing", result.stderr)
 
 
 if __name__ == "__main__":

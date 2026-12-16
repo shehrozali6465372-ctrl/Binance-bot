@@ -164,8 +164,14 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--postgres-dsn", default=os.environ.get("POSTGRES_DSN", ""))
     args = parser.parse_args(argv)
-    from scripts.audit_onchain_postgres_roles import open_postgres_readonly
-    from scripts.production_db_connection_acceptance import validate_dsn_metadata
+    try:
+        from scripts.audit_onchain_postgres_roles import open_postgres_readonly
+        from scripts.production_db_connection_acceptance import validate_dsn_metadata
+    except ModuleNotFoundError as exc:
+        if exc.name != "scripts":
+            raise
+        from audit_onchain_postgres_roles import open_postgres_readonly
+        from production_db_connection_acceptance import validate_dsn_metadata
     metadata = validate_dsn_metadata("POSTGRES_DSN", args.postgres_dsn)
     contract = collect_schema_contract()
     connection = open_postgres_readonly(args.postgres_dsn)
