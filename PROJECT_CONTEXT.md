@@ -10643,3 +10643,43 @@ Official references reviewed 2026-12-15:
 Owner-approved single-slot recovery for `2026-12-15T03:30:00Z` was executed from trusted `main` SHA `d660fe60f32c9c3f6aa411e9e80d2d891cb92e95`. Daily backup workflow run `49655179104` succeeded and uploaded encrypted archive `binance_publisher_production-20261215T214600Z.dump.age` to private B2 bucket `binance-w2e-db-backups-2026/postgres/daily`; `rclone check` reported zero differences and one matching file. Follow-up freshness run `49655507957` passed with object timestamp `2026-12-15T21:46:25.766Z` and age `0.02` hours. Workflow links: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/49655179104 and https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/49655507957.
 
 This was a one-time dispatch only. `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, `BINANCE_BACKUP_ENABLED=true`; `BACKUP_AUTO_RECOVERY_ENABLED` remains absent. No CMS ingestion, publication, media recovery, production DB write/migration, secret change, deployment or backup cadence change occurred. The backup script's configured `rclone delete --min-age 14d` cleanup command also ran; logs did not enumerate deletions, so do not assert whether any object was removed. `rclone check` proves encrypted remote-upload equality, not AGE decryption or restore correctness. AGE decryption, disposable database restore, application recovery and measured <=4h RTO remain open. Daily cadence still cannot meet <=1h RPO; the fresh object is temporary relief, not RPO acceptance. B2 Object Lock/default retention/lifecycle remains unverified. Overall production verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## 2026-12-17 — authoritative Neon CLI production identity, PITR sample and ledger acceptance
+
+This checkpoint supersedes conflicting older target-candidate and role-membership statements for the live Neon CLI production account/project. Historical records remain for audit history; do not apply their target IDs or role diagnosis to the current live target without re-verification.
+
+### Authoritative production account and project — verified by remote CLI
+
+- The owner clarified that the Neon CLI identity authorized in the Remote Desktop Commander environment is the production account. On remote device `c710055c-862c-4d39-8eee-c66ecadd8c9d`, `neon me` returned authenticated login `shehrozali6465371`, OAuth profile `DEFAULT`; no token or secret was printed.
+- `neon projects list` for that authenticated CLI identity returned exactly one visible project: `Binance-bot-production-only`, project ID `billowing-wildflower-89660878`, region `aws-ap-southeast-1`. `neon projects get` verified PostgreSQL 18 and 6-hour history retention. This is the authoritative project for this continuation. Older documentation naming `withered-cherry-74978567` / PostgreSQL 16 is stale for the currently authorized production CLI identity.
+- `neon branches list` verified default branch `production`, branch ID `br-damp-bird-bi3ouq70`. The configured production endpoint `ep-aged-breeze-bi2hrvmm` belongs to that branch in the same project.
+- The project inventory previously reported public connections enabled, no IP allowlist entries, and branch protection disabled. These are security-hardening findings, not permission to change project settings. Keep them open until an owner-approved network-access and branch-protection plan is implemented and re-read.
+- Do not substitute another Neon organization/project or the historical PG16 target. Do not perform production migrations, role grants/revokes, project-setting changes or deployment without the specific required authorization and preflight.
+
+### Production connection acceptance and migration ledger — hosted read-only verification
+
+- GitHub Actions production DB connection acceptance run `49919123344` completed the read-only checks against the configured production endpoint. Runtime DSNs passed TLS `verify-full`, channel binding `require`, endpoint/database identity, role separation and ACL/ownership checks. The publisher runtime identity was `binance_publisher_app` on database `binance_publisher_production`; the public relation inventory contained 64 relations and the audit reported zero privilege/ownership violations.
+- The live endpoint did **not** reproduce the older claim that `binance_publisher_owner` is a member of `binance_publisher_migrator` with `cloud_admin` as grantor. The only observed provider-owned `cloud_admin` membership edge was the `neondb_owner` bootstrap/admin edge. Do not revoke or alter that provider-managed edge. The older membership blocker diagnosis belongs to a different/older target state and is superseded for this endpoint; continue to re-check exact memberships before any future role remediation.
+- PR #156 merged to `main` as `931c67419da93183c261eb471fb3713bd8ad4bb7`. It adds manual-only read-only workflow `.github/workflows/production-migration-ledger-audit.yml`, regression coverage, and the `PGSSLROOTCERT` system-CA fallback in the PostgreSQL role audit helper while retaining strict TLS verification.
+- Production migration ledger audit run `49921076294` passed: 28 source migration files compared with 28 ledger entries; missing applied entries 0; orphaned ledger entries 0; checksum mismatches 0; duplicate versions none. This verifies migration-ledger consistency only. It does not prove all post-migration schema invariants, nor does it apply migrations. No production migration was run.
+
+### Disposable PITR sample — useful evidence, not final RPO acceptance
+
+- Using the same authenticated production CLI account, a disposable branch `pitr-rpo-acceptance-20261217` (`br-mute-heart-biytm5xz`) was created from the production default branch with requested parent timestamp `2026-12-16T22:28:00Z`, read-only compute, and automatic expiry `2026-12-17T01:00:00Z`.
+- Neon API branch metadata returned `parent_timestamp=2026-12-16T22:24:12Z` and `parent_lsn=0/2C8A578`. The returned parent timestamp is 3 minutes 48 seconds earlier than the requested time, within a one-hour interval for this sample. The branch reached `ready`.
+- A read-only connection to that disposable branch, using the system CA bundle and `sslmode=verify-full`, returned database `binance_publisher_production`, role `binance_publisher_app`, `transaction_read_only=on`, PostgreSQL `18.7`, and `pg_is_in_recovery=true`. An initial attempt without a configured root certificate failed safely; repeating with `PGSSLROOTCERT=/etc/ssl/certs/ca-certificates.crt` passed. No production data or schema was written.
+- Important limitation: this was a single timestamp/metadata/connection sample. A deterministic pre-existing data marker was not compared, no end-to-end restore-content correctness was asserted, and this does not establish continuous RPO <= 1 hour. Keep the PITR/RPO gate **PARTIALLY EVIDENCED / NOT ACCEPTED** until a controlled marker-based restore and a repeatable operational recovery-point measurement pass.
+- The disposable branch has an automatic expiry timestamp. Do not delete or reset unrelated historical rehearsal branches.
+
+### Current status and continuation order
+
+1. Complete a deterministic marker-based disposable PITR restore test and record requested timestamp, returned parent timestamp/LSN, marker state and recovery-point error. Establish the operational RPO, not just the provider retention window.
+2. Complete encrypted backup AGE decryption and disposable PostgreSQL restore; validate roles/ACLs and application-level recovery; measure RTO <= 4 hours.
+3. Complete production schema postflight beyond the 28/28 migration-ledger comparison.
+4. Complete B2 least-privilege read-only audit-key provisioning and read back actual bucket Object Lock/default retention/lifecycle.
+5. Close the backup freshness design gap and independent production watchdog/alert-delivery gap; do not enable `BACKUP_AUTO_RECOVERY_ENABLED` without separate explicit owner approval.
+6. Provision and verify the Render media monitor's dedicated least-privilege read-only DB target and exact allowlists. Keep media recovery disabled until its separate gates pass.
+7. Resolve CMS branch/ingress rollout and rollback contract; finish all provider, publication authorization and operational acceptance gates.
+
+**Production verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.** Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`. The successful read-only connection, ledger audit and PITR sample do not authorize publishing, CMS ingestion, production migrations, role changes, project-setting changes or deployment.
