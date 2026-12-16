@@ -890,3 +890,29 @@ No production database, Neon plan/branch, Render setting/deployment, secret valu
 - **Integrity/recoverability boundary:** AGE decryption with the recovery identity and an actual restore rehearsal into a newly approved disposable target were not performed. Therefore encrypted upload equality and freshness pass, but full archive decryptability, database restorability, application recovery and measured RTO are still unproven.
 - **Retention side effect:** the existing backup script invokes `rclone delete --min-age 14d` as part of its upload workflow. The one-time recovery therefore also executed the configured cleanup command; run output did not enumerate any deleted objects. Actual B2 Object Lock/default retention/lifecycle remains unverified and must not be inferred from this script-level cleanup.
 - This one-time recovery temporarily refreshed the archive but does not solve the approved `RPO <=1 hour`: the normal backup cadence remains daily at `03:30 UTC`. A separate approved higher-frequency backup/PITR architecture and acceptance evidence are still required. Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## 2026-12-17 — current production blocker reconciliation (latest checkpoint)
+
+**Disposition: PARTIAL / NOT PRODUCTION-READY / NO-GO.** This checkpoint supersedes earlier assumptions that B2 audit authentication or Neon PITR timestamp selection had been accepted.
+
+| Gate | Current status | Evidence / closure condition |
+|---|---|---|
+| Neon provider-granted role membership | OPEN / provider action | `binance_publisher_owner` membership in `binance_publisher_migrator` is grantor-owned by `cloud_admin`; authorized Neon administrator must revoke only that exact grant and we must verify its absence. |
+| Neon PITR / RPO <= 1 hour | UNPROVEN | Two disposable timestamp restore probes returned the same `parent_timestamp` (`2026-12-16T14:51:58Z`) despite different requested parent timestamps. Verify documented timestamp/LSN semantics and run a controlled data-marker rehearsal. |
+| B2 audit credential | NOT ACCEPTED | Local B2 auth succeeded, but capability list included broad delete/write/admin capabilities. Replace with bucket-scoped read-only key. |
+| B2 Object Lock / default retention / lifecycle | UNVERIFIED | Retention API attempt failed HTTP 400 `bad_request`; no authoritative bucket configuration readback was obtained. |
+| Backup freshness / cadence | PARTIAL | One owner-approved backup for `2026-12-15T03:30:00Z` and its freshness check passed; daily cadence does not guarantee <=1h RPO. |
+| Backup decrypt / restore / measured RTO <=4h | OPEN | Encrypted object equality is not decryption or restore evidence. Perform isolated decrypt, database/ACL restore, application recovery and timed RTO rehearsal. |
+| Independent backup watchdog | OPEN | GitHub Actions cannot independently attest its own scheduler; production Cloudflare Worker/Cron is absent. Staging Worker is not production monitoring. |
+| Automatic missed-slot recovery | DISABLED BY DEFAULT | `BACKUP_AUTO_RECOVERY_ENABLED` remains absent. Do not enable without explicit owner authorization. |
+| Render media-monitor DB target | BLOCKED | `POSTGRES_DSN`, `POSTGRES_ALLOWED_HOST`, `POSTGRES_ALLOWED_DATABASE` were absent in last verified service inventory; Cron logs said monitoring skipped. Require dedicated least-privilege reader. |
+| Render CMS rollout / ingress | OPEN | CMS service was auto-deploy ON, tracking feature branch, ingress `0.0.0.0/0`; require approved branch/rollback and intended-ingress plan before changes. |
+| Live provider/publication/module acceptance | OPEN | Remaining end-to-end provider, authorization, retry/recovery and release gates are not all accepted. |
+
+### Safety invariants
+
+- Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`.
+- No production migration, production role change, CMS ingestion, media recovery, publishing, or deployment is authorized by this checkpoint.
+- Preserve the existing root checkout and all worktrees. Continue in isolated worktrees only.
+- Do not call the B2 audit successful until the dedicated read-only key and bucket retention readback pass. Do not call PITR/RPO accepted until a controlled timestamp/LSN/data-marker rehearsal proves the recovery point.
+- Do not treat a fresh one-time backup, successful disabled-path Cron, passing CI, or successful provider authentication as production readiness.
