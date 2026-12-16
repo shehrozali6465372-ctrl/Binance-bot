@@ -10643,3 +10643,38 @@ Official references reviewed 2026-12-15:
 Owner-approved single-slot recovery for `2026-12-15T03:30:00Z` was executed from trusted `main` SHA `d660fe60f32c9c3f6aa411e9e80d2d891cb92e95`. Daily backup workflow run `49655179104` succeeded and uploaded encrypted archive `binance_publisher_production-20261215T214600Z.dump.age` to private B2 bucket `binance-w2e-db-backups-2026/postgres/daily`; `rclone check` reported zero differences and one matching file. Follow-up freshness run `49655507957` passed with object timestamp `2026-12-15T21:46:25.766Z` and age `0.02` hours. Workflow links: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/49655179104 and https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/49655507957.
 
 This was a one-time dispatch only. `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, `BINANCE_BACKUP_ENABLED=true`; `BACKUP_AUTO_RECOVERY_ENABLED` remains absent. No CMS ingestion, publication, media recovery, production DB write/migration, secret change, deployment or backup cadence change occurred. The backup script's configured `rclone delete --min-age 14d` cleanup command also ran; logs did not enumerate deletions, so do not assert whether any object was removed. `rclone check` proves encrypted remote-upload equality, not AGE decryption or restore correctness. AGE decryption, disposable database restore, application recovery and measured <=4h RTO remain open. Daily cadence still cannot meet <=1h RPO; the fresh object is temporary relief, not RPO acceptance. B2 Object Lock/default retention/lifecycle remains unverified. Overall production verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## 2026-12-16 — authoritative production blocker register and RPO continuation
+
+The following eight blockers are the active production-readiness register, transcribed from the owner-provided continuation screenshot. Status is **OPEN** unless explicitly changed by later evidence:
+
+| # | Production blocker | Status | Acceptance evidence required |
+|---|---|---|---|
+| 1 | RPO <= 1 hour | OPEN | Continuously available recovery points no older than 1 hour, plus measured recovery-point age under failure conditions; daily B2 logical dumps alone do not qualify. |
+| 2 | RTO <= 4 hours | OPEN | Timed end-to-end restore, application/ACL recovery and service validation completed within 4 hours. |
+| 3 | Automatic snapshots | OPEN | Supported and affordable automated snapshot schedule with verified retention and successful scheduled snapshot evidence. |
+| 4 | B2 Object Lock / retention | OPEN | Read-only audit of Object Lock/default retention and lifecycle, followed by a safe immutable-retention design that does not conflict with operational cleanup. |
+| 5 | Render monitoring | OPEN | Live read-only production DB monitoring with dedicated least-privilege DSN, explicit host/database allowlists, and healthy run evidence. |
+| 6 | Cloudflare production watchdog | OPEN | Production Worker, Cron, secrets/permissions, durable idempotency and alerting verified end-to-end; staging deployment is not production evidence. |
+| 7 | CMS production availability | OPEN | Supported always-on service tier, reconciled deploy branch, health/ingress policy and controlled ingestion acceptance. |
+| 8 | Full production restore drill | OPEN | Encrypted archive decrypt, isolated restore, ACL/runtime/application recovery, data-integrity validation and measured RTO. |
+
+### Blocker #1 — RPO <= 1 hour: verified constraints and current result
+
+- Neon CLI v9.19.2 is authenticated on the authorized remote device. The target project is `billowing-wildflower-89660878` (`Binance-bot-production-only`), plan `free_v3`, PostgreSQL 18, region `aws-ap-southeast-1`.
+- Read-only project inspection reports Neon PITR/history retention `21,600 seconds` (6 hours), with a 1 GiB branch logical-size limit. These are separate limits; do not describe the 1 GiB branch logical-size limit as a WAL/PITR cap.
+- Neon project history is continuous PITR rather than a manually generated hourly snapshot. A 6-hour PITR window can in principle provide a recovery point within a 1-hour RPO, but only while the provider's retained history remains available and the recovery workflow is validated. This does not prove RPO acceptance for this production workload.
+- Existing B2 `pg_dump` schedule remains daily at 03:30 UTC. The independent freshness workflow checks <=1-hour age but has previously failed on stale archives; monitoring a breached RPO does not fix it. Do not change the backup cadence or auto-dispatch gate without explicit owner approval.
+- Neon automatic snapshot schedule inspection returned an empty list. Current plan is Free; no plan upgrade is authorized. Do not attempt paid-only scheduled snapshot features or increase spend.
+- A short-lived, no-compute Neon child branch named `rpo-1h-proof-20261216-170958` was created from the production branch with a TTL expiry at `2026-12-16T18:09:58Z`, solely to inspect the CLI's PITR parent-time result. Neon returned `parent_timestamp=2026-12-16T14:51:58Z`, which did not match the requested timestamp (`2026-12-16T16:14:58Z`). This is a failed/invalid proof attempt, not evidence of a successful one-hour recovery point. It must not be used for RPO acceptance. Confirm it has expired or delete only this exact temporary branch after verification. Production root branch and database were not modified.
+- Therefore blocker #1 remains **OPEN**. A correct PITR point-selection and restore rehearsal is still required, including explicit timestamp/LSN verification against the Neon API response and a measured recovery-point age. Also quantify whether the Free-plan history constraint can preserve the required one-hour history under actual WAL generation. If it cannot, present a costed alternative; do not silently upgrade.
+- Current production branch protection is reported false. Neon branch protection is paid-plan-only per prior official documentation review; the owner has chosen to remain on Free. Do not upgrade the plan or claim branch protection is enabled.
+
+### Continuation safety and repository state
+
+- Latest GitHub `main` observed through remote `git ls-remote` is `e10ff5b9596a935ffd8a9764ae7804ed19c1eb56`; the isolated RPO worktree was created from local `origin/main` at `d660fe60f32c9c3f6aa411e9e80d2d891cb92e95`, which was behind remote main at inspection. Do not base a PR on this stale snapshot; fetch current main and reconcile before code changes.
+- Original `/root/Binance-bot` root worktree remains on `feature/binance-cms-announcement-worker`, 5 commits behind its remote, with pre-existing untracked `.agents/`, `.claude/`, `.codex/`, and `skills-lock.json`. Preserve all of these. Do not reset, clean, switch, or overwrite the root worktree.
+- No production database setting, production root branch, migration, role, secret, B2 retention/object, Render service, Cloudflare production Worker/Cron, CMS ingestion, media recovery or publishing flag was changed during this continuation.
+- Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`; keep `BACKUP_AUTO_RECOVERY_ENABLED` absent/off unless separately authorized.
+- Overall disposition remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. The eight blockers above remain open until each acceptance test has evidence.
