@@ -890,3 +890,26 @@ No production database, Neon plan/branch, Render setting/deployment, secret valu
 - **Integrity/recoverability boundary:** AGE decryption with the recovery identity and an actual restore rehearsal into a newly approved disposable target were not performed. Therefore encrypted upload equality and freshness pass, but full archive decryptability, database restorability, application recovery and measured RTO are still unproven.
 - **Retention side effect:** the existing backup script invokes `rclone delete --min-age 14d` as part of its upload workflow. The one-time recovery therefore also executed the configured cleanup command; run output did not enumerate any deleted objects. Actual B2 Object Lock/default retention/lifecycle remains unverified and must not be inferred from this script-level cleanup.
 - This one-time recovery temporarily refreshed the archive but does not solve the approved `RPO <=1 hour`: the normal backup cadence remains daily at `03:30 UTC`. A separate approved higher-frequency backup/PITR architecture and acceptance evidence are still required. Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## 2026-12-16 — production blocker register (owner screenshot) and RPO investigation
+
+The active acceptance register contains eight open gates:
+
+1. **RPO <= 1 hour — OPEN.** Daily encrypted B2 dumps cannot meet this target. Neon Free currently exposes a 6-hour PITR/history window, but the recovery-point selection and recovery workflow have not yet been proven for this project. The independent one-hour B2 freshness monitor correctly reports stale archives; a failing monitor is not an RPO fix.
+2. **RTO <= 4 hours — OPEN.** No timed end-to-end production-like recovery has proven this.
+3. **Automatic snapshots — OPEN.** Neon snapshot schedule query returned an empty list. Project is on Free; no paid upgrade is authorized.
+4. **B2 Object Lock / retention — OPEN.** Bucket immutability/default retention and lifecycle must be independently audited. Do not enable Object Lock on the operational bucket without reconciling the backup script's `rclone delete --min-age 14d` cleanup.
+5. **Render monitoring — OPEN.** Dedicated read-only DB DSN and approved host/database allowlists remain absent.
+6. **Cloudflare production watchdog — OPEN.** Only staging Worker exists; production Worker/Cron is not deployed/activated.
+7. **CMS production availability — OPEN.** Current Render Free service and stale deployment branch do not establish production availability.
+8. **Full production restore drill — OPEN.** AGE decrypt, isolated DB restore, runtime/ACL/application recovery, data integrity and timed RTO remain unproven.
+
+### RPO investigation evidence and disposition
+
+- Target Neon project: `billowing-wildflower-89660878`, plan `free_v3`, PostgreSQL 18, region `aws-ap-southeast-1`; PITR/history retention `21,600s` (6 hours). Branch logical-size limit is 1 GiB and is not the same metric as PITR history retention.
+- Daily B2 logical dump remains 03:30 UTC. The <=1-hour freshness monitor does not create backups; it detects when the latest archive is too old.
+- A short-lived no-compute child branch `rpo-1h-proof-20261216-170958` was created with TTL expiry `2026-12-16T18:09:58Z` to test Neon CLI timestamp-based branching. Neon reported parent timestamp `2026-12-16T14:51:58Z`, not the requested `2026-12-16T16:14:58Z`. This is an unsuccessful proof attempt and is not RPO acceptance. Confirm automatic expiry or remove only this exact temporary branch; never change/reset the production root.
+- RPO remains OPEN until a correctly selected timestamp/LSN is independently verified and an isolated restore rehearsal measures recovery-point age. Validate Free-plan history behavior against actual WAL generation and 1 GiB limits. If Free cannot sustain one-hour history, present a costed alternative; do not upgrade or increase spend without owner approval.
+- No production root branch, production DB setting, migration, role, secret, backup schedule, B2 object/retention, Render service, Cloudflare production Worker/Cron, CMS ingestion, media recovery or publishing flag was changed during this investigation.
+- Keep publishing, CMS ingestion, media recovery and automatic missed-slot backup dispatch disabled. Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
