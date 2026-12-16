@@ -46,6 +46,7 @@ jobs:
         shell: bash
         env:
           POSTGRES_DSN: ${{ secrets.POSTGRES_DSN }}
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
         run: |
           set +x
           python scripts/audit_postgres_migration_ledger.py --profile production

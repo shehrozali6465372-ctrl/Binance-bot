@@ -9,6 +9,7 @@ class ProductionMigrationLedgerAuditWorkflowTests(unittest.TestCase):
         source = path.read_text()
         self.assertIn('workflow_dispatch:', source)
         self.assertIn('POSTGRES_DSN: ${{ secrets.POSTGRES_DSN }}', source)
+        self.assertIn('PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt', source)
         self.assertIn('scripts/audit_postgres_migration_ledger.py --profile production', source)
         self.assertIn('persist-credentials: false', source)
         self.assertNotIn('--apply', source)
