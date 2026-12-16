@@ -441,7 +441,7 @@ def open_postgres_readonly(dsn: str):
     options = conninfo_to_dict(dsn.strip())
     if options.get("sslmode") != "verify-full":
         raise ValueError("PostgreSQL audit connections require sslmode=verify-full")
-    ca_bundle = options.get("sslrootcert")
+    ca_bundle = options.get("sslrootcert") or os.environ.get("PGSSLROOTCERT")
     if not ca_bundle or not Path(ca_bundle).is_file():
         raise ValueError("PostgreSQL audit connections require an existing sslrootcert CA bundle file")
     connection = psycopg.connect(dsn.strip(), row_factory=dict_row)

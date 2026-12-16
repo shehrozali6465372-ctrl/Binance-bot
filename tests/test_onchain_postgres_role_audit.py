@@ -367,6 +367,31 @@ class OnChainPostgresRoleAuditTests(unittest.TestCase):
                 open_postgres_readonly("postgresql://example.invalid/db?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt")
         self.assertTrue(failed.closed)
 
+    def test_postgres_readonly_connection_uses_pgsslrootcert_when_dsn_omits_ca(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        class Connection:
+            def __init__(self): self.statements = []; self.closed = False
+            def execute(self, statement): self.statements.append(statement)
+            def close(self): self.closed = True
+
+        connection = Connection()
+        fake = types.ModuleType("psycopg")
+        fake.__path__ = []
+        fake.connect = lambda *args, **kwargs: connection
+        rows = types.ModuleType("psycopg.rows")
+        rows.dict_row = object()
+        conninfo = types.ModuleType("psycopg.conninfo")
+        conninfo.conninfo_to_dict = lambda dsn: {"sslmode": "verify-full"}
+        with tempfile.NamedTemporaryFile() as ca_file:
+            with patch.dict(os.environ, {"PGSSLROOTCERT": ca_file.name}):
+                with patch.dict(sys.modules, {"psycopg": fake, "psycopg.rows": rows, "psycopg.conninfo": conninfo}):
+                    self.assertIs(open_postgres_readonly("postgresql://example.invalid/db?sslmode=verify-full"), connection)
+        self.assertEqual(connection.statements, ["SET TRANSACTION READ ONLY"])
+        self.assertFalse(connection.closed)
+
     def test_postgres_readonly_connection_requires_full_tls_and_ca_bundle(self):
         with self.assertRaisesRegex(ValueError, "sslmode=verify-full"):
             open_postgres_readonly("postgresql://example.invalid/db?sslmode=require&sslrootcert=/etc/ssl/certs/ca-certificates.crt")

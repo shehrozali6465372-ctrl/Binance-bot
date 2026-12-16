@@ -1,0 +1,52 @@
+name: Production Migration Ledger Audit (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-migration-ledger-audit
+  cancel-in-progress: false
+
+jobs:
+  audit-production-migration-ledger:
+    name: Compare production ledger with reviewed migration manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Restrict dispatch to the repository default branch
+        shell: bash
+        env:
+          ACTUAL_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACTUAL_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Production migration ledger audit may run only from the repository default branch"
+            exit 2
+          fi
+          echo "Workflow source commit: $GITHUB_SHA"
+
+      - name: Checkout trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PostgreSQL client dependency
+        run: python -m pip install --disable-pip-version-check -r requirements-announcement-importer.txt
+
+      - name: Audit production migration ledger without writes
+        shell: bash
+        env:
+          POSTGRES_DSN: ${{ secrets.POSTGRES_DSN }}
+          PGSSLROOTCERT: /etc/ssl/certs/ca-certificates.crt
+        run: |
+          set +x
+          python scripts/audit_postgres_migration_ledger.py --profile production
