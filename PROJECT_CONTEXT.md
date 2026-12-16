@@ -10643,3 +10643,37 @@ Official references reviewed 2026-12-15:
 Owner-approved single-slot recovery for `2026-12-15T03:30:00Z` was executed from trusted `main` SHA `d660fe60f32c9c3f6aa411e9e80d2d891cb92e95`. Daily backup workflow run `49655179104` succeeded and uploaded encrypted archive `binance_publisher_production-20261215T214600Z.dump.age` to private B2 bucket `binance-w2e-db-backups-2026/postgres/daily`; `rclone check` reported zero differences and one matching file. Follow-up freshness run `49655507957` passed with object timestamp `2026-12-15T21:46:25.766Z` and age `0.02` hours. Workflow links: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/49655179104 and https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/49655507957.
 
 This was a one-time dispatch only. `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, `BINANCE_BACKUP_ENABLED=true`; `BACKUP_AUTO_RECOVERY_ENABLED` remains absent. No CMS ingestion, publication, media recovery, production DB write/migration, secret change, deployment or backup cadence change occurred. The backup script's configured `rclone delete --min-age 14d` cleanup command also ran; logs did not enumerate deletions, so do not assert whether any object was removed. `rclone check` proves encrypted remote-upload equality, not AGE decryption or restore correctness. AGE decryption, disposable database restore, application recovery and measured <=4h RTO remain open. Daily cadence still cannot meet <=1h RPO; the fresh object is temporary relief, not RPO acceptance. B2 Object Lock/default retention/lifecycle remains unverified. Overall production verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## 2026-12-16 — user-requested production blocker register and RPO ≤1-hour investigation
+
+The user supplied a screenshot and requested that its blocker list be recorded in the project context and blocker #1 be fixed. Preserve the following exact eight-item production-readiness register as the current user-requested summary; “Open” means acceptance evidence is not established, not necessarily that implementation is absent:
+
+| Blocker | Status |
+|---|---|
+| RPO ≤ 1 hour | OPEN |
+| RTO ≤ 4 hours | OPEN |
+| Automatic snapshots | OPEN |
+| B2 Object Lock / retention | OPEN |
+| Render monitoring | OPEN |
+| Cloudflare production watchdog | OPEN |
+| CMS production availability | OPEN |
+| Full production restore drill | OPEN |
+
+### RPO ≤1-hour investigation — current verified evidence
+
+- The existing B2 encrypted logical-backup workflow is daily at 03:30 UTC. The separate B2 freshness monitor runs at 06:07, 12:07, 18:07 and 23:07 UTC and enforces a 1-hour maximum object age. This monitor is intentionally fail-closed; a daily archive cannot reliably sustain a one-hour RPO. A successful one-time backup upload/freshness check is temporary relief, not continuous RPO acceptance.
+- The authoritative Neon production-only project observed through the authorized Neon CLI is project `billowing-wildflower-89660878`, PostgreSQL 18, Free plan (`free_v3`), region `aws-ap-southeast-1`. Project `history_retention_seconds=21600` (six hours); branch logical-size limit is 1 GiB (this is not itself the PITR history limit). Production branch is `br-damp-bird-bi3ouq70`.
+- Neon official plan documentation reviewed 2026-12-16 states Free instant-restore/PITR retains up to six hours and is capped at 1 GB of change history; scheduled snapshots are not available on Free. Automated backup schedules are paid-plan functionality. Thus “automatic snapshots” is a separate blocker and must not be conflated with continuous WAL/PITR recovery.
+- PostgreSQL/Neon PITR history is based on WAL change history. A six-hour configured window can theoretically provide a recovery point within the last hour, but configuration alone does not prove that the effective history remains available for a full hour under the 1 GB cap, nor does it prove application-level recovery. Do not describe RPO as fixed until a repeatable, timestamped recovery-point acceptance test demonstrates the required point and monitoring detects loss of that guarantee.
+- A read-only/control-plane rehearsal was initiated without touching the production branch: Neon created no-compute, auto-expiring branch `rpo-1h-proof-20261216-170958` (`br-weathered-haze-bij3go57`) with requested parent timestamp `2026-12-16T16:14:58Z`; it reached READY. The CLI returned `parent_timestamp=2026-12-16T14:51:58Z`, earlier than the requested timestamp. Because the returned timestamp does not match the requested point and its semantics have not yet been reconciled, this rehearsal is **not accepted as proof of ≤1-hour RPO**. Branch has no compute, TTL expiry `2026-12-16T18:09:58Z`; do not extend it or create additional test branches without a reason.
+- No Neon plan upgrade, PITR history-window change, production branch reset/restore, production database setting change, SQL write, migration, B2 upload/delete/retention change, secret read/change, or production activation was performed in this investigation.
+- The owner previously directed that the production-only Neon project remain on the Free plan; no paid upgrade is authorized. Do not attempt to enable scheduled snapshots on Free or incur a plan/usage charge. Do not claim that automatic snapshots fix the one-hour RPO.
+- Immediate next technical gate: resolve why the successful requested-time branch reports an earlier parent timestamp; use Neon-supported read-only time-travel/recovery metadata or a properly isolated no-compute branch test to prove the effective recoverable timestamp. Then implement a recurring, fail-closed RPO monitor that checks actual PITR availability (not only B2 archive age), alerts before the one-hour boundary, and does not create unbounded branches or require production writes. If Free-plan history cap cannot guarantee one hour under observed WAL volume, document that the requirement cannot be met on the current plan and present an owner decision rather than silently upgrading.
+- RPO disposition as of this checkpoint: **OPEN / NOT ACCEPTED**. B2 backup age monitoring remains useful for off-site backup hygiene but does not itself provide the one-hour RPO. RTO ≤4 hours remains independently unproven and requires a timed end-to-end restore/cutover drill.
+- Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, `MEDIA_RECOVERY_ENABLED=false`, and `BACKUP_AUTO_RECOVERY_ENABLED` absent/off. Production verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+Official references reviewed 2026-12-16:
+- Neon plan and snapshot availability: https://neon.com/docs/introduction/plans
+- Neon history-window/PITR limits: https://neon.com/docs/postgres/backup-restore/history-window
+- PostgreSQL continuous WAL archiving/PITR concepts: https://www.postgresql.org/docs/current/continuous-archiving.html
