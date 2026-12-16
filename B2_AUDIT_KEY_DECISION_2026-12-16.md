@@ -209,3 +209,33 @@ Do not point the existing cleanup-enabled backup runner at an Object-Lock-enable
 ### No-change verification
 
 This was a source/documentation review only. No code, workflow, GitHub secret/variable, B2 bucket, key, object, database, Render service, or deployment was changed. No workflow was dispatched. Production remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## Read-only backup inventory and preliminary B2 storage cost baseline — 2026-12-16
+
+A read-only inventory was performed through Backblaze Native API v4 using the local Master Application Key. Only object names, sizes and upload timestamps were read; no object contents were downloaded or changed.
+
+- Bucket: `binance-w2e-db-backups-2026`
+- Prefix: `postgres/daily/`
+- Encrypted backup objects returned: **22**
+- Aggregate encrypted backup bytes: **2,449,363 bytes** (approximately 2.34 MiB)
+- Largest observed backup object in the returned inventory: **162,093 bytes**
+- Inventory pagination: no next page indicated.
+- Inventory includes multiple objects from the same UTC day, so object count is not equivalent to days of retention or successful daily slots.
+
+### Cost interpretation (estimate, not invoice)
+
+Backblaze's current published pay-as-you-go pricing page advertises $6.95/TB-month, first 10 GB storage free, and free egress up to 3x average monthly storage; the transaction pricing page currently advertises free Class A/B/C transactions and the first 2,500 Class D transactions/day free. Object Lock itself has no additional feature surcharge; locked data still incurs ordinary storage charges.
+
+At the current 2.45 MB observed inventory, storage is far below the first 10 GB free allowance, so incremental storage cost for this observed inventory is expected to be $0 under the published allowance. This is not a future immutable-bucket cost quote: a separate bucket, growth, non-backup objects, retention period, region, taxes, account-level aggregate usage and any applicable plan/commitment must be considered. The existing bucket and any separate bucket share account-level storage accounting; do not assume a new bucket gets a separate 10 GB free allowance.
+
+Official pricing references:
+- https://www.backblaze.com/cloud-storage/pricing
+- https://www.backblaze.com/cloud-storage/transaction-pricing
+- https://www.backblaze.com/docs/cloud-storage-object-lock
+
+### Storage-growth limitation
+
+This single inventory is a point-in-time snapshot and does not establish a reliable monthly growth rate or future retained footprint. Need a time series of successful encrypted backup sizes and count per UTC day (including recovery duplicates) before choosing immutable retention or estimating steady-state cost. No retention duration is selected.
+
+No code, workflow, B2 setting, key, object, database, deployment or production service was changed. Production remains NO-GO.
