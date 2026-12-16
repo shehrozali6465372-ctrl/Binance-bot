@@ -92,3 +92,58 @@ A follow-up v4 request was not executed because the remote execution safety laye
 ### Current blocker / required human action
 
 The credential pair is syntactically present but authorization is unverified/failed. User must compare the local key ID and key against the same active Master Application Key pair in the Backblaze Console and correct the local file directly if needed. Do not ask for or display the secret. After user confirms the correction, perform a single read-only authorization test using the currently documented API version before proceeding.
+
+
+## Successful local Master Key authorization and B2 bucket audit — 2026-12-16
+
+After the user corrected the local `B2_APPLICATION_KEY_ID` to match the Master Application Key ID shown in Backblaze Console, the local verification succeeded.
+
+### Authentication and key scope
+
+- Remote Desktop Commander device: online (authorized device).
+- Local env path: `/root/.config/binance-b2-audit.env`.
+- File mode: `600`; owner UID 0.
+- Console Master Application Key ID and local `B2_APPLICATION_KEY_ID`: **MATCH**.
+- B2 Native API v4 `b2_authorize_account`: **SUCCESS**.
+- Account ID returned: present (value intentionally not recorded).
+- Required capabilities: `listBuckets` **YES**; `readBucketRetentions` **YES**.
+- The returned Master Application Key capability set includes broad administrative and mutating capabilities, including key/bucket/file writes and deletes, plus `bypassGovernance`. Therefore, this Master Key must remain local-only and must never be placed in GitHub Actions, repository secrets, the repo, or logs. Use it only for read-only calls in this task.
+
+### Bucket read-only audit
+
+The bucket was selected by exact name and found exactly once:
+
+- Bucket: `binance-w2e-db-backups-2026`
+- Type: `allPrivate`
+- Bucket listing: **SUCCESS**
+- Object Lock settings: authorized to read.
+- `isFileLockEnabled`: **false**
+- Default retention: `mode=null`, `period=null` — no default Object Lock retention configured.
+- Default server-side encryption: authorized to read; `algorithm=AES256`, `mode=SSE-B2`.
+- Lifecycle rule for prefix `postgres/daily/`:
+  - `daysFromUploadingToHiding=14`
+  - `daysFromHidingToDeleting=1`
+  - `daysFromStartingToCancelingUnfinishedLargeFiles=null`
+
+Interpretation: the backup bucket is private and has default SSE-B2 encryption enabled, but Object Lock is disabled and no default retention is configured. The lifecycle policy hides daily PostgreSQL backup objects after 14 days and deletes hidden objects after 1 additional day (subject to B2 lifecycle processing). This policy is a verified configuration fact and may be inconsistent with the project's longer recovery expectations; do not change it without an explicit user-approved retention decision and recovery-policy review.
+
+### Audit limitations / safety
+
+- This audit used only `b2_authorize_account` and `b2_list_buckets` read operations. No B2 mutation API was called.
+- An exploratory `b2_get_bucket` request was attempted but returned 404; the correct documented read path is `b2_list_buckets`, whose bucket response exposes `fileLockConfiguration`, default encryption, and lifecycle rules when capabilities permit.
+- No bucket data, keys, lifecycle rules, encryption, Object Lock, retention, or backup artifacts were modified.
+- Do not enable Object Lock or change lifecycle deletion timing as an unreviewed quick fix. Existing objects cannot be retroactively protected by a bucket setting in all circumstances; require an explicit recovery-policy plan.
+- The previous expectation that the restore key may lack `readBucketRetentions` remains correct for that key; the Master Key authorization success does not change the restore key's capabilities.
+- GitHub workflow audit with a Master Key is prohibited. If GitHub Actions needs verification later, create/use a dedicated restricted audit key with only required read capabilities; do not expose the Master Key.
+
+### Current B2 audit result
+
+**AUTHENTICATION: PASS**  
+**BUCKET IDENTIFICATION: PASS**  
+**RETENTION/OBJECT LOCK READ AUTHORIZATION: PASS**  
+**OBJECT LOCK CONFIGURATION: DISABLED**  
+**DEFAULT RETENTION: NONE**  
+**SSE-B2 DEFAULT ENCRYPTION: ENABLED**  
+**LIFECYCLE CONFIGURATION: VERIFIED; 14-DAY HIDE + 1-DAY HIDDEN-DELETE RULE FOR postgres/daily/**
+
+This result is a successful audit with adverse findings, not a green security posture. B2 backup protection/recovery gate remains **NOT ACCEPTED / NO-GO** until the user-approved retention and lifecycle policy is reconciled with RPO/RTO requirements.
