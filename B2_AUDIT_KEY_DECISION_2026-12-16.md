@@ -71,3 +71,24 @@ The audit script explicitly requires both `listBuckets` and `readBucketRetention
 ## Production safety
 
 This decision does not authorize production publishing, CMS ingestion, database changes, backup-key changes, B2 bucket mutations, or changes to production recovery configuration. The project remains **NO-GO** until all independent production gates pass and the user explicitly approves activation.
+
+
+## Follow-up diagnostics — 2026-12-16
+
+A metadata-only inspection of the local credential file was performed after the first failed authorization:
+
+- File mode remains `600`: **PASS**.
+- `B2_APPLICATION_KEY_ID`: present, 31 characters, ASCII, no leading/trailing whitespace, quotes, or control characters.
+- `B2_APPLICATION_KEY`: present, 26 characters, ASCII, no leading/trailing whitespace, quotes, or control characters.
+- The invisible U+200E marker before the second variable name was handled only in memory; the file itself was not changed.
+- These lengths/format checks do not prove the values are a valid matching Master Application Key pair.
+
+Backblaze's current official `b2_authorize_account` documentation describes the Master Application Key ID and corresponding Application Key as the credential pair. Its 401 `unauthorized` response indicates the ID and/or key is wrong. The first local request was made against the v3 endpoint and returned HTTP 401 with error code `bad_auth_token`; the API-version/error-code discrepancy has not been resolved, so do not over-interpret the exact cause. See:
+- https://www.backblaze.com/apidocs/b2-authorize-account
+- https://www.backblaze.com/apidocs/b2-authorize-account-2
+
+A follow-up v4 request was not executed because the remote execution safety layer blocked that attempt. No additional authorization calls, bucket reads, key operations, or mutations were performed after the initial failure.
+
+### Current blocker / required human action
+
+The credential pair is syntactically present but authorization is unverified/failed. User must compare the local key ID and key against the same active Master Application Key pair in the Backblaze Console and correct the local file directly if needed. Do not ask for or display the secret. After user confirms the correction, perform a single read-only authorization test using the currently documented API version before proceeding.
