@@ -147,3 +147,35 @@ Interpretation: the backup bucket is private and has default SSE-B2 encryption e
 **LIFECYCLE CONFIGURATION: VERIFIED; 14-DAY HIDE + 1-DAY HIDDEN-DELETE RULE FOR postgres/daily/**
 
 This result is a successful audit with adverse findings, not a green security posture. B2 backup protection/recovery gate remains **NOT ACCEPTED / NO-GO** until the user-approved retention and lifecycle policy is reconciled with RPO/RTO requirements.
+
+
+## Recovery-policy reconciliation — follow-up
+
+The main-branch backup setup document independently confirms:
+
+- The 14-day lifecycle rule was deliberately narrowed to `postgres/daily/` with `daysFromUploadingToHiding=14` and `daysFromHidingToDeleting=1`; API read-back previously verified revision 4.
+- This is configuration evidence only; actual aged-object expiry remains unobserved and OPEN.
+- The routine backup script also uses application-level hard-delete cleanup for current daily objects older than 14 days. This is distinct from B2 lifecycle processing.
+- Owner-approved objectives are RPO <= 1 hour and RTO <= 4 hours.
+- Daily B2 backup cadence alone cannot meet RPO <= 1 hour. Verified PITR/WAL continuity or another measured recovery mechanism is required.
+- Automatic missed-slot backup recovery remains disabled unless `BACKUP_AUTO_RECOVERY_ENABLED=true`; do not enable it as a substitute for hourly recovery points.
+
+### Object Lock decision — no mutation authorized or performed
+
+Backblaze's official documentation confirms that Object Lock can be enabled on an existing bucket, but once enabled it cannot be disabled. Default bucket retention applies to files uploaded/copied after the setting is configured; existing objects are not retroactively protected by the default retention setting. A retention period also prevents file changes/deletions until expiry, which can conflict with the current 14-day hard-delete cleanup if the configured lock duration extends beyond that cleanup point.
+
+Therefore, **do not enable Object Lock on the existing operational backup bucket as an immediate fix**. It is a one-way configuration change and could break the current cleanup workflow or change storage retention/cost. First design and test an immutable-backup strategy, preferably a separate dedicated immutable bucket with a documented retention period, explicit lifecycle interaction, and a disposable end-to-end restore/expiry test. Keep the existing operational bucket's configuration unchanged until the user approves the exact retention period, mode, bucket strategy, and cost impact.
+
+Official Backblaze references:
+- Object Lock overview and irreversibility: https://www.backblaze.com/docs/cloud-storage-object-lock
+- Existing-bucket enablement and default retention behavior: https://www.backblaze.com/docs/cloud-storage-enable-object-lock-with-the-native-api
+- Lifecycle behavior: https://www.backblaze.com/docs/cloud-storage-configure-and-manage-lifecycle-rules
+
+### Remaining independently open B2/DR gates
+
+1. Observe a real aged production backup crossing the configured lifecycle threshold; do not delete/overwrite a real backup to manufacture evidence.
+2. Prove the exact operational cleanup behavior and lifecycle expiry behavior independently; don't conflate app hard-delete with B2 lifecycle.
+3. Meet RPO <= 1 hour with verified PITR/WAL or another measured recovery mechanism. Daily B2 alone fails.
+4. Complete a full recovery drill proving RTO <= 4 hours, including application cutover rehearsal and integrity checks.
+5. Verify independently delivered alert receipt/acknowledgement and scheduler reliability.
+6. Keep production publishing, CMS ingestion, media recovery and production DB changes disabled until every gate passes and the user explicitly approves.
