@@ -153,9 +153,9 @@ class BackupWorkflowHealthWorkflowTests(unittest.TestCase):
         self.assertIn("Exact UTC cron slot", workflow)
         self.assertIn("refs/heads/$DEFAULT_BRANCH", workflow)
 
-    def test_watchdog_runs_every_six_hours_and_has_scoped_action_dispatch_permission(self):
+    def test_watchdog_checks_twice_hourly_and_has_scoped_action_dispatch_permission(self):
         workflow = Path(".github/workflows/backup-workflow-health-alert.yml").read_text()
-        self.assertIn('cron: "11 3,9,15,21 * * *"', workflow)
+        self.assertIn('cron: "17,47 * * * *"', workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("actions: write", workflow)
         self.assertIn("contents: read", workflow)
@@ -570,6 +570,7 @@ class BackupWorkflowMainTests(unittest.TestCase):
         }
         with patch.dict("os.environ", env), \
              patch("scripts.check_backup_workflow_health.collect_health", return_value=unhealthy), \
+             patch("scripts.check_backup_workflow_health.recover_missed_hourly_backup", return_value={"state": "not_due", "reason": "recent hourly backup"}), \
              patch("scripts.check_backup_workflow_health.recover_missed_daily_backup", return_value={"state": "not_due", "reason": "no daily slot due"}), \
              patch("scripts.check_backup_workflow_health.recover_missed_freshness_slot", return_value={"state": "not_due", "reason": "no slot due"}), \
              patch("scripts.check_backup_workflow_health.send_alert") as send_alert:
@@ -607,6 +608,7 @@ class BackupWorkflowMainTests(unittest.TestCase):
         }
         with patch.dict("os.environ", env), \
              patch("scripts.check_backup_workflow_health.collect_health", return_value=stale), \
+             patch("scripts.check_backup_workflow_health.recover_missed_hourly_backup", return_value={"state": "not_due", "reason": "recent hourly backup"}), \
              patch("scripts.check_backup_workflow_health.recover_missed_daily_backup", return_value={"state": "not_due", "reason": "no daily slot due"}), \
              patch("scripts.check_backup_workflow_health.recover_missed_freshness_slot", return_value=recovered), \
              patch("scripts.check_backup_workflow_health.collect_render_media_health", return_value=healthy_render), \
@@ -622,6 +624,7 @@ class BackupWorkflowMainTests(unittest.TestCase):
         recovery = {"state": "dispatched", "slot": "2026-12-15T03:30:00Z", "reason": "encrypted backup recovery dispatched"}
         with patch.dict("os.environ", env), \
              patch("scripts.check_backup_workflow_health.collect_health", return_value=daily), \
+             patch("scripts.check_backup_workflow_health.recover_missed_hourly_backup", return_value={"state": "not_due", "reason": "recent hourly backup"}), \
              patch("scripts.check_backup_workflow_health.recover_missed_daily_backup", return_value=recovery), \
              patch("scripts.check_backup_workflow_health.recover_missed_freshness_slot", return_value={"state": "not_due", "reason": "no freshness slot due"}), \
              patch("scripts.check_backup_workflow_health.send_alert") as send_alert:
@@ -647,6 +650,7 @@ class BackupWorkflowMainTests(unittest.TestCase):
         }
         with patch.dict("os.environ", env), \
              patch("scripts.check_backup_workflow_health.collect_health", return_value=unhealthy), \
+             patch("scripts.check_backup_workflow_health.recover_missed_hourly_backup", return_value={"state": "not_due", "reason": "recent hourly backup"}), \
              patch("scripts.check_backup_workflow_health.recover_missed_daily_backup", return_value={"state": "not_due", "reason": "no daily slot due"}), \
              patch("scripts.check_backup_workflow_health.recover_missed_freshness_slot", return_value={"state": "not_due", "reason": "no slot due"}), \
              patch("scripts.check_backup_workflow_health.send_alert", side_effect=RuntimeError("SMTP unavailable")):
@@ -731,6 +735,110 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
     def test_workflow_registry_includes_watchdog_with_eight_hour_freshness_limit(self):
         from scripts.check_backup_workflow_health import WORKFLOWS
         self.assertEqual(WORKFLOWS["backup-workflow-health-alert.yml"], 8)
+
+
+    def test_stale_hourly_backup_dispatches_one_encrypted_recovery(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+        workflows = {"workflows": [{"id": 42, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}]}
+        scheduled = {"workflow_runs": [{**{"created_at": "2026-12-17T10:37:00Z", "status": "completed", "conclusion": "success", "html_url": "https://example.test/old"}, "event": "schedule"}]}
+        dispatched = {"workflow_runs": []}
+        posts = []
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return workflows
+            if "/42/runs?" in url:
+                return {"workflow_runs": scheduled["workflow_runs"] + dispatched["workflow_runs"]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        def fake_post(url, token, payload):
+            posts.append((url, payload))
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post", side_effect=fake_post
+        ):
+            result = recover_missed_hourly_backup("owner/repo", "token", "https://api.github.com", now=now, enabled=True)
+
+        self.assertEqual(result["state"], "dispatched")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0][1], {"ref": "main"})
+
+    def test_stale_hourly_backup_requires_owner_enable_flag(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+        workflows = {"workflows": [{"id": 42, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}]}
+        stale = {"workflow_runs": [{"created_at": "2026-12-17T10:37:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}]}
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return workflows
+            if "/42/runs?" in url:
+                return stale
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post"
+        ) as post:
+            result = recover_missed_hourly_backup("owner/repo", "token", "https://api.github.com", now=now, enabled=False)
+
+        self.assertEqual(result["state"], "approval_required")
+        post.assert_not_called()
+
+    def test_recent_successful_hourly_backup_does_not_dispatch_recovery(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+        workflows = {"workflows": [{"id": 42, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}]}
+        scheduled = {"workflow_runs": [{**{"created_at": (now - timedelta(minutes=20)).isoformat().replace("+00:00", "Z"), "status": "completed", "conclusion": "success", "html_url": "https://example.test/recent", "jobs_url": "https://api.github.com/jobs/1"}, "event": "schedule"}]}
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return workflows
+            if "/42/runs?" in url:
+                return scheduled
+            if url == "https://api.github.com/jobs/1":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post"
+        ) as post:
+            result = recover_missed_hourly_backup("owner/repo", "token", "https://api.github.com", now=now)
+
+        self.assertEqual(result["state"], "not_due")
+        post.assert_not_called()
+
+
+    def test_recent_hourly_workflow_success_with_skipped_backup_job_is_not_healthy(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+        workflows = {"workflows": [{"id": 42, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}]}
+        run = {"created_at": (now - timedelta(minutes=20)).isoformat().replace("+00:00", "Z"), "status": "completed", "conclusion": "success", "html_url": "https://example.test/skipped", "jobs_url": "https://api.github.com/jobs/2", "event": "schedule"}
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return workflows
+            if "/42/runs?" in url:
+                return {"workflow_runs": [run]}
+            if url == "https://api.github.com/jobs/2":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "skipped"}]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post"
+        ) as post:
+            result = recover_missed_hourly_backup("owner/repo", "token", "https://api.github.com", now=now, enabled=False)
+
+        self.assertEqual(result["state"], "approval_required")
+        post.assert_not_called()
 
 
 class RenderCronEmptyInventoryRegressionTests(unittest.TestCase):
