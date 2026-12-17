@@ -14,7 +14,8 @@ from typing import Any
 
 WORKFLOWS = {
     "daily-database-backup.yml": 30,
-    "monitor-database-backup-freshness.yml": 8,
+    "hourly-database-backup.yml": 1,
+    "monitor-database-backup-freshness.yml": 1,
     "backup-workflow-health-alert.yml": 8,
 }
 FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))

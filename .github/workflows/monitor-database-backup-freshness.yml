@@ -3,7 +3,7 @@ run-name: Backup freshness recovery [${{ github.event.inputs.expected_slot_utc |
 
 on:
   schedule:
-    - cron: "7 6,12,18,23 * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       expected_slot_utc:
