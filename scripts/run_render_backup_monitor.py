@@ -1,8 +1,8 @@
 """Run Render's independent backup watchdog and media-ticket monitor.
 
 The existing Render Cron service is reused, so no additional paid service is
-created. Recovery stays disabled; this entrypoint only runs the media monitor
-and the independent GitHub backup workflow watchdog.
+created. Backup recovery is owner-gated and disabled by default; this entrypoint
+runs the media monitor and independent GitHub backup workflow watchdog.
 """
 from __future__ import annotations
 

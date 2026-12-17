@@ -160,3 +160,52 @@ class IndependentHourlyBackupSlotCoverageTests(unittest.TestCase):
         self.assertFalse(result["healthy"])
         self.assertIn("2026-12-17 11:37 UTC", result["reason"])
         self.assertGreater(result["checked_slots"], 1)
+
+
+class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
+    def test_render_watchdog_does_not_dispatch_without_owner_flag(self):
+        from scripts.independent_backup_watchdog import main
+        from unittest.mock import patch
+
+        healthy = [{"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 48}]
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "token",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "false",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup"
+        ) as recover:
+            self.assertEqual(main(), 0)
+        recover.assert_not_called()
+
+    def test_render_watchdog_dispatches_stale_hourly_backup_when_owner_enabled(self):
+        from scripts.independent_backup_watchdog import main
+        from unittest.mock import patch
+
+        healthy = [{"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 48}]
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "dispatched", "reason": "stale hourly backup"},
+        ) as recover:
+            self.assertEqual(main(), 0)
+        recover.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=True)
+
+    def test_render_watchdog_fails_when_owner_enabled_recovery_dispatch_fails(self):
+        from scripts.independent_backup_watchdog import main
+        from unittest.mock import patch
+
+        healthy = [{"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 48}]
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "token",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "dispatch_failed", "reason": "forbidden"},
+        ):
+            self.assertEqual(main(), 1)

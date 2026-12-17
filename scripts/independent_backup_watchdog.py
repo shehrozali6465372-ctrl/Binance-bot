@@ -1,9 +1,9 @@
 """Independent Render-scheduled watchdog for backup workflow freshness and slots.
 
 This process runs outside GitHub Actions so it can detect a disabled or missed
-GitHub Actions scheduler. It deliberately does not dispatch recovery or mutate
-backup/database resources; an unhealthy result exits non-zero so Render's
-independent Cron failure notification can alert the owner.
+GitHub Actions scheduler. It can dispatch one idempotent encrypted hourly
+backup only when the explicit owner recovery flag is enabled. The database
+connection used by the backup workflow remains read-only.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ try:
         _github_get,
         evaluate_expected_slots,
         evaluate_latest_run,
+        recover_missed_hourly_backup,
     )
 except ModuleNotFoundError:
     # Direct execution from Render's repository root places scripts/ on sys.path.
@@ -29,6 +30,7 @@ except ModuleNotFoundError:
         _github_get,
         evaluate_expected_slots,
         evaluate_latest_run,
+        recover_missed_hourly_backup,
     )
 
 
@@ -138,6 +140,23 @@ def main() -> int:
         print(f"INDEPENDENT_BACKUP_WATCHDOG=ERROR error_type={type(exc).__name__}")
         return 2
 
+    recovery_enabled = os.environ.get("BACKUP_AUTO_RECOVERY_ENABLED", "false").strip().lower() == "true"
+    if recovery_enabled:
+        try:
+            recovery = recover_missed_hourly_backup(
+                repository, token, api_url, enabled=True
+            )
+        except Exception as exc:
+            recovery = {"state": "dispatch_failed", "reason": f"hourly recovery check failed ({type(exc).__name__})"}
+        recovery_state = str(recovery.get("state", "unknown"))
+        print(
+            f"BACKUP_HOURLY_RECOVERY={recovery_state.upper()} "
+            f"reason={recovery.get('reason', '')}"
+        )
+    else:
+        recovery_state = "disabled"
+        print("BACKUP_HOURLY_RECOVERY=DISABLED reason=owner_flag_not_enabled")
+
     unhealthy = []
     for result in results:
         state = "PASS" if result["healthy"] else "ALERT"
@@ -149,6 +168,8 @@ def main() -> int:
         )
         if not result["healthy"]:
             unhealthy.append(result)
+    if recovery_enabled and recovery_state not in {"not_due", "recovered", "dispatched", "pending"}:
+        unhealthy.append({"workflow": "hourly-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
     if unhealthy:
         print(f"INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows={len(unhealthy)}")
         return 1
