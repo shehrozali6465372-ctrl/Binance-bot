@@ -27,6 +27,18 @@ class HourlyBackupRpoTests(unittest.TestCase):
         workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
         self.assertIn('cron: "*/15 * * * *"', workflow)
 
+    def test_freshness_check_serializes_with_backup_exports_to_avoid_upload_race(self):
+        backup_workflows = [
+            Path(".github/workflows/daily-database-backup.yml").read_text(),
+            Path(".github/workflows/hourly-database-backup.yml").read_text(),
+        ]
+        freshness_workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
+
+        for workflow in [*backup_workflows, freshness_workflow]:
+            with self.subTest(workflow=workflow.splitlines()[0]):
+                self.assertRegex(workflow, r"(?m)^  group: binance-production-db-backup$")
+                self.assertIn("cancel-in-progress: false", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

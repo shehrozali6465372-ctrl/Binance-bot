@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: binance-production-db-backup-freshness
+  group: binance-production-db-backup
   cancel-in-progress: false
 
 jobs:
