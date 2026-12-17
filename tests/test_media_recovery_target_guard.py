@@ -26,6 +26,26 @@ class _Connection:
 
 
 class MediaRecoveryTargetGuardTests(unittest.TestCase):
+    def test_strips_surrounding_whitespace_from_dsn_before_parse_and_connect(self):
+        from scripts.recover_media_upload_tickets import validate_media_recovery_target
+
+        dsn = "postgresql://user:password@db.example.test/binance_publisher_production?sslmode=verify-full&channel_binding=require"
+        padded_dsn = f" \n{dsn}\n "
+        parsed = {
+            "dbname": "binance_publisher_production",
+            "host": "db.example.test",
+            "sslmode": "verify-full",
+            "channel_binding": "require",
+        }
+        conn = _Connection()
+        with patch("scripts.recover_media_upload_tickets.conninfo_to_dict", return_value=parsed) as parse:
+            with patch("scripts.recover_media_upload_tickets.connect", return_value=conn) as connect:
+                validate_media_recovery_target(padded_dsn, "db.example.test", "binance_publisher_production")
+
+        parse.assert_called_once_with(dsn)
+        self.assertEqual(connect.call_args.args[0], dsn)
+        self.assertTrue(conn.closed)
+
     def test_requires_exact_allowlisted_database_host_and_verify_full(self):
         from scripts.recover_media_upload_tickets import validate_media_recovery_target
 
