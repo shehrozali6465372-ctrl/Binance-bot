@@ -91,7 +91,7 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
                     {"timestamp": "2026-12-09T15:45:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}}
                 ]}
             if "/logs?" in url:
-                return {"logs": [{"message": "media recovery: poll_errors=0 failed=0"}]}
+                return {"logs": [{"message": "media recovery: poll_errors=0 failed=0"}, {"message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=backup"}]}
             raise AssertionError(f"unexpected Render URL: {url}")
 
         with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
@@ -101,10 +101,11 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
             )
 
         self.assertTrue(result["healthy"])
+        self.assertTrue(result["watchdog_summary"]["healthy"])
         self.assertEqual(len(calls), 2)
         self.assertTrue(all(url.startswith("https://api.render.com/v1/") for url in calls))
         self.assertTrue(all("POST" not in url and "trigger" not in url for url in calls))
-        self.assertTrue(any("text=media+recovery" in url for url in calls))
+        self.assertTrue(all("text=" not in url for url in calls if "/logs?" in url))
         self.assertTrue(all("ownerId=tea-db8u854s728c73b3pr60" in url for url in calls if "/logs?" in url))
 
 
@@ -198,7 +199,7 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
              patch("scripts.check_backup_workflow_health.send_alert") as send_alert:
             self.assertEqual(main(), 0)
         alert = send_alert.call_args.args[0][0]
-        self.assertEqual(alert["workflow"], "Render media recovery Cron")
+        self.assertEqual(alert["workflow"], "Render backup and media monitor Cron")
         self.assertIn("RuntimeError", alert["reason"])
         self.assertNotIn("secret-bearing", alert["reason"])
 
@@ -217,7 +218,7 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
             self.assertEqual(main(), 0)
         self.assertIn("RENDER_MEDIA_MONITOR=NOT_CONFIGURED", output.getvalue())
         send_alert.assert_called_once()
-        self.assertEqual(send_alert.call_args.args[0][0]["workflow"], "Render media recovery Cron")
+        self.assertEqual(send_alert.call_args.args[0][0]["workflow"], "Render backup and media monitor Cron")
         self.assertIn("configuration missing", send_alert.call_args.args[0][0]["reason"])
 
 
@@ -296,3 +297,78 @@ class RenderCronWebhookStatusCompatibilityTests(unittest.TestCase):
 
         self.assertTrue(result["healthy"])
         self.assertEqual(result["successful_count"], 1)
+
+class RenderMediaRecoveryStructuredMetricsTests(unittest.TestCase):
+    def test_current_read_only_monitor_metrics_are_parsed_as_healthy(self):
+        from scripts.check_backup_workflow_health import summarize_render_media_logs
+
+        result = summarize_render_media_logs([{
+            "message": "media recovery monitoring: state_counts={'CLAIMED': 0, 'TICKET_ISSUED': 0, 'UPLOAD_IN_FLIGHT': 0, 'COMPLETED': 0, 'FAILED': 0}, state_oldest_age_seconds={'CLAIMED': None}, pending_count=0, failed_count=0, expired_lease_count=0, unacknowledged_upload_count=0, oldest_pending_age_seconds=None"
+        }])
+
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["metric_run_count"], 1)
+        self.assertEqual(result["monitoring_status"], "HEALTHY")
+
+    def test_disabled_recovery_is_not_misreported_when_read_only_monitoring_succeeds(self):
+        from scripts.check_backup_workflow_health import summarize_render_media_logs
+
+        result = summarize_render_media_logs([
+            {"message": "media recovery disabled: MEDIA_RECOVERY_ENABLED is not true"},
+            {"message": "media recovery monitoring: pending_count=0, failed_count=0, expired_lease_count=0, unacknowledged_upload_count=0"},
+        ])
+
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["monitoring_status"], "RECOVERY_DISABLED_MONITORING_HEALTHY")
+        self.assertEqual(result["disabled_guard_log_count"], 1)
+
+    def test_structured_monitor_detects_failed_expired_and_unacknowledged_items(self):
+        from scripts.check_backup_workflow_health import summarize_render_media_logs
+
+        result = summarize_render_media_logs([{
+            "message": "media recovery monitoring: pending_count=2, failed_count=1, expired_lease_count=1, unacknowledged_upload_count=1"
+        }])
+
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["terminal_failure_run_count"], 1)
+        self.assertEqual(result["expired_lease_total"], 1)
+        self.assertEqual(result["unacknowledged_upload_total"], 1)
+
+    def test_monitoring_gap_without_a_valid_metrics_snapshot_fails_closed(self):
+        from scripts.check_backup_workflow_health import summarize_render_media_logs
+
+        result = summarize_render_media_logs([{
+            "message": "media recovery monitoring skipped: read-only database target settings are not configured"
+        }])
+
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["monitoring_status"], "UNAVAILABLE")
+        self.assertEqual(result["monitoring_skipped_count"], 1)
+
+
+class RenderBackupWatchdogLogSeparationTests(unittest.TestCase):
+    def test_backup_watchdog_failure_is_distinct_from_healthy_media_monitor(self):
+        from scripts.check_backup_workflow_health import (
+            summarize_render_backup_watchdog_logs,
+            summarize_render_media_logs,
+        )
+
+        logs = [
+            {"message": "media recovery monitoring: pending_count=0, failed_count=0, expired_lease_count=0, unacknowledged_upload_count=0"},
+            {"message": "INDEPENDENT_BACKUP_WATCHDOG=ALERT workflow=hourly-database-backup.yml reason=missing scheduled slot"},
+            {"message": "INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows=1"},
+        ]
+        media = summarize_render_media_logs(logs)
+        watchdog = summarize_render_backup_watchdog_logs(logs)
+
+        self.assertTrue(media["healthy"])
+        self.assertFalse(watchdog["healthy"])
+        self.assertEqual(watchdog["status"], "FAILED")
+        self.assertEqual(watchdog["alert_count"], 1)
+
+    def test_watchdog_without_pass_or_alert_evidence_fails_closed(self):
+        from scripts.check_backup_workflow_health import summarize_render_backup_watchdog_logs
+
+        result = summarize_render_backup_watchdog_logs([])
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["status"], "NO_EVIDENCE")

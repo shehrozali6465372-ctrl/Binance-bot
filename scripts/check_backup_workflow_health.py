@@ -22,6 +22,14 @@ FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))
 FRESHNESS_SLOT_GRACE_HOURS = 2
 MAX_RENDER_EVENT_PAGES = 10
 SCHEDULES = {
+    "hourly-database-backup.yml": {
+        # The backup workflow runs at minute 07 and 37 each hour. A 20-minute
+        # grace accommodates normal Actions queue delay without overlapping
+        # adjacent 30-minute slot windows.
+        "slots": tuple((hour, minute) for hour in range(24) for minute in (7, 37)),
+        "grace_hours": 1 / 3,
+        "enforcement_start_utc": datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc),
+    },
     "daily-database-backup.yml": {
         "slots": ((3, 30),),
         "grace_hours": 2,
@@ -648,9 +656,15 @@ def summarize_render_cron_events(
 
 
 def summarize_render_media_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
-    """Count recovery errors from log metrics while never returning raw log messages."""
+    """Evaluate legacy recovery counters and current read-only backlog snapshots."""
+    import re
+
     poll_error_run_count = poll_error_total = 0
-    terminal_failure_run_count = disabled_guard_log_count = monitoring_skipped_count = malformed_metric_log_count = 0
+    terminal_failure_run_count = 0
+    disabled_guard_log_count = monitoring_skipped_count = malformed_metric_log_count = 0
+    metric_run_count = expired_lease_total = unacknowledged_upload_total = 0
+    pending_total = 0
+
     for entry in logs:
         if not isinstance(entry, dict):
             raise ValueError("Render application log entry is invalid")
@@ -659,29 +673,96 @@ def summarize_render_media_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
             disabled_guard_log_count += 1
         if "media recovery monitoring skipped:" in message:
             monitoring_skipped_count += 1
-        if "media recovery:" not in message:
-            continue
-        import re
-        poll_match = re.search(r"\bpoll_errors=(\d+)\b", message)
-        failed_match = re.search(r"\bfailed=(\d+)\b", message)
-        if not poll_match or not failed_match:
-            malformed_metric_log_count += 1
-            continue
-        poll_errors = int(poll_match.group(1))
-        failures = int(failed_match.group(1))
-        if poll_errors:
-            poll_error_run_count += 1
-            poll_error_total += poll_errors
-        if failures:
-            terminal_failure_run_count += 1
+
+        # Legacy recovery worker counters are retained for deployments still
+        # emitting this format.
+        if "media recovery:" in message:
+            poll_match = re.search(r"\bpoll_errors=(\d+)\b", message)
+            failed_match = re.search(r"\bfailed=(\d+)\b", message)
+            if not poll_match or not failed_match:
+                malformed_metric_log_count += 1
+            else:
+                metric_run_count += 1
+                poll_errors = int(poll_match.group(1))
+                failures = int(failed_match.group(1))
+                poll_error_run_count += int(bool(poll_errors))
+                poll_error_total += poll_errors
+                terminal_failure_run_count += int(bool(failures))
+
+        # Current read-only monitoring emits "media recovery monitoring:" and
+        # aggregate *_count fields. The old parser silently ignored this format.
+        if "media recovery monitoring:" in message:
+            fields = {}
+            for key in ("pending_count", "failed_count", "expired_lease_count", "unacknowledged_upload_count"):
+                match = re.search(rf"\b{key}=(\d+)\b", message)
+                if match:
+                    fields[key] = int(match.group(1))
+            if len(fields) != 4:
+                malformed_metric_log_count += 1
+            else:
+                metric_run_count += 1
+                pending_total = max(pending_total, fields["pending_count"])
+                terminal_failure_run_count += int(bool(fields["failed_count"]))
+                expired_lease_total = max(expired_lease_total, fields["expired_lease_count"])
+                unacknowledged_upload_total = max(
+                    unacknowledged_upload_total, fields["unacknowledged_upload_count"]
+                )
+
+    if monitoring_skipped_count:
+        monitoring_status = "UNAVAILABLE"
+    elif metric_run_count == 0 or malformed_metric_log_count:
+        monitoring_status = "NO_VALID_METRICS"
+    elif disabled_guard_log_count:
+        monitoring_status = "RECOVERY_DISABLED_MONITORING_HEALTHY"
+    else:
+        monitoring_status = "HEALTHY"
+
+    healthy = (
+        metric_run_count > 0
+        and poll_error_run_count == 0
+        and terminal_failure_run_count == 0
+        and expired_lease_total == 0
+        and unacknowledged_upload_total == 0
+        and monitoring_skipped_count == 0
+        and malformed_metric_log_count == 0
+    )
     return {
-        "healthy": poll_error_run_count == 0 and terminal_failure_run_count == 0 and monitoring_skipped_count == 0 and malformed_metric_log_count == 0,
+        "healthy": healthy,
+        "monitoring_status": monitoring_status,
+        "metric_run_count": metric_run_count,
+        "pending_count": pending_total,
         "poll_error_run_count": poll_error_run_count,
         "poll_error_total": poll_error_total,
         "terminal_failure_run_count": terminal_failure_run_count,
+        "expired_lease_total": expired_lease_total,
+        "unacknowledged_upload_total": unacknowledged_upload_total,
         "disabled_guard_log_count": disabled_guard_log_count,
         "monitoring_skipped_count": monitoring_skipped_count,
         "malformed_metric_log_count": malformed_metric_log_count,
+    }
+
+
+def summarize_render_backup_watchdog_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep independent backup-watchdog health separate from media-ticket health."""
+    failed = 0
+    alert_count = 0
+    pass_count = 0
+    for entry in logs:
+        if not isinstance(entry, dict):
+            raise ValueError("Render application log entry is invalid")
+        message = str(entry.get("message") or entry.get("text") or "")
+        if "INDEPENDENT_BACKUP_WATCHDOG=FAILED" in message:
+            failed += 1
+        elif "INDEPENDENT_BACKUP_WATCHDOG=ALERT" in message:
+            alert_count += 1
+        elif "INDEPENDENT_BACKUP_WATCHDOG=PASS" in message:
+            pass_count += 1
+    return {
+        "healthy": failed == 0 and alert_count == 0 and pass_count > 0,
+        "failed_count": failed,
+        "alert_count": alert_count,
+        "pass_count": pass_count,
+        "status": "FAILED" if failed else "ALERT" if alert_count else "HEALTHY" if pass_count else "NO_EVIDENCE",
     }
 
 
@@ -721,7 +802,6 @@ def collect_render_media_health(
             ("type", "app"),
             ("limit", "100"),
             ("direction", "backward"),
-            ("text", "media recovery"),
         ])
     )
     events = []
@@ -773,19 +853,20 @@ def collect_render_media_health(
                 ("type", "app"),
                 ("limit", "100"),
                 ("direction", "backward"),
-                ("text", "media recovery"),
-            ])
+                ])
         )
     else:
         raise ValueError("Render log pagination exceeded the safe page limit")
 
     event_summary = summarize_render_cron_events(events, now=current)
     log_summary = summarize_render_media_logs(logs)
+    watchdog_summary = summarize_render_backup_watchdog_logs(logs)
     return {
-        "healthy": event_summary["healthy"] and log_summary["healthy"],
+        "healthy": event_summary["healthy"] and log_summary["healthy"] and watchdog_summary["healthy"],
         "window_hours": window_hours,
         "event_summary": event_summary,
         "log_summary": log_summary,
+        "watchdog_summary": watchdog_summary,
     }
 
 def send_alert(results: list[dict[str, Any]]) -> None:
@@ -905,7 +986,7 @@ def main() -> int:
             )
         except Exception as exc:
             results.append({
-                "workflow": "Render media recovery Cron",
+                "workflow": "Render backup and media monitor Cron",
                 "healthy": False,
                 "reason": f"Render read-only monitoring request failed: {type(exc).__name__}",
                 "url": "",
@@ -914,6 +995,8 @@ def main() -> int:
         else:
             event_metrics = render_health["event_summary"]
             log_metrics = render_health["log_summary"]
+            watchdog_metrics = render_health.get("watchdog_summary", {"status": "NO_EVIDENCE"})
+            monitoring_status = log_metrics.get("monitoring_status", "LEGACY_METRICS")
             print(
                 "RENDER_MEDIA_MONITOR "
                 f"healthy={render_health['healthy']} "
@@ -924,11 +1007,13 @@ def main() -> int:
                 f"poll_error_total={log_metrics['poll_error_total']} "
                 f"terminal_failure_runs={log_metrics['terminal_failure_run_count']} "
                 f"monitoring_skipped={log_metrics['monitoring_skipped_count']} "
+                f"monitoring_status={monitoring_status} "
+                f"backup_watchdog={watchdog_metrics['status']} "
                 f"missed_run_status={event_metrics['missed_run_status']}"
             )
             if not render_health["healthy"]:
                 results.append({
-                    "workflow": "Render media recovery Cron",
+                    "workflow": "Render backup and media monitor Cron",
                     "healthy": False,
                     "reason": (
                         f"failed_runs={event_metrics['failed_count']}; "
@@ -937,15 +1022,21 @@ def main() -> int:
                         f"poll_error_runs={log_metrics['poll_error_run_count']}; "
                         f"poll_error_total={log_metrics['poll_error_total']}; "
                         f"terminal_failure_runs={log_metrics['terminal_failure_run_count']}; "
+                        f"monitoring_status={monitoring_status}; "
                         f"monitoring_skipped={log_metrics['monitoring_skipped_count']}; "
-                        f"malformed_metric_logs={log_metrics['malformed_metric_log_count']}"
+                        f"malformed_metric_logs={log_metrics['malformed_metric_log_count']}; "
+                        f"expired_leases={log_metrics.get('expired_lease_total', 0)}; "
+                        f"unacknowledged_uploads={log_metrics.get('unacknowledged_upload_total', 0)}; "
+                        f"backup_watchdog_status={watchdog_metrics['status']}; "
+                        f"backup_watchdog_alerts={watchdog_metrics.get('alert_count', 0)}; "
+                        f"backup_watchdog_failures={watchdog_metrics.get('failed_count', 0)}"
                     ),
                     "url": "",
                 })
     else:
         print("RENDER_MEDIA_MONITOR=NOT_CONFIGURED required=RENDER_API_KEY,RENDER_MEDIA_RECOVERY_SERVICE_ID,RENDER_OWNER_ID")
         results.append({
-            "workflow": "Render media recovery Cron",
+            "workflow": "Render backup and media monitor Cron",
             "healthy": False,
             "reason": "Render monitoring configuration missing: RENDER_API_KEY, service ID, or workspace owner ID is not configured",
             "url": "",
