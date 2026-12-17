@@ -21,9 +21,14 @@ PRODUCTION_MIGRATION_DIRS = (
 _IDENT = r'(?:(?:public)\s*\.\s*)?["\']?([A-Za-z_][A-Za-z0-9_]*)["\']?'
 _PATTERNS = {
     "tables": re.compile(r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?" + _IDENT, re.I),
-    "indexes": re.compile(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?" + _IDENT, re.I),
     "sequences": re.compile(r"\bCREATE\s+SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?" + _IDENT, re.I),
 }
+_INDEX_DDL = re.compile(
+    r"\b(?P<action>CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?"
+    r"|DROP\s+INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+EXISTS)?)\s+"
+    r"(?:(?:public)\s*\.\s*)?[\"']?(?P<name>[A-Za-z_][A-Za-z0-9_]*)[\"']?",
+    re.I,
+)
 _CREATE_TABLE_BODY = re.compile(
     r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?" + _IDENT + r"\s*\((.*?)\);",
     re.I | re.S,
@@ -51,6 +56,13 @@ def collect_schema_contract(migration_dirs=PRODUCTION_MIGRATION_DIRS):
             contract["migration_count"] += 1
             for key, pattern in _PATTERNS.items():
                 contract[key].update(match.group(1) for match in pattern.finditer(sql))
+            for match in _INDEX_DDL.finditer(sql):
+                action = match.group("action").lstrip().upper()
+                index_name = match.group("name")
+                if action.startswith("CREATE"):
+                    contract["indexes"].add(index_name)
+                else:
+                    contract["indexes"].discard(index_name)
             for match in _CREATE_TABLE_BODY.finditer(sql):
                 table_name, body = match.groups()
                 for identity in _IDENTITY_COLUMN.finditer(body):

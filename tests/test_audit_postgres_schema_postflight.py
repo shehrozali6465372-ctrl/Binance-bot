@@ -94,6 +94,20 @@ class PostgresSchemaPostflightTests(unittest.TestCase):
         self.assertEqual(contract["columns"], {("events", "event_time")})
         self.assertEqual(contract["constraints"], {("events", "events_status_check")})
 
+    def test_final_index_contract_applies_later_drop_and_replacement(self):
+        (self.migrations / "0002_rebuild.sql").write_text(
+            "DROP INDEX IF EXISTS idx_events_status;\n"
+            "CREATE INDEX IF NOT EXISTS idx_events_status_keyset ON public.events(status);\n",
+            encoding="utf-8",
+        )
+        contract = collect_schema_contract((self.migrations,))
+        self.assertEqual(contract["indexes"], {"idx_events_status_keyset"})
+
+    def test_production_contract_excludes_superseded_solana_quarantine_index(self):
+        contract = collect_schema_contract()
+        self.assertNotIn("idx_solana_quarantine_pending", contract["indexes"])
+        self.assertIn("idx_solana_quarantine_pending_keyset", contract["indexes"])
+
     def test_passes_when_required_schema_objects_are_present_and_valid(self):
         contract = collect_schema_contract((self.migrations,))
         connection = FakeConnection(
