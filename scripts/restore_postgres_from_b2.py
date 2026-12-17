@@ -110,7 +110,8 @@ def restore_target_check_sql() -> str:
         "r.rolreplication::text || E'\\t' || r.rolbypassrls::text || E'\\t' || "
         "(NOT EXISTS (SELECT 1 FROM pg_roles member_role "
         "WHERE member_role.rolname <> current_user "
-        "AND pg_has_role(current_user, member_role.oid, 'MEMBER')))::text "
+        "AND pg_has_role(current_user, member_role.oid, 'MEMBER')))::text || E'\\t' || "
+        "has_schema_privilege(current_user, 'public', 'CREATE')::text "
         "FROM pg_roles r WHERE r.rolname=current_user;"
     )
 
@@ -169,9 +170,13 @@ def run_restore(cfg: RestoreConfig) -> str:
         check_sql = restore_target_check_sql()
         probe = subprocess.run(["psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", check_sql], check=True, env=pg_env, capture_output=True, text=True)
         fields = probe.stdout.strip().split("\t")
-        if (len(fields) != 9 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
+        if (len(fields) != 10 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
                 or fields[2] != "0" or fields[3:8] != ["false"] * 5 or fields[8] != "true"):
             raise ValueError("restore target identity, least-privilege role, or empty-database check failed; refusing restore")
+        if fields[9] != "true":
+            raise ValueError(
+                "restore role lacks CREATE privilege on schema public; provision the disposable target schema for binance_backup_restore before retrying"
+            )
         subprocess.run(["pg_restore", "--dbname", cfg.expected_database, "--no-owner", "--no-acl", "--exit-on-error", "--single-transaction", str(archive)], check=True, env=pg_env)
         pgpass.unlink(missing_ok=True)
     return cfg.filename
