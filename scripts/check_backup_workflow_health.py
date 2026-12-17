@@ -53,7 +53,7 @@ def evaluate_latest_run(
     now: datetime | None = None,
     max_age_hours: int = 30,
 ) -> dict[str, Any]:
-    """Evaluate the latest scheduled workflow run; missing/stale/failure is unhealthy."""
+    """Evaluate the latest workflow run; missing/stale/failure is unhealthy."""
     if max_age_hours <= 0:
         raise ValueError("maximum run age must be positive")
     if not runs:
@@ -459,7 +459,7 @@ def collect_health(
             encoded = urllib.parse.quote(str(workflow["id"]), safe="")
             runs = _github_get(
                 f"{root}/repos/{repository}/actions/workflows/{encoded}/runs"
-                f"?event=schedule&per_page=100",
+                f"?branch=main&per_page=100",
                 token,
             ).get("workflow_runs", [])
             health = evaluate_latest_run(runs, now=current, max_age_hours=max_age)

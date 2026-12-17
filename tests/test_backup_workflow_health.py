@@ -676,15 +676,15 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
         responses = {
             "workflows": {"workflows": workflows},
             "1": {"workflow_runs": [record("2026-12-08T14:45:00Z")]},
-            "4": {"workflow_runs": [record("2026-12-09T11:45:00Z")]},
-            "2": {"workflow_runs": [record("2026-12-09T11:45:00Z")]},
+            "4": {"workflow_runs": [{**record("2026-12-09T11:45:00Z"), "event": "workflow_dispatch"}]},
+            "2": {"workflow_runs": [{**record("2026-12-09T11:45:00Z"), "event": "workflow_dispatch"}]},
             "3": {"workflow_runs": [record("2026-12-09T10:50:00Z")]},
         }
         def fake_get(url, token):
             if "/actions/workflows?" in url:
                 return responses["workflows"]
             for workflow_id in ("1", "2", "3", "4"):
-                if f"/{workflow_id}/runs?event=schedule&per_page=100" in url:
+                if f"/{workflow_id}/runs?branch=main&per_page=100" in url:
                     return responses[workflow_id]
             raise AssertionError(f"unexpected GitHub API URL: {url}")
         with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get):
