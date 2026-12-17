@@ -66,3 +66,23 @@ This is an append-only continuation note for the Binance Square Write-to-Earn Ag
 - No publishing, CMS ingestion, media recovery activation, production migration, credential rotation, Render deployment, or production DB write is authorized by this checkpoint.
 - A code merge or successful backup job is not a production release authorization.
 - Preserve existing worktrees and evidence; do not reset, clean, repeat migrations, or duplicate completed work.
+
+
+## 6. Render diagnostic deployment — 2026-12-17 11:53 UTC
+
+- After the safe reason-code patch was merged in PR #170, Render Cron deploy `dep-dchsq11ksfps73ac7q3g` was triggered manually and reached `live` at approximately `11:52:58Z`. It deployed main commit `fbbb9034bea8d0d201c2e3c87d3c3a60089779ff`.
+- A diagnostic-only Cron run `crn-dc67756c6qcc73bao9gg-1797508394` started at `11:53:14Z` and failed at `11:53:34Z`.
+- Its sanitized log is: `media monitoring failed closed: error_type=RuntimeError reason_code=database_connection_settings_invalid`.
+- Source verification: this reason code maps only to the `RuntimeError("production database connection settings are invalid")` raised when `conninfo_to_dict(POSTGRES_DSN)` throws during parsing. Therefore the current Render `POSTGRES_DSN` value is not parseable as a libpq connection string. The code fails before a network connection, TLS handshake, allowlist comparison, or current-database identity check. Do not diagnose this as a TLS/host/database mismatch.
+- The Render entrypoint checks `MEDIA_RECOVERY_ENABLED` before it starts either child script; the child scripts did run, so the fail-closed entrypoint accepted the setting as disabled (`false`, `0`, or `no`). No media recovery/provider polling was activated.
+- Independent backup watchdog at the same run: hourly backup PASS (recent manual backup exists); daily backup slot ALERT (`03:30 UTC`); freshness scheduled slot ALERT (`06:07 UTC`); backup-health alert slot ALERT (`03:11 UTC`); total 3 unhealthy workflows. These are slot/freshness alerts separate from the DSN parse failure.
+- **Human action required:** in the Render Dashboard for Cron service `crn-dc67756c6qcc73bao9gg`, correct only the existing `POSTGRES_DSN` environment value by copying the exact one-line content from the already locally verified file `/tmp/render-media-monitor.dsn`. Do not paste the secret into chat. Preserve URI/keyword syntax exactly, avoid wrapping quotes or newline characters, and ensure its host/database match `POSTGRES_ALLOWED_HOST` and `POSTGRES_ALLOWED_DATABASE`; the connection string must retain `sslmode=verify-full` and `channel_binding=require`, with no `hostaddr` or `service` override.
+- After the owner updates `POSTGRES_DSN`, re-run the existing Cron monitor. Expected next checks are conninfo parse, host/database allowlist, TLS/channel-binding enforcement, database identity, and aggregate-only query. Do not enable media recovery.
+
+## 7. Current exact status after diagnostic deploy
+
+- Render deploy `dep-dchsq11ksfps73ac7q3g`: LIVE on main commit `fbbb9034bea8d0d201c2e3c87d3c3a60089779ff`.
+- Render monitor: still failing closed on `database_connection_settings_invalid`; production database access did not occur.
+- GitHub main is `fbbb9034bea8d0d201c2e3c87d3c3a60089779ff`; PRs #170, #171, and #172 are merged.
+- Post-merge required CI checks for PR #172 were still completing at the point of this note; latest observed PostgreSQL 16/18 and mocked safety checks were in progress. Verify before relying on them.
+- Production remains **NO-GO**. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`.
