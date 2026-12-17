@@ -5,9 +5,12 @@ from scripts.check_backup_workflow_health import FRESHNESS_SLOTS_UTC, SCHEDULES,
 
 
 class HourlyBackupRpoTests(unittest.TestCase):
-    def test_hourly_backup_is_checked_with_one_hour_freshness_bound(self):
+    def test_hourly_backup_is_checked_for_every_half_hour_slot(self):
         self.assertEqual(WORKFLOWS["hourly-database-backup.yml"], 1)
-        self.assertNotIn("hourly-database-backup.yml", SCHEDULES)
+        schedule = SCHEDULES["hourly-database-backup.yml"]
+        self.assertEqual(len(schedule["slots"]), 48)
+        self.assertEqual(schedule["slots"][:4], ((0, 7), (0, 37), (1, 7), (1, 37)))
+        self.assertAlmostEqual(schedule["grace_hours"], 1 / 3)
 
     def test_freshness_monitor_runs_every_fifteen_minutes(self):
         self.assertEqual(len(FRESHNESS_SLOTS_UTC), 4)
