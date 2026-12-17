@@ -86,3 +86,17 @@ This is an append-only continuation note for the Binance Square Write-to-Earn Ag
 - GitHub main is `fbbb9034bea8d0d201c2e3c87d3c3a60089779ff`; PRs #170, #171, and #172 are merged.
 - Post-merge required CI checks for PR #172 were still completing at the point of this note; latest observed PostgreSQL 16/18 and mocked safety checks were in progress. Verify before relying on them.
 - Production remains **NO-GO**. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`.
+
+
+## 8. Render DSN whitespace normalization result — 2026-12-17 12:01 UTC
+
+- PR #174 merged: `d7e3340495050cd8e5215738a1e6f5b76f255b86`. It normalizes only leading/trailing whitespace around `POSTGRES_DSN` before both `conninfo_to_dict` and psycopg `connect`; all target, TLS, channel-binding and read-only guards remain unchanged.
+- Render deploy `dep-dchstq8u01pc73c6n0u0` reached LIVE on that exact commit at approximately `12:01:21Z`.
+- Fresh Cron run `crn-dc67756c6qcc73bao9gg-1797508896` started `12:01:36Z` and failed `12:01:56Z`. Sanitized error remains `reason_code=database_connection_settings_invalid`.
+- Therefore trimming surrounding whitespace was insufficient. The DSN value still contains some syntax/encoding/configuration issue that psycopg/libpq cannot parse. The exact offending substring is unknown because Render secret values are intentionally not retrievable.
+- This still fails before any network connection/TLS handshake/allowlist/database-identity check. No production DB connection or write was made.
+- The live run confirms `MEDIA_RECOVERY_ENABLED` is accepted in the disabled state. No media-ticket/provider recovery operation was activated.
+- **Required owner action:** Render Dashboard → existing Cron service `crn-dc67756c6qcc73bao9gg` → Environment → edit only `POSTGRES_DSN`. Replace with the exact known-good one-line connection string from the locally verified file `/tmp/render-media-monitor.dsn`; preserve URI or keyword syntax exactly, remove any wrapper quotes/extra lines, and confirm host/database match the existing allowlist. Keep `sslmode=verify-full`, `channel_binding=require`, and do not add `hostaddr` or `service`. Never paste the secret into chat. Save and trigger the normal service deploy (or notify the operator so the existing Cron can be retested).
+- After the value update, re-run the existing monitor and require these checks to progress: conninfo parse → exact host/database allowlist → TLS active → current_database identity → aggregate read-only query. Stop on any failed check.
+- Independent watchdog on the same run: hourly backup PASS (recent manual backup); daily backup ALERT (03:30 UTC slot); freshness ALERT (06:07 UTC scheduled slot); health-alert workflow ALERT (03:11 UTC slot); three unhealthy workflows.
+- Production remains **NO-GO**. Keep all publishing, CMS ingestion and media recovery flags disabled.
