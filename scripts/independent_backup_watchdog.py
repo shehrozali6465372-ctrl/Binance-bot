@@ -1,4 +1,4 @@
-"""Independent Render-scheduled watchdog for GitHub backup workflow slots.
+"""Independent Render-scheduled watchdog for backup workflow freshness and slots.
 
 This process runs outside GitHub Actions so it can detect a disabled or missed
 GitHub Actions scheduler. It deliberately does not dispatch recovery or mutate
@@ -16,15 +16,19 @@ from typing import Any
 try:
     from scripts.check_backup_workflow_health import (
         SCHEDULES,
+        WORKFLOWS,
         _github_get,
         evaluate_expected_slots,
+        evaluate_latest_run,
     )
 except ModuleNotFoundError:
     # Direct execution from Render's repository root places scripts/ on sys.path.
     from check_backup_workflow_health import (
         SCHEDULES,
+        WORKFLOWS,
         _github_get,
         evaluate_expected_slots,
+        evaluate_latest_run,
     )
 
 
@@ -51,7 +55,7 @@ def collect_watchdog_health(
     }
 
     results: list[dict[str, Any]] = []
-    for filename, schedule in SCHEDULES.items():
+    for filename, max_age_hours in WORKFLOWS.items():
         workflow = by_name.get(filename)
         if workflow is None:
             results.append({
@@ -88,14 +92,29 @@ def collect_watchdog_health(
         runs = run_payload.get("workflow_runs")
         if not isinstance(runs, list) or any(not isinstance(item, dict) for item in runs):
             raise ValueError(f"{filename} returned invalid workflow run history")
-        result = evaluate_expected_slots(
-            runs,
-            now=current,
-            slots=schedule["slots"],
-            grace_hours=schedule["grace_hours"],
-            enforcement_start_utc=schedule["enforcement_start_utc"],
-        )
-        results.append({"workflow": filename, **result})
+        age_result = evaluate_latest_run(runs, now=current, max_age_hours=max_age_hours)
+        slot_result = None
+        if filename in SCHEDULES:
+            schedule = SCHEDULES[filename]
+            slot_result = evaluate_expected_slots(
+                runs,
+                now=current,
+                slots=schedule["slots"],
+                grace_hours=schedule["grace_hours"],
+                enforcement_start_utc=schedule["enforcement_start_utc"],
+            )
+        healthy = age_result["healthy"] and (slot_result is None or slot_result["healthy"])
+        reasons = []
+        if not age_result["healthy"]:
+            reasons.append(age_result["reason"])
+        if slot_result is not None and not slot_result["healthy"]:
+            reasons.append(slot_result["reason"])
+        results.append({
+            "workflow": filename,
+            "healthy": healthy,
+            "reason": "; ".join(reasons) if reasons else age_result["reason"],
+            "checked_slots": slot_result.get("checked_slots", 0) if slot_result else 0,
+        })
     return results
 
 

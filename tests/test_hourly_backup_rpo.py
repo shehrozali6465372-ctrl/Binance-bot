@@ -1,0 +1,32 @@
+import unittest
+from pathlib import Path
+
+from scripts.check_backup_workflow_health import FRESHNESS_SLOTS_UTC, SCHEDULES, WORKFLOWS
+
+
+class HourlyBackupRpoTests(unittest.TestCase):
+    def test_hourly_backup_is_checked_with_one_hour_freshness_bound(self):
+        self.assertEqual(WORKFLOWS["hourly-database-backup.yml"], 1)
+        self.assertNotIn("hourly-database-backup.yml", SCHEDULES)
+
+    def test_freshness_monitor_runs_every_fifteen_minutes(self):
+        self.assertEqual(len(FRESHNESS_SLOTS_UTC), 4)
+        self.assertEqual(WORKFLOWS["monitor-database-backup-freshness.yml"], 1)
+        self.assertEqual(SCHEDULES["monitor-database-backup-freshness.yml"]["grace_hours"], 2)
+
+    def test_hourly_backup_workflow_uses_unique_timestamped_archives_and_bypasses_daily_marker(self):
+        workflow = Path(".github/workflows/hourly-database-backup.yml").read_text()
+        self.assertIn('cron: "7,37 * * * *"', workflow)
+        self.assertIn('BACKUP_RECOVERY_DISPATCH: "true"', workflow)
+        self.assertIn("python scripts/backup_postgres_to_b2.py", workflow)
+        self.assertIn("secrets.BACKUP_POSTGRES_DSN", workflow)
+        self.assertIn("secrets.B2_APPLICATION_KEY_ID", workflow)
+        self.assertIn("secrets.B2_APPLICATION_KEY", workflow)
+
+    def test_freshness_workflow_checks_every_fifteen_minutes(self):
+        workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
+        self.assertIn('cron: "*/15 * * * *"', workflow)
+
+
+if __name__ == "__main__":
+    unittest.main()
