@@ -795,13 +795,15 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
 
         now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
         workflows = {"workflows": [{"id": 42, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}]}
-        scheduled = {"workflow_runs": [{**{"created_at": (now - timedelta(minutes=20)).isoformat().replace("+00:00", "Z"), "status": "completed", "conclusion": "success", "html_url": "https://example.test/recent"}, "event": "schedule"}]}
+        scheduled = {"workflow_runs": [{**{"created_at": (now - timedelta(minutes=20)).isoformat().replace("+00:00", "Z"), "status": "completed", "conclusion": "success", "html_url": "https://example.test/recent", "jobs_url": "https://api.github.com/jobs/1"}, "event": "schedule"}]}
 
         def fake_get(url, token):
             if "/actions/workflows?" in url:
                 return workflows
             if "/42/runs?" in url:
                 return scheduled
+            if url == "https://api.github.com/jobs/1":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
             raise AssertionError(f"unexpected GitHub API URL: {url}")
 
         with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
@@ -810,6 +812,32 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
             result = recover_missed_hourly_backup("owner/repo", "token", "https://api.github.com", now=now)
 
         self.assertEqual(result["state"], "not_due")
+        post.assert_not_called()
+
+
+    def test_recent_hourly_workflow_success_with_skipped_backup_job_is_not_healthy(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+        workflows = {"workflows": [{"id": 42, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}]}
+        run = {"created_at": (now - timedelta(minutes=20)).isoformat().replace("+00:00", "Z"), "status": "completed", "conclusion": "success", "html_url": "https://example.test/skipped", "jobs_url": "https://api.github.com/jobs/2", "event": "schedule"}
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return workflows
+            if "/42/runs?" in url:
+                return {"workflow_runs": [run]}
+            if url == "https://api.github.com/jobs/2":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "skipped"}]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post"
+        ) as post:
+            result = recover_missed_hourly_backup("owner/repo", "token", "https://api.github.com", now=now, enabled=False)
+
+        self.assertEqual(result["state"], "approval_required")
         post.assert_not_called()
 
 

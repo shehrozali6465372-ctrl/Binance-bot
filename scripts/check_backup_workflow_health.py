@@ -329,6 +329,23 @@ def recover_missed_freshness_slot(
 
 
 
+def _hourly_backup_job_succeeded(run: dict[str, Any], token: str) -> bool:
+    """Require the actual encrypted-backup job to succeed, not just its workflow."""
+    jobs_url = run.get("jobs_url")
+    if not isinstance(jobs_url, str) or not jobs_url.startswith("https://api.github.com/"):
+        return False
+    payload = _github_get(jobs_url, token)
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list):
+        return False
+    backup_jobs = [
+        job for job in jobs
+        if isinstance(job, dict)
+        and job.get("name") == "Read-only encrypted off-site backup"
+    ]
+    return len(backup_jobs) == 1 and backup_jobs[0].get("conclusion") == "success"
+
+
 def recover_missed_hourly_backup(
     repository: str,
     token: str,
@@ -377,7 +394,7 @@ def recover_missed_hourly_backup(
         latest_recovery = max(recent_recoveries, key=lambda item: _timestamp(item["created_at"]))
         status, conclusion = latest_recovery.get("status"), latest_recovery.get("conclusion")
         if status == "completed" and conclusion == "success":
-            state = "recovered"
+            state = "recovered" if _hourly_backup_job_succeeded(latest_recovery, token) else "failed"
         elif status in {"queued", "in_progress", "requested", "waiting", "pending"}:
             state = "pending"
         else:
@@ -392,7 +409,8 @@ def recover_missed_hourly_backup(
         if age_seconds <= max_age_hours * 3600 and status in {"queued", "in_progress", "requested", "waiting", "pending"}:
             return {"state": "pending", "reason": "hourly backup run is already in flight", "url": str(latest.get("html_url") or "")}
         if age_seconds <= max_age_hours * 3600 and status == "completed" and conclusion == "success":
-            return {"state": "not_due", "reason": "recent hourly encrypted backup run succeeded", "url": str(latest.get("html_url") or "")}
+            if _hourly_backup_job_succeeded(latest, token):
+                return {"state": "not_due", "reason": "recent hourly encrypted backup job succeeded", "url": str(latest.get("html_url") or "")}
 
     if not enabled:
         return {"state": "approval_required", "reason": "automatic hourly backup recovery is disabled pending explicit owner authorization"}
