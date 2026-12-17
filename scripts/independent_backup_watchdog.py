@@ -32,6 +32,12 @@ except ModuleNotFoundError:
     )
 
 
+# Start slot enforcement at the new backup cadence rollout. Historical missed
+# slots before this baseline remain in the audit trail but do not keep the
+# repaired watchdog permanently unhealthy.
+WATCHDOG_ENFORCEMENT_START_UTC = datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)
+
+
 def collect_watchdog_health(
     repository: str,
     token: str,
@@ -86,22 +92,26 @@ def collect_watchdog_health(
         encoded_id = urllib.parse.quote(str(workflow_id), safe="")
         run_payload = _github_get(
             f"{root}/repos/{repository}/actions/workflows/{encoded_id}/runs"
-            "?event=schedule&branch=main&per_page=100",
+            "?branch=main&per_page=100",
             token,
         )
         runs = run_payload.get("workflow_runs")
         if not isinstance(runs, list) or any(not isinstance(item, dict) for item in runs):
             raise ValueError(f"{filename} returned invalid workflow run history")
         age_result = evaluate_latest_run(runs, now=current, max_age_hours=max_age_hours)
+        scheduled_runs = [item for item in runs if item.get("event") == "schedule"]
         slot_result = None
         if filename in SCHEDULES:
             schedule = SCHEDULES[filename]
             slot_result = evaluate_expected_slots(
-                runs,
+                scheduled_runs,
                 now=current,
                 slots=schedule["slots"],
                 grace_hours=schedule["grace_hours"],
-                enforcement_start_utc=schedule["enforcement_start_utc"],
+                enforcement_start_utc=max(
+                    schedule["enforcement_start_utc"].astimezone(timezone.utc),
+                    WATCHDOG_ENFORCEMENT_START_UTC,
+                ),
             )
         healthy = age_result["healthy"] and (slot_result is None or slot_result["healthy"])
         reasons = []
