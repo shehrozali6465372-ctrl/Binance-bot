@@ -28,6 +28,11 @@ class ProductionSchemaPostflightWorkflowTests(unittest.TestCase):
         self.assertIn("current_user", source)
         self.assertIn("transaction_read_only", source)
         self.assertIn("ssl_in_use", source)
+        self.assertIn("pg_class", source)
+        self.assertIn("pg_attribute", source)
+        self.assertNotIn("information_schema.tables", source)
+        self.assertNotIn("information_schema.columns", source)
+        self.assertNotIn("information_schema.sequences", source)
 
     def test_schema_audit_uses_strict_read_only_connection_helper(self):
         source = Path("scripts/audit_postgres_schema_postflight.py").read_text()
