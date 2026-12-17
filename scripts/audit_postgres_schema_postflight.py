@@ -86,17 +86,24 @@ def assert_production_connection_identity(connection, metadata):
 def audit_postgres_schema(connection, contract):
     """Compare migration-derived object names with PostgreSQL catalogs."""
     tables = {row["table_name"] for row in connection.execute(
-        "SELECT table_name FROM information_schema.tables "
-        "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+        "SELECT c.relname AS table_name FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')"
     ).fetchall()}
     indexes = {row["indexname"] for row in connection.execute(
         "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
     ).fetchall()}
     columns = {(row["table_name"], row["column_name"]) for row in connection.execute(
-        "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'"
+        "SELECT t.relname AS table_name, a.attname AS column_name "
+        "FROM pg_attribute a JOIN pg_class t ON t.oid = a.attrelid "
+        "JOIN pg_namespace n ON n.oid = t.relnamespace "
+        "WHERE n.nspname = 'public' AND t.relkind IN ('r', 'p') "
+        "AND a.attnum > 0 AND NOT a.attisdropped"
     ).fetchall()}
     sequences = {row["sequence_name"] for row in connection.execute(
-        "SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema = 'public'"
+        "SELECT c.relname AS sequence_name FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE n.nspname = 'public' AND c.relkind = 'S'"
     ).fetchall()}
     missing_constraints = []
     if contract["constraints"]:

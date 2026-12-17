@@ -34,13 +34,13 @@ class FakeConnection:
 
     def execute(self, query, params=()):
         self.queries.append((query, params))
-        if "information_schema.tables" in query:
+        if "pg_class c" in query and "c.relkind IN ('r', 'p')" in query:
             return FakeResult([{"table_name": name} for name in sorted(self.tables)])
         if "pg_indexes" in query:
             return FakeResult([{"indexname": name} for name in sorted(self.indexes)])
-        if "information_schema.columns" in query:
+        if "pg_attribute" in query:
             return FakeResult([{"table_name": table, "column_name": column} for table, column in sorted(self.columns)])
-        if "information_schema.sequences" in query:
+        if "c.relkind = 'S'" in query:
             return FakeResult([{"sequence_name": name} for name in sorted(self.sequences)])
         if "c.conname = ANY(%s)" in query:
             return FakeResult([
