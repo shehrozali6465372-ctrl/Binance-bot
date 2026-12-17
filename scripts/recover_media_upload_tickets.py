@@ -50,6 +50,11 @@ def connect_read_only_media_recovery_target(
     *, application_name: str = "binance_media_ticket_recovery_target_guard",
 ):
     """Open an allowlisted PostgreSQL connection with server-enforced read-only defaults."""
+    if not isinstance(dsn, str):
+        raise RuntimeError("production database connection settings are invalid")
+    dsn = dsn.strip()
+    if not dsn:
+        raise RuntimeError("production database connection settings are invalid")
     try:
         info = conninfo_to_dict(dsn)
     except Exception:
