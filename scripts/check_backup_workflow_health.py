@@ -362,6 +362,7 @@ def recover_missed_hourly_backup(
     now: datetime | None = None,
     enabled: bool = False,
     max_age_hours: int = 1,
+    max_age_minutes: int = 45,
     recovery_cooldown_minutes: int = 30,
 ) -> dict[str, Any]:
     """Dispatch one encrypted hourly backup when its successful run is stale.
@@ -369,7 +370,7 @@ def recover_missed_hourly_backup(
     Recovery is owner-gated, deduplicated against recent in-flight/completed
     dispatches, and uses the existing read-only encrypted backup workflow.
     """
-    if max_age_hours <= 0 or recovery_cooldown_minutes <= 0:
+    if max_age_hours <= 0 or max_age_minutes <= 0 or recovery_cooldown_minutes <= 0:
         raise ValueError("hourly recovery age and cooldown must be positive")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     root = api_url.rstrip("/")
@@ -416,7 +417,7 @@ def recover_missed_hourly_backup(
         age_seconds = max(0, int((current - created).total_seconds()))
         if age_seconds <= max_age_hours * 3600 and status in {"queued", "in_progress", "requested", "waiting", "pending"}:
             return {"state": "pending", "reason": "hourly backup run is already in flight", "url": str(latest.get("html_url") or "")}
-        if age_seconds <= max_age_hours * 3600 and status == "completed" and conclusion == "success":
+        if age_seconds <= max_age_minutes * 60 and status == "completed" and conclusion == "success":
             if _hourly_backup_job_succeeded(latest, token):
                 return {"state": "not_due", "reason": "recent hourly encrypted backup job succeeded", "url": str(latest.get("html_url") or "")}
 
