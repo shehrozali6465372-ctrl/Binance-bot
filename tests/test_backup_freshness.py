@@ -2,7 +2,9 @@ import unittest
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
-from scripts.check_backup_freshness import evaluate_inventory
+from unittest.mock import Mock
+
+from scripts.check_backup_freshness import evaluate_inventory, evaluate_inventory_with_retry
 
 
 class BackupFreshnessTests(unittest.TestCase):
@@ -27,6 +29,34 @@ class BackupFreshnessTests(unittest.TestCase):
         self.assertEqual(evaluate_inventory(fresh, now=self.now)["age_seconds"], 59 * 60)
         with self.assertRaisesRegex(ValueError, "stale"):
             evaluate_inventory(stale, now=self.now)
+
+    def test_retries_stale_inventory_during_concurrent_backup_then_passes(self):
+        stale = [self.item("binance_publisher_production-20261206T105900Z.dump.age", self.now - timedelta(minutes=61))]
+        fresh = [self.item("binance_publisher_production-20261206T115500Z.dump.age", self.now - timedelta(minutes=5))]
+        fetch = Mock(side_effect=[stale, fresh])
+        pause = Mock()
+        result = evaluate_inventory_with_retry(fetch, now=self.now, attempts=2, delay_seconds=30, sleep=pause)
+        self.assertEqual(result["age_seconds"], 300)
+        self.assertEqual(fetch.call_count, 2)
+        pause.assert_called_once_with(30)
+
+    def test_retry_exhaustion_still_fails_closed_on_stale_inventory(self):
+        stale = [self.item("binance_publisher_production-20261206T105900Z.dump.age", self.now - timedelta(minutes=61))]
+        fetch = Mock(return_value=stale)
+        pause = Mock()
+        with self.assertRaisesRegex(ValueError, "stale"):
+            evaluate_inventory_with_retry(fetch, now=self.now, attempts=3, delay_seconds=7, sleep=pause)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(pause.call_count, 2)
+
+    def test_future_timestamp_fails_immediately_without_retry(self):
+        future = [self.item("binance_publisher_production-20261206T120000Z.dump.age", self.now + timedelta(minutes=6))]
+        fetch = Mock(return_value=future)
+        pause = Mock()
+        with self.assertRaisesRegex(ValueError, "future"):
+            evaluate_inventory_with_retry(fetch, now=self.now, attempts=5, sleep=pause)
+        fetch.assert_called_once_with()
+        pause.assert_not_called()
 
     def test_rejects_empty_inventory(self):
         with self.assertRaisesRegex(ValueError, "no encrypted production backups"):
@@ -60,6 +90,10 @@ class BackupFreshnessWorkflowTests(unittest.TestCase):
     def test_monitor_is_daily_read_only_and_has_no_code_push_or_pr_trigger(self):
         workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
         self.assertIn('cron: "*/15 * * * *"', workflow)
+        self.assertIn("group: binance-production-db-backup-freshness-monitor", workflow)
+        self.assertNotIn("group: binance-production-db-backup\n", workflow)
+        backup_workflow = Path(".github/workflows/hourly-database-backup.yml").read_text()
+        self.assertIn("group: binance-production-db-backup\n", backup_workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("pull_request:", workflow)
         self.assertNotIn("push:", workflow)

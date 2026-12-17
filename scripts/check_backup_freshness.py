@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -60,6 +61,37 @@ def evaluate_inventory(
     }
 
 
+def evaluate_inventory_with_retry(
+    fetch_inventory,
+    *,
+    now: datetime | None = None,
+    attempts: int = 5,
+    delay_seconds: int = 30,
+    sleep=time.sleep,
+) -> dict[str, Any]:
+    """Recheck transient stale/empty inventories while a scheduled backup uploads.
+
+    GitHub schedules the backup and freshness monitor independently. A monitor
+    can therefore observe the previous object while a valid backup is still
+    being uploaded. Retry only those transient inventory states; malformed
+    metadata, future timestamps and all other validation failures remain fatal.
+    """
+    if attempts < 1 or delay_seconds < 0:
+        raise ValueError("retry attempts and delay must be valid")
+    for attempt in range(attempts):
+        try:
+            return evaluate_inventory(fetch_inventory(), now=now)
+        except ValueError as exc:
+            transient = (
+                "latest encrypted production backup is stale" in str(exc)
+                or "no encrypted production backups found" in str(exc)
+            )
+            if not transient or attempt == attempts - 1:
+                raise
+            sleep(delay_seconds)
+    raise AssertionError("unreachable freshness retry state")
+
+
 def main() -> int:
     bucket = os.environ.get("B2_BUCKET_NAME", "").strip()
     prefix = os.environ.get("B2_PREFIX", "postgres/daily").strip("/")
@@ -74,20 +106,23 @@ def main() -> int:
         RCLONE_CONFIG_B2_ACCOUNT=account,
         RCLONE_CONFIG_B2_KEY=key,
     )
-    result = subprocess.run(
-        ["rclone", "lsjson", remote, "--files-only"],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    try:
-        items = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise SystemExit("B2 inventory returned invalid JSON") from exc
-    if not isinstance(items, list):
-        raise SystemExit("B2 inventory must be a JSON array")
-    status = evaluate_inventory(items)
+    def fetch_inventory() -> list[dict[str, Any]]:
+        result = subprocess.run(
+            ["rclone", "lsjson", remote, "--files-only"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        try:
+            items = json.loads(result.stdout)
+        except json.JSONDecodeError as exc:
+            raise SystemExit("B2 inventory returned invalid JSON") from exc
+        if not isinstance(items, list):
+            raise SystemExit("B2 inventory must be a JSON array")
+        return items
+
+    status = evaluate_inventory_with_retry(fetch_inventory)
     age_hours = status["age_seconds"] / 3600
     print(
         "BACKUP_FRESHNESS=PASS "
