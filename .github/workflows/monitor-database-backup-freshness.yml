@@ -15,7 +15,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: binance-production-db-backup-freshness
+  # This read-only B2 inventory check must not queue behind or block the backup upload.
+  group: binance-production-db-backup-freshness-monitor
   cancel-in-progress: false
 
 jobs:

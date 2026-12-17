@@ -336,6 +336,102 @@ def recover_missed_freshness_slot(
 
 
 
+
+def _hourly_backup_job_succeeded(run: dict[str, Any], token: str) -> bool:
+    """Require the actual encrypted-backup job to succeed, not just its workflow."""
+    jobs_url = run.get("jobs_url")
+    if not isinstance(jobs_url, str) or not jobs_url.startswith("https://api.github.com/"):
+        return False
+    payload = _github_get(jobs_url, token)
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list):
+        return False
+    backup_jobs = [
+        job for job in jobs
+        if isinstance(job, dict)
+        and job.get("name") == "Read-only encrypted off-site backup"
+    ]
+    return len(backup_jobs) == 1 and backup_jobs[0].get("conclusion") == "success"
+
+
+def recover_missed_hourly_backup(
+    repository: str,
+    token: str,
+    api_url: str,
+    *,
+    now: datetime | None = None,
+    enabled: bool = False,
+    max_age_hours: int = 1,
+    recovery_cooldown_minutes: int = 30,
+) -> dict[str, Any]:
+    """Dispatch one encrypted hourly backup when its successful run is stale.
+
+    Recovery is owner-gated, deduplicated against recent in-flight/completed
+    dispatches, and uses the existing read-only encrypted backup workflow.
+    """
+    if max_age_hours <= 0 or recovery_cooldown_minutes <= 0:
+        raise ValueError("hourly recovery age and cooldown must be positive")
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    root = api_url.rstrip("/")
+    workflows_payload = _github_get(
+        f"{root}/repos/{repository}/actions/workflows?per_page=100", token
+    )
+    workflow = next((
+        item for item in workflows_payload.get("workflows", [])
+        if item.get("path", "").rsplit("/", 1)[-1] == "hourly-database-backup.yml"
+    ), None)
+    if not workflow:
+        return {"state": "dispatch_failed", "reason": "hourly backup workflow was not found"}
+    if workflow.get("state") != "active":
+        return {"state": "dispatch_failed", "reason": f"hourly backup workflow is not active ({workflow.get('state') or 'unknown'})"}
+    workflow_id_value = workflow.get("id")
+    if not isinstance(workflow_id_value, int) or workflow_id_value <= 0:
+        return {"state": "dispatch_failed", "reason": "hourly backup workflow ID is invalid"}
+    workflow_id = urllib.parse.quote(str(workflow_id_value), safe="")
+    runs_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/runs"
+    all_runs = _github_get(runs_url + "?branch=main&per_page=100", token).get("workflow_runs", [])
+    if not isinstance(all_runs, list) or any(not isinstance(item, dict) for item in all_runs):
+        raise ValueError("GitHub hourly backup run history response is invalid")
+    recent_recoveries = [
+        item for item in all_runs
+        if item.get("event") == "workflow_dispatch"
+        and isinstance(item.get("created_at"), str)
+        and _timestamp(item["created_at"]) >= current - timedelta(minutes=recovery_cooldown_minutes)
+    ]
+    if recent_recoveries:
+        latest_recovery = max(recent_recoveries, key=lambda item: _timestamp(item["created_at"]))
+        status, conclusion = latest_recovery.get("status"), latest_recovery.get("conclusion")
+        if status == "completed" and conclusion == "success":
+            state = "recovered" if _hourly_backup_job_succeeded(latest_recovery, token) else "failed"
+        elif status in {"queued", "in_progress", "requested", "waiting", "pending"}:
+            state = "pending"
+        else:
+            state = "failed"
+        return {"state": state, "reason": f"recent hourly recovery run {status}/{conclusion or 'in-flight'}", "url": str(latest_recovery.get("html_url") or "")}
+
+    latest = max(all_runs, key=lambda item: _timestamp(item["created_at"])) if all_runs else None
+    if latest:
+        created = _timestamp(latest["created_at"])
+        status, conclusion = latest.get("status"), latest.get("conclusion")
+        age_seconds = max(0, int((current - created).total_seconds()))
+        if age_seconds <= max_age_hours * 3600 and status in {"queued", "in_progress", "requested", "waiting", "pending"}:
+            return {"state": "pending", "reason": "hourly backup run is already in flight", "url": str(latest.get("html_url") or "")}
+        if age_seconds <= max_age_hours * 3600 and status == "completed" and conclusion == "success":
+            if _hourly_backup_job_succeeded(latest, token):
+                return {"state": "not_due", "reason": "recent hourly encrypted backup job succeeded", "url": str(latest.get("html_url") or "")}
+
+    if not enabled:
+        return {"state": "approval_required", "reason": "automatic hourly backup recovery is disabled pending explicit owner authorization"}
+
+    dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
+    try:
+        _github_post(dispatch_url, token, {"ref": "main"})
+    except Exception as exc:
+        return {"state": "dispatch_failed", "reason": f"hourly encrypted backup dispatch failed ({type(exc).__name__})"}
+    return {"state": "dispatched", "reason": "stale hourly backup detected; encrypted recovery dispatched"}
+
+
+
 def recover_missed_daily_backup(
     repository: str,
     token: str,
@@ -811,6 +907,23 @@ def main() -> int:
     token = os.environ["GITHUB_TOKEN"]
     api_url = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     results = collect_health(repository, token, api_url)
+    try:
+        hourly_recovery = recover_missed_hourly_backup(
+            repository, token, api_url,
+            enabled=os.environ.get("BACKUP_AUTO_RECOVERY_ENABLED", "false").strip().lower() == "true",
+        )
+    except Exception as exc:
+        hourly_recovery = {"state": "dispatch_failed", "reason": f"hourly backup recovery check failed ({type(exc).__name__})"}
+    print(
+        f"BACKUP_HOURLY_RECOVERY={hourly_recovery['state'].upper()} "
+        f"reason={hourly_recovery.get('reason', '')}"
+    )
+    hourly_result = next((item for item in results if item["workflow"] == "hourly-database-backup.yml"), None)
+    if hourly_result and hourly_recovery["state"] in {"not_due", "recovered"}:
+        hourly_result.update(healthy=True, reason=hourly_recovery.get("reason", "recent hourly backup verified"), url=hourly_recovery.get("url", hourly_result.get("url", "")))
+    elif hourly_result and hourly_recovery["state"] in {"approval_required", "dispatched", "pending", "failed", "dispatch_failed"}:
+        hourly_result.update(healthy=False, reason=hourly_recovery.get("reason", hourly_recovery["state"]), url=hourly_recovery.get("url", ""))
+
     try:
         daily_recovery = recover_missed_daily_backup(
             repository, token, api_url,
