@@ -87,7 +87,7 @@ class BackupFreshnessTests(unittest.TestCase):
 
 
 class BackupFreshnessWorkflowTests(unittest.TestCase):
-    def test_monitor_is_daily_read_only_and_has_no_code_push_or_pr_trigger(self):
+    def test_monitor_is_read_only_by_default_and_owner_gated_for_dispatch(self):
         workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
         self.assertIn('cron: "*/15 * * * *"', workflow)
         self.assertIn("group: binance-production-db-backup-freshness-monitor", workflow)
@@ -97,7 +97,9 @@ class BackupFreshnessWorkflowTests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("pull_request:", workflow)
         self.assertNotIn("push:", workflow)
-        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn("permissions:\n  actions: write\n  contents: read", workflow)
+        self.assertIn("if: vars.BACKUP_AUTO_RECOVERY_ENABLED == 'true'", workflow)
+        self.assertIn("python scripts/recover_hourly_backup_if_stale.py", workflow)
         self.assertIn("B2_APPLICATION_KEY_ID:", workflow)
         self.assertIn("B2_APPLICATION_KEY:", workflow)
         self.assertIn("python scripts/check_backup_freshness.py", workflow)
