@@ -12,6 +12,7 @@ on:
         type: string
 
 permissions:
+  actions: write
   contents: read
 
 concurrency:
@@ -47,6 +48,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends rclone
+
+      - name: Recover stale hourly backup when explicitly owner-enabled
+        if: vars.BACKUP_AUTO_RECOVERY_ENABLED == 'true'
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          BACKUP_AUTO_RECOVERY_ENABLED: ${{ vars.BACKUP_AUTO_RECOVERY_ENABLED }}
+        run: python scripts/recover_hourly_backup_if_stale.py
 
       - name: Fail if latest encrypted production backup is older than the 1-hour RPO target
         env:
