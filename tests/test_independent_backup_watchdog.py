@@ -22,7 +22,12 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
                 {"created_at": "2026-12-17T06:10:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
                 {"created_at": "2026-12-17T12:10:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
             ],
-            4: [{"created_at": "2026-12-17T12:10:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}],
+            4: [
+                {"created_at": f"2026-12-17T{hour:02d}:{minute + 2:02d}:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}
+                for hour in range(1, 13)
+                for minute in (7, 37)
+                if (hour, minute) >= (1, 37) and (hour, minute) <= (12, 7)
+            ],
             3: [
                 {"created_at": "2026-12-16T15:15:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
                 {"created_at": "2026-12-16T21:15:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
@@ -131,3 +136,27 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IndependentHourlyBackupSlotCoverageTests(unittest.TestCase):
+    def test_missing_half_hour_backup_slot_is_detected_even_when_latest_run_is_fresh(self):
+        from scripts.check_backup_workflow_health import evaluate_expected_slots, SCHEDULES
+
+        now = datetime(2026, 12, 17, 12, 30, tzinfo=timezone.utc)
+        schedule = SCHEDULES["hourly-database-backup.yml"]
+        runs = [{
+            "created_at": "2026-12-17T12:10:00Z",
+            "status": "completed",
+            "conclusion": "success",
+        }]
+        result = evaluate_expected_slots(
+            runs,
+            now=now,
+            slots=schedule["slots"],
+            grace_hours=schedule["grace_hours"],
+            enforcement_start_utc=schedule["enforcement_start_utc"],
+        )
+
+        self.assertFalse(result["healthy"])
+        self.assertIn("2026-12-17 11:37 UTC", result["reason"])
+        self.assertGreater(result["checked_slots"], 1)

@@ -22,6 +22,14 @@ FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))
 FRESHNESS_SLOT_GRACE_HOURS = 2
 MAX_RENDER_EVENT_PAGES = 10
 SCHEDULES = {
+    "hourly-database-backup.yml": {
+        # The backup workflow runs at minute 07 and 37 each hour. A 20-minute
+        # grace accommodates normal Actions queue delay without overlapping
+        # adjacent 30-minute slot windows.
+        "slots": tuple((hour, minute) for hour in range(24) for minute in (7, 37)),
+        "grace_hours": 1 / 3,
+        "enforcement_start_utc": datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc),
+    },
     "daily-database-backup.yml": {
         "slots": ((3, 30),),
         "grace_hours": 2,
