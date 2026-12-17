@@ -10693,3 +10693,46 @@ This checkpoint supersedes conflicting older target-candidate and role-membershi
 - The first audit run 49936182163 failed before database connection because the script was imported as a package. PR #159 fixed direct-script import fallback. The next audit 49936745897 reported permission-filtered false negatives from information_schema; PR #160 replaced those inventories with PostgreSQL catalogs. Run 49937363187 then showed only the historical idx_solana_quarantine_pending as missing; source migration 0009_solana_quarantine_keyset_index.sql explicitly drops that index and creates idx_solana_quarantine_pending_keyset. PR #161 corrected index lifecycle processing. These were audit implementation corrections; no production objects were changed.
 - Scope limitation remains explicit: this is a BOUNDED SCHEMA OBJECT-PRESENCE/VALIDITY PASS, not full semantic DDL equivalence. It does not compare every column type/nullability/default, exact index predicates/expressions/uniqueness/include columns, inline constraint/FK semantics, triggers/functions, ownership, or ACLs. Existing role and migration-ledger audits remain separate evidence. Do not treat this subgate as complete production acceptance.
 - Merge records: PR #158 -> 72aeb027cbcdd7113f442506c2379190f877bcae; PR #159 -> 163b498c6c548cf94301e06cd7d8368916ad642c; PR #160 -> a84ecc18f4a9e73e9f2b937214e725a204fe4f6a; PR #161 -> 4f1e1baa1dfaf3f1132b1c42fd6d6e7744698cbf. Each PR passed the configured required checks; run-agent was skipped by policy, not failed.
+
+## 2026-12-17 — Backup RPO, restore acceptance, and external monitoring continuation
+
+### Merged remediation PRs
+- PR #163: restore preflight now verifies the dedicated restore role has CREATE on public before invoking pg_restore; missing privilege fails before restore writes.
+- PR #164: added the independently schedulable backup workflow watchdog.
+- PR #165: added an encrypted PostgreSQL backup every 30 minutes and moved the read-only B2 freshness check to every 15 minutes. Hourly freshness limits are enforced by the health workflow.
+- PR #166: independent watchdog now counts manual runs toward current freshness, while only scheduled runs satisfy scheduled-slot coverage; historical missed slots before the rollout baseline do not keep the watchdog permanently unhealthy.
+- PR #167: scheduled health checks count successful manual backup/freshness runs for freshness evaluation.
+- PR #168: added scripts/run_render_backup_monitor.py to run the existing media monitor and independent backup watchdog on the existing Render Cron service. It fails closed unless the read-only database allowlist and GitHub read-only token are configured, and refuses to run if MEDIA_RECOVERY_ENABLED is not false. The Render service command has NOT yet been switched to this wrapper.
+
+### Verified backup and restore evidence
+- Manual encrypted backup workflow run 49951059552 succeeded using the new 30-minute backup workflow.
+- B2 latest archive observed: binance_publisher_production-20261217T013000Z.dump.age; 162,093 bytes. The object was present in binance-w2e-db-backups-2026/postgres/daily.
+- Manual B2 freshness workflow run 49951333432 succeeded after the new archive. This proves the current object passes the freshness check, but it is a manual run, not proof that the 15-minute scheduled monitor is consistently firing.
+- Disposable restore workflow run 49949119672 succeeded against the 2026-12-16 encrypted archive. Restore duration was approximately 97 seconds, below the 4-hour RTO objective.
+- Post-restore read-only validation: 54 public tables, 111 indexes, 10 sequences, 28 migration ledger entries; all 28 checksums matched source migrations; missing schema objects 0; invalid indexes 0; unvalidated constraints 0.
+- The restore acceptance database and the temporary PITR branch were deleted after validation. No production migration or production data write occurred.
+- The restore role was recreated as binance_backup_restore, scoped read_write on the disposable branch's cloned production database and owner of the disposable restore database. It is not superuser, has no createdb/createrole/replication/bypassrls attributes, and has CREATE on public through database ownership. The exact target identity is pinned by GitHub environment variables and the environment DSN secret.
+
+### B2 retention and key security
+- Read-only bucket audit of binance-w2e-db-backups-2026 confirmed bucket type allPrivate.
+- Lifecycle: hide after 14 days; delete 1 day after hiding. Object Lock is disabled.
+- The local audit key has broad administrative/write/delete capabilities. It is NOT least privilege and remains an open security blocker.
+- GitHub currently has the restore key (B2_RESTORE_APPLICATION_KEY_ID / B2_RESTORE_APPLICATION_KEY) and the broad backup key (B2_APPLICATION_KEY_ID / B2_APPLICATION_KEY). The dedicated B2 audit secrets are not configured.
+- Required owner action: create a bucket- and prefix-scoped backup writer key with only list/list-files/read-files/write-files/delete-files capabilities, plus a separate audit key with listBuckets/readBucketRetentions only; add them to GitHub secrets. After the workflows are switched and verified, revoke the old broad key and remove its local copy. Do not use the broad key as the permanent production credential.
+
+### Render monitoring readiness
+- Existing Cron service: crn-dc67756c6qcc73bao9gg (binance-media-upload-recovery), currently every 15 minutes, auto-deploy off.
+- Existing command remains python scripts/recover_media_upload_tickets.py --limit 5; monitoring has been skipped because POSTGRES_DSN, POSTGRES_ALLOWED_HOST, and POSTGRES_ALLOWED_DATABASE are not configured.
+- Generated a local-only read-only monitor DSN at /tmp/render-media-monitor.dsn using existing production role binance_backup_reader. Do not copy its secret value into project documentation or chat.
+- Read-only production role check: database binance_publisher_production, role binance_backup_reader, transaction_read_only=on, no superuser/createdb/createrole/replication/bypassrls attributes, SELECT on 54 public tables, and zero INSERT/UPDATE/DELETE table privileges.
+- Required Render environment: POSTGRES_DSN from the local DSN file; POSTGRES_ALLOWED_HOST=ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech; POSTGRES_ALLOWED_DATABASE=binance_publisher_production; a fine-grained GitHub token with read-only Actions/workflow access to this repository; keep MEDIA_RECOVERY_ENABLED=false.
+- After those values are entered in Render, update the existing Cron command via Render CLI to python scripts/run_render_backup_monitor.py. This will reuse the existing paid Cron service and will not create a second service. The Render CLI installed on the remote device does not expose an environment-variable update command; service env values require the Render dashboard/API owner action.
+
+### Remaining acceptance gates / production status
+- New backup cadence is implemented and one manual encrypted backup succeeded. As of 2026-12-17T01:48Z, no scheduled hourly-backup workflow run had yet appeared; the 30-minute schedule still needs a scheduled run observed before claiming continuous RPO acceptance.
+- PITR RPO <=1 hour is still not proven with deterministic production markers or sustained measurements. Prior PITR samples included one recovery point older than one hour.
+- RTO <=4 hours has a successful disposable restore sample (~97 seconds), with restored schema and migration ledger checks.
+- B2 least-privilege key rotation and dedicated audit key remain open.
+- Render independent watchdog/media monitoring code is merged but not deployed until the required Render environment values are set and the Cron command is switched.
+- Manual backup health alert workflow run 49952291760 succeeded and logged one accepted SMTP send attempt. Gmail inbox search did not find a matching alert, so end-to-end email delivery is NOT confirmed.
+- Production remains NO-GO. Keep BINANCE_AGENT_ENABLED=false, BINANCE_CMS_INGESTION_ENABLED=false, and MEDIA_RECOVERY_ENABLED=false. No publishing, CMS ingestion, production migrations, or production database writes are authorized by this checkpoint.
