@@ -59,3 +59,72 @@ class MediaRecoveryReadOnlyMonitoringEntrypointTests(unittest.TestCase):
                     self.assertEqual(main(["--monitor-only"]), 2)
         self.assertIn("POSTGRES_ALLOWED_DATABASE", stderr.getvalue())
         monitor.assert_not_called()
+
+
+class MediaMonitorFailureReasonCodeTests(unittest.TestCase):
+    def test_known_read_only_target_guards_map_to_stable_safe_codes(self):
+        from scripts.recover_media_upload_tickets import media_monitor_failure_reason_code
+
+        cases = {
+            "production database connection settings are invalid": "database_connection_settings_invalid",
+            "media recovery database allowlist is required": "database_allowlist_missing",
+            "media recovery database allowlist mismatch": "database_allowlist_mismatch",
+            "media recovery database host allowlist mismatch": "database_host_allowlist_mismatch",
+            "media recovery DSN hostaddr/service overrides are not permitted": "dsn_host_override_forbidden",
+            "media recovery requires sslmode=verify-full": "sslmode_not_verify_full",
+            "media recovery requires channel_binding=require": "channel_binding_not_required",
+            "media recovery client TLS is not active": "client_tls_inactive",
+            "connected database identity does not match the configured allowlist": "database_identity_mismatch",
+        }
+        for message, expected in cases.items():
+            with self.subTest(expected=expected):
+                self.assertEqual(media_monitor_failure_reason_code(RuntimeError(message)), expected)
+
+    def test_unknown_exception_message_is_never_returned_or_logged(self):
+        from scripts.recover_media_upload_tickets import media_monitor_failure_reason_code, main
+
+        secret_bearing_message = "unexpected internal error with DSN password=do-not-log"
+        self.assertEqual(
+            media_monitor_failure_reason_code(RuntimeError(secret_bearing_message)),
+            "monitor_runtime_error",
+        )
+
+        dsn = "postgresql://user:password@db.example.test/binance_publisher_production?sslmode=verify-full&channel_binding=require"
+        env = {
+            "MEDIA_RECOVERY_ENABLED": "false",
+            "POSTGRES_DSN": dsn,
+            "POSTGRES_ALLOWED_HOST": "db.example.test",
+            "POSTGRES_ALLOWED_DATABASE": "binance_publisher_production",
+        }
+        stderr = io.StringIO()
+        with patch.dict(os.environ, env, clear=True):
+            with patch(
+                "scripts.recover_media_upload_tickets.collect_media_recovery_monitoring",
+                side_effect=RuntimeError(secret_bearing_message),
+            ):
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(main([]), 1)
+        self.assertIn("reason_code=monitor_runtime_error", stderr.getvalue())
+        self.assertNotIn("do-not-log", stderr.getvalue())
+        self.assertNotIn("password", stderr.getvalue())
+
+    def test_known_guard_failure_is_reported_as_reason_code_only(self):
+        from scripts.recover_media_upload_tickets import main
+
+        dsn = "postgresql://user:password@db.example.test/binance_publisher_production?sslmode=verify-full&channel_binding=require"
+        env = {
+            "MEDIA_RECOVERY_ENABLED": "false",
+            "POSTGRES_DSN": dsn,
+            "POSTGRES_ALLOWED_HOST": "db.example.test",
+            "POSTGRES_ALLOWED_DATABASE": "binance_publisher_production",
+        }
+        stderr = io.StringIO()
+        with patch.dict(os.environ, env, clear=True):
+            with patch(
+                "scripts.recover_media_upload_tickets.collect_media_recovery_monitoring",
+                side_effect=RuntimeError("media recovery database host allowlist mismatch"),
+            ):
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(main([]), 1)
+        self.assertIn("reason_code=database_host_allowlist_mismatch", stderr.getvalue())
+        self.assertNotIn("allowlist mismatch", stderr.getvalue())

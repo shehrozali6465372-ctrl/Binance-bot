@@ -21,6 +21,30 @@ from layer1.publication_postgres import PostgresPublicationStore
 from layer1.publication_postgres_production import verify_production_publication_migrations
 
 
+_MEDIA_MONITOR_RUNTIME_ERROR_CODES = {
+    "production database connection settings are invalid": "database_connection_settings_invalid",
+    "media recovery database allowlist is required": "database_allowlist_missing",
+    "media recovery database allowlist mismatch": "database_allowlist_mismatch",
+    "media recovery database host allowlist mismatch": "database_host_allowlist_mismatch",
+    "media recovery DSN hostaddr/service overrides are not permitted": "dsn_host_override_forbidden",
+    "media recovery requires sslmode=verify-full": "sslmode_not_verify_full",
+    "media recovery requires channel_binding=require": "channel_binding_not_required",
+    "media recovery client TLS is not active": "client_tls_inactive",
+    "connected database identity does not match the configured allowlist": "database_identity_mismatch",
+}
+
+
+def media_monitor_failure_reason_code(exc: BaseException) -> str:
+    """Return a fixed, non-sensitive failure code; never include exception text."""
+    if isinstance(exc, RuntimeError):
+        return _MEDIA_MONITOR_RUNTIME_ERROR_CODES.get(str(exc), "monitor_runtime_error")
+    if exc.__class__.__module__.startswith("psycopg"):
+        return "database_driver_error"
+    if isinstance(exc, TimeoutError):
+        return "database_connection_timeout"
+    return "monitor_exception"
+
+
 def connect_read_only_media_recovery_target(
     dsn: str, allowed_host: str, allowed_database: str,
     *, application_name: str = "binance_media_ticket_recovery_target_guard",
@@ -117,7 +141,11 @@ def main(argv=None) -> int:
         try:
             metrics = collect_media_recovery_monitoring(dsn, allowed_host, allowed_database)
         except Exception as exc:
-            print(f"media monitoring failed closed: {type(exc).__name__}", file=sys.stderr)
+            print(
+                f"media monitoring failed closed: error_type={type(exc).__name__} "
+                f"reason_code={media_monitor_failure_reason_code(exc)}",
+                file=sys.stderr,
+            )
             return 1
         print("media recovery monitoring: " + ", ".join(f"{key}={value}" for key, value in metrics.items()))
         return 0
@@ -127,7 +155,11 @@ def main(argv=None) -> int:
             try:
                 metrics = collect_media_recovery_monitoring(dsn, allowed_host, allowed_database)
             except Exception as exc:
-                print(f"media monitoring failed closed: {type(exc).__name__}", file=sys.stderr)
+                print(
+                    f"media monitoring failed closed: error_type={type(exc).__name__} "
+                    f"reason_code={media_monitor_failure_reason_code(exc)}",
+                    file=sys.stderr,
+                )
                 return 1
             print("media recovery monitoring: " + ", ".join(f"{key}={value}" for key, value in metrics.items()))
         else:
