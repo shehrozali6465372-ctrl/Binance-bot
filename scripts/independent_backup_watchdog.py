@@ -163,18 +163,30 @@ def collect_watchdog_health(
                     f"checked_slots={slot_result.get('checked_slots', 0)} "
                     f"reason={slot_result['reason']}"
                 )
-        healthy = age_result["healthy"] and (slot_result is None or slot_result["healthy"])
+        # The health-alert workflow is a notification safety net, not a backup
+        # data-plane job. GitHub schedule dispatch is best-effort; its freshness
+        # SLO is the configured 8-hour latest-run bound above. Preserve missed
+        # half-hour slots as warnings without making a recent successful alert
+        # run fail the independent backup monitor.
+        slot_coverage_is_warning_only = filename == "backup-workflow-health-alert.yml"
+        healthy = age_result["healthy"] and (
+            slot_result is None or slot_result["healthy"] or slot_coverage_is_warning_only
+        )
         reasons = []
         if not age_result["healthy"]:
             reasons.append(age_result["reason"])
-        if slot_result is not None and not slot_result["healthy"]:
+        if slot_result is not None and not slot_result["healthy"] and not slot_coverage_is_warning_only:
             reasons.append(slot_result["reason"])
-        results.append({
+        result = {
             "workflow": filename,
             "healthy": healthy,
             "reason": "; ".join(reasons) if reasons else age_result["reason"],
+            "latest_run_healthy": age_result["healthy"],
             "checked_slots": slot_result.get("checked_slots", 0) if slot_result else 0,
-        })
+        }
+        if slot_coverage_is_warning_only and slot_result is not None and not slot_result["healthy"]:
+            result["schedule_warning"] = slot_result["reason"]
+        results.append(result)
     return results
 
 
@@ -277,7 +289,14 @@ def main() -> int:
         f"reason={recovery.get('reason', '')}"
     )
     hourly_result = next((item for item in results if item["workflow"] == "hourly-database-backup.yml"), None)
-    if recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and hourly_result:
+    if recovery_state == "recovered" and hourly_result:
+        if not hourly_result.get("healthy", False):
+            hourly_result["schedule_warning"] = hourly_result.get("reason", "historical hourly slot gaps")
+        hourly_result.update(
+            healthy=True,
+            reason=recovery.get("reason", "verified encrypted backup covers the latest due hourly slot"),
+        )
+    elif recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and hourly_result:
         hourly_result.update(
             healthy=False,
             reason=f"{recovery.get('reason', recovery_state)}; verified backup recovery state={recovery_state}",
@@ -319,11 +338,19 @@ def main() -> int:
         )
         if freshness_state == "recovered":
             freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
-            if freshness_result:
+            if freshness_result and freshness_result.get("latest_run_healthy", False):
+                # A recovery for an older slot cannot override a stale latest
+                # monitor run; only clear slot-coverage alerts when the latest
+                # monitor execution itself remains inside its freshness SLO.
                 freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "freshness slot recovered"))
 
     unhealthy = []
     for result in results:
+        if result.get("schedule_warning"):
+            print(
+                "INDEPENDENT_BACKUP_WATCHDOG=SCHEDULE_WARNING "
+                f"workflow={result['workflow']} reason={result['schedule_warning']}"
+            )
         state = "PASS" if result["healthy"] else "ALERT"
         print(
             f"INDEPENDENT_BACKUP_WATCHDOG={state} "

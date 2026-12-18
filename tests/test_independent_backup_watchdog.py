@@ -578,3 +578,100 @@ class BackupHealthAlertFallbackDispatchTests(unittest.TestCase):
         self.assertIn("inputs.alert_only", workflow)
         self.assertIn("BACKUP_AUTO_RECOVERY_ENABLED", workflow)
         self.assertIn("DAILY_BACKUP_AUTO_RECOVERY_ENABLED", workflow)
+
+
+class IndependentBackupWatchdogHistoricalSlotWarningTests(unittest.TestCase):
+    def test_recent_health_alert_run_is_healthy_while_historical_slot_gaps_remain_auditable(self):
+        now = datetime(2026, 12, 18, 23, 15, tzinfo=timezone.utc)
+        workflows = [
+            {"id": 1, "path": ".github/workflows/daily-database-backup.yml", "state": "active"},
+            {"id": 4, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"},
+            {"id": 2, "path": ".github/workflows/monitor-database-backup-freshness.yml", "state": "active"},
+            {"id": 3, "path": ".github/workflows/backup-workflow-health-alert.yml", "state": "active"},
+        ]
+        runs = {
+            1: [],
+            4: [{"created_at": "2026-12-18T23:07:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}],
+            2: [{"created_at": "2026-12-18T23:07:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}],
+            3: [{"created_at": "2026-12-18T23:08:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}],
+        }
+
+        def fake_get(url, token):
+            if url.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": workflows}
+            workflow_id = int(url.split("/workflows/")[1].split("/")[0])
+            return {"workflow_runs": runs[workflow_id]}
+
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get):
+            results = collect_watchdog_health("org/repo", "token", "https://api.github.com", now=now)
+
+        health_alert = next(item for item in results if item["workflow"] == "backup-workflow-health-alert.yml")
+        self.assertTrue(health_alert["healthy"])
+        self.assertIn("missing/failed scheduled slot(s)", health_alert["schedule_warning"])
+
+    def test_verified_hourly_recovery_clears_current_alert_but_preserves_slot_warning(self):
+        import contextlib
+        import io
+        from scripts.independent_backup_watchdog import main
+
+        results = [
+            {"workflow": "daily-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 1},
+            {"workflow": "hourly-database-backup.yml", "healthy": False, "reason": "missing/failed scheduled slot(s): old slot", "checked_slots": 48},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "reason": "recent", "checked_slots": 4},
+            {"workflow": "backup-workflow-health-alert.yml", "healthy": True, "reason": "recent", "checked_slots": 48},
+        ]
+        output = io.StringIO()
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "org/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+            "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED": "false",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=results), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "recovered", "slot": "2026-12-18T22:37:00Z", "reason": "verified encrypted backup covers latest due slot"},
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot",
+            return_value={"state": "not_due", "reason": "freshness monitor current"},
+        ), contextlib.redirect_stdout(output):
+            exit_code = main()
+
+        self.assertEqual(exit_code, 0)
+        self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=SCHEDULE_WARNING workflow=hourly-database-backup.yml", output.getvalue())
+        self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=hourly-database-backup.yml", output.getvalue())
+
+
+class IndependentBackupRecoveryStaleFreshnessTests(unittest.TestCase):
+    def test_old_recovered_freshness_slot_does_not_mask_stale_latest_monitor_run(self):
+        import contextlib
+        import io
+        from scripts.independent_backup_watchdog import main
+
+        health = [
+            {"workflow": "daily-database-backup.yml", "healthy": True, "reason": "daily backup verified", "checked_slots": 1},
+            {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "encrypted backup verified", "checked_slots": 48},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": False, "reason": "latest scheduled run is older than 1 hours", "checked_slots": 4, "latest_run_healthy": False},
+            {"workflow": "backup-workflow-health-alert.yml", "healthy": True, "reason": "recent scheduled run succeeded", "checked_slots": 48},
+        ]
+        output = io.StringIO()
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+        }, clear=True), patch(
+            "scripts.independent_backup_watchdog.collect_watchdog_health", return_value=health
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "not_due", "reason": "recent encrypted backup verified"},
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot",
+            return_value={"state": "recovered", "slot": "2026-12-18T12:07:00Z", "reason": "older slot recovered"},
+        ), contextlib.redirect_stdout(output):
+            result = main()
+
+        self.assertEqual(result, 1)
+        self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=ALERT workflow=monitor-database-backup-freshness.yml", output.getvalue())
+        self.assertIn("latest scheduled run is older than 1 hours", output.getvalue())
