@@ -182,13 +182,17 @@ class MediaRecoveryReadOnlyIdentityTests(unittest.TestCase):
         with patch("scripts.recover_media_upload_tickets.conninfo_to_dict", return_value=parsed):
             with patch("scripts.recover_media_upload_tickets.connect", return_value=conn):
                 with patch("scripts.recover_media_upload_tickets.monitor_media_upload_backlog", return_value={}):
-                    collect_media_recovery_monitoring(dsn, "db.example.test", "binance_publisher_production")
+                    return collect_media_recovery_monitoring(dsn, "db.example.test", "binance_publisher_production")
 
     def test_accepts_only_expected_backup_reader_in_read_only_non_privileged_session(self):
         conn = self.IdentityConnection()
-        self._validate(conn)
+        metrics = self._validate(conn)
         self.assertTrue(conn.closed)
         self.assertTrue(any("current_user" in sql and "transaction_read_only" in sql for sql in conn.calls))
+        self.assertEqual(metrics["database_host"], "db.example.test")
+        self.assertEqual(metrics["database_name"], "binance_publisher_production")
+        self.assertEqual(metrics["database_role"], "binance_backup_reader")
+        self.assertIs(metrics["database_read_only"], True)
 
     def test_rejects_unexpected_database_role(self):
         conn = self.IdentityConnection(user="binance_publisher_owner")
