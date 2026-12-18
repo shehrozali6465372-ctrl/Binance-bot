@@ -1142,3 +1142,64 @@ class RenderCronEmptyInventoryRegressionTests(unittest.TestCase):
         self.assertEqual(result["completed_count"], 0)
         self.assertIsNone(result["latest_completed_at"])
         self.assertEqual(result["missed_run_status"], "NOT_EVALUATED_NO_APPROVED_GRACE")
+
+
+class RenderCronEventPaginationRegressionTests(unittest.TestCase):
+    def test_collect_render_media_health_uses_top_level_cursor_for_event_pages(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        now = datetime(2026, 12, 18, 16, 0, tzinfo=timezone.utc)
+        first_page = [
+            {
+                "type": "cron_job_run_started",
+                "timestamp": "2026-12-18T15:40:00Z",
+                "details": {},
+            }
+            for _ in range(99)
+        ]
+        first_page.append({
+            "type": "cron_job_run_ended",
+            "timestamp": "2026-12-18T15:45:00Z",
+            "details": {"status": "successful"},
+        })
+        second_page = [{
+            "type": "cron_job_run_ended",
+            "timestamp": "2026-12-18T15:55:00Z",
+            "details": {"status": "successful"},
+        }]
+        log_page = {
+            "logs": [
+                {
+                    "message": (
+                        "media recovery monitoring: state_counts={} "
+                        "pending_count=0 failed_count=0 expired_lease_count=0 "
+                        "unacknowledged_upload_count=0"
+                    )
+                },
+                {"message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=hourly-database-backup.yml"},
+            ],
+            "hasMore": False,
+        }
+
+        def fake_render_get(url, token):
+            if "/events?" in url:
+                if "cursor=render-event-page-2" in url:
+                    return {"events": second_page}
+                return {"events": first_page, "cursor": "render-event-page-2"}
+            if "/logs?" in url:
+                return log_page
+            raise AssertionError(f"unexpected Render API URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_render_get):
+            result = collect_render_media_health(
+                "crn-test-service",
+                "test-token",
+                "https://api.render.com/v1",
+                owner_id="tea-test-owner",
+                now=now,
+            )
+
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["event_summary"]["completed_count"], 2)
+        self.assertEqual(result["event_summary"]["successful_count"], 2)
