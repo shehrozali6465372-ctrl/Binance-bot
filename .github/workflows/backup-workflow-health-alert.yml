@@ -4,6 +4,12 @@ on:
   schedule:
     - cron: "17,47 * * * *"
   workflow_dispatch:
+    inputs:
+      alert_only:
+        description: "Run alert checks without dispatching hourly or daily backup recovery."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   # Dispatch the read-only freshness workflow when a scheduled slot is missed.
@@ -43,8 +49,8 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_API_URL: ${{ github.api_url }}
-          BACKUP_AUTO_RECOVERY_ENABLED: ${{ vars.BACKUP_AUTO_RECOVERY_ENABLED }}
-          DAILY_BACKUP_AUTO_RECOVERY_ENABLED: ${{ vars.DAILY_BACKUP_AUTO_RECOVERY_ENABLED }}
+          BACKUP_AUTO_RECOVERY_ENABLED: ${{ inputs.alert_only && 'false' || vars.BACKUP_AUTO_RECOVERY_ENABLED }}
+          DAILY_BACKUP_AUTO_RECOVERY_ENABLED: ${{ inputs.alert_only && 'false' || vars.DAILY_BACKUP_AUTO_RECOVERY_ENABLED }}
           ALERT_SMTP_USERNAME: ${{ secrets.ALERT_SMTP_USERNAME }}
           ALERT_SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
           ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}

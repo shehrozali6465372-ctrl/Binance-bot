@@ -18,6 +18,7 @@ try:
         SCHEDULES,
         WORKFLOWS,
         _github_get,
+        _github_post,
         evaluate_expected_slots,
         evaluate_latest_run,
         _hourly_backup_job_succeeded,
@@ -177,6 +178,81 @@ def collect_watchdog_health(
     return results
 
 
+
+def dispatch_backup_health_alert_fallback(
+    repository: str,
+    token: str,
+    api_url: str,
+    *,
+    enabled: bool = False,
+    unhealthy: bool = False,
+    now: datetime | None = None,
+    cooldown_minutes: int = 30,
+) -> dict[str, Any]:
+    """Dispatch an alert-only health workflow when its GitHub schedule is stale.
+
+    This fallback is opt-in. It never dispatches backup recovery; the target
+    workflow receives alert_only=true and disables hourly/daily recovery for
+    that run. A recent or in-flight health-alert run suppresses duplicates.
+    """
+    if not enabled:
+        return {"state": "disabled", "reason": "alert fallback dispatch is disabled"}
+    if not unhealthy:
+        return {"state": "not_needed", "reason": "backup watchdog is healthy"}
+    if not repository.strip() or not token.strip():
+        return {"state": "dispatch_failed", "reason": "GitHub repository and dispatch token are required"}
+    if cooldown_minutes <= 0:
+        raise ValueError("alert fallback cooldown must be positive")
+
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    root = api_url.rstrip("/")
+    workflow_payload = _github_get(
+        f"{root}/repos/{repository}/actions/workflows?per_page=100", token
+    )
+    workflows = workflow_payload.get("workflows")
+    if not isinstance(workflows, list):
+        raise ValueError("GitHub workflow inventory response is invalid")
+    workflow = next((
+        item for item in workflows
+        if isinstance(item, dict)
+        and item.get("path", "").rsplit("/", 1)[-1] == "backup-workflow-health-alert.yml"
+    ), None)
+    if workflow is None:
+        return {"state": "dispatch_failed", "reason": "backup health-alert workflow was not found"}
+    if workflow.get("state") != "active":
+        return {"state": "dispatch_failed", "reason": f"backup health-alert workflow is not active ({workflow.get('state') or 'unknown'})"}
+    workflow_id = workflow.get("id")
+    if not isinstance(workflow_id, int) or workflow_id <= 0:
+        return {"state": "dispatch_failed", "reason": "backup health-alert workflow ID is invalid"}
+
+    encoded_id = urllib.parse.quote(str(workflow_id), safe="")
+    runs_payload = _github_get(
+        f"{root}/repos/{repository}/actions/workflows/{encoded_id}/runs?branch=main&per_page=20",
+        token,
+    )
+    runs = runs_payload.get("workflow_runs")
+    if not isinstance(runs, list) or any(not isinstance(item, dict) for item in runs):
+        raise ValueError("GitHub backup health-alert run history response is invalid")
+    valid_runs = [item for item in runs if isinstance(item.get("created_at"), str)]
+    if valid_runs:
+        latest = max(valid_runs, key=lambda item: _timestamp(item["created_at"]))
+        if latest.get("status") in {"queued", "in_progress", "requested", "waiting", "pending"}:
+            return {"state": "in_flight", "reason": "a backup health-alert workflow run is already in flight"}
+        latest_created = _timestamp(latest["created_at"])
+        if current - latest_created < timedelta(minutes=cooldown_minutes):
+            return {"state": "not_due", "reason": "a recent backup health-alert workflow run suppresses duplicate dispatch"}
+
+    dispatch_url = f"{root}/repos/{repository}/actions/workflows/{encoded_id}/dispatches"
+    _github_post(dispatch_url, token, {
+        "ref": "main",
+        "inputs": {"alert_only": "true"},
+    })
+    return {
+        "state": "dispatched",
+        "reason": "backup health-alert schedule is stale; alert-only fallback dispatched",
+        "workflow_id": workflow_id,
+    }
+
 def main() -> int:
     repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
     token = os.environ.get("GITHUB_TOKEN", "").strip()
@@ -265,6 +341,25 @@ def main() -> int:
         unhealthy.append({"workflow": "daily-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
     if recovery_enabled and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed"}:
         unhealthy.append({"workflow": "freshness-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
+    alert_fallback_enabled = os.environ.get(
+        "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED", "false"
+    ).strip().lower() == "true"
+    try:
+        alert_fallback = dispatch_backup_health_alert_fallback(
+            repository, token, api_url,
+            enabled=alert_fallback_enabled,
+            unhealthy=bool(unhealthy),
+        )
+    except Exception as exc:
+        alert_fallback = {
+            "state": "dispatch_failed",
+            "reason": f"alert fallback dispatch failed ({type(exc).__name__})",
+        }
+    print(
+        f"BACKUP_ALERT_FALLBACK={str(alert_fallback.get('state', 'unknown')).upper()} "
+        f"reason={alert_fallback.get('reason', '')}"
+    )
+
     if unhealthy:
         print(f"INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows={len(unhealthy)}")
         return 1

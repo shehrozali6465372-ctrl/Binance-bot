@@ -432,3 +432,149 @@ class IndependentBackupSlotRecoveryCorrelationTests(unittest.TestCase):
 
         hourly = next(item for item in results if item["workflow"] == "hourly-database-backup.yml")
         self.assertTrue(hourly["healthy"], hourly["reason"])
+
+
+class BackupHealthAlertFallbackDispatchTests(unittest.TestCase):
+    def test_disabled_flag_never_calls_github_api(self):
+        from scripts.independent_backup_watchdog import dispatch_backup_health_alert_fallback
+
+        with patch("scripts.independent_backup_watchdog._github_get") as get, patch(
+            "scripts.independent_backup_watchdog._github_post"
+        ) as post:
+            result = dispatch_backup_health_alert_fallback(
+                "owner/repo", "token", "https://api.github.com",
+                enabled=False, unhealthy=True,
+                now=datetime(2026, 12, 18, 16, 45, tzinfo=timezone.utc),
+            )
+        self.assertEqual(result["state"], "disabled")
+        get.assert_not_called()
+        post.assert_not_called()
+
+    def test_healthy_watchdog_does_not_dispatch_alert_fallback(self):
+        from scripts.independent_backup_watchdog import dispatch_backup_health_alert_fallback
+
+        with patch("scripts.independent_backup_watchdog._github_get") as get, patch(
+            "scripts.independent_backup_watchdog._github_post"
+        ) as post:
+            result = dispatch_backup_health_alert_fallback(
+                "owner/repo", "token", "https://api.github.com",
+                enabled=True, unhealthy=False,
+                now=datetime(2026, 12, 18, 16, 45, tzinfo=timezone.utc),
+            )
+        self.assertEqual(result["state"], "not_needed")
+        get.assert_not_called()
+        post.assert_not_called()
+
+    def test_stale_unhealthy_health_alert_workflow_dispatches_alert_only(self):
+        from scripts.independent_backup_watchdog import dispatch_backup_health_alert_fallback
+
+        workflows = [{
+            "id": 443455756,
+            "path": ".github/workflows/backup-workflow-health-alert.yml",
+            "state": "active",
+        }]
+        runs = {"workflow_runs": [{
+            "created_at": "2026-12-18T15:03:13Z",
+            "status": "completed",
+            "conclusion": "success",
+            "event": "schedule",
+        }]}
+
+        def fake_get(url, token):
+            if url.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": workflows}
+            if "/actions/workflows/443455756/runs" in url:
+                return runs
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        now = datetime(2026, 12, 18, 16, 45, tzinfo=timezone.utc)
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get), patch(
+            "scripts.independent_backup_watchdog._github_post"
+        ) as post:
+            result = dispatch_backup_health_alert_fallback(
+                "owner/repo", "token", "https://api.github.com",
+                enabled=True, unhealthy=True, now=now, cooldown_minutes=30,
+            )
+
+        self.assertEqual(result["state"], "dispatched")
+        post.assert_called_once_with(
+            "https://api.github.com/repos/owner/repo/actions/workflows/443455756/dispatches",
+            "token",
+            {"ref": "main", "inputs": {"alert_only": "true"}},
+        )
+
+    def test_recent_health_alert_run_suppresses_duplicate_fallback_dispatch(self):
+        from scripts.independent_backup_watchdog import dispatch_backup_health_alert_fallback
+
+        workflows = [{
+            "id": 443455756,
+            "path": ".github/workflows/backup-workflow-health-alert.yml",
+            "state": "active",
+        }]
+        runs = {"workflow_runs": [{
+            "created_at": "2026-12-18T16:30:00Z",
+            "status": "completed",
+            "conclusion": "success",
+            "event": "workflow_dispatch",
+        }]}
+
+        def fake_get(url, token):
+            if url.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": workflows}
+            if "/actions/workflows/443455756/runs" in url:
+                return runs
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get), patch(
+            "scripts.independent_backup_watchdog._github_post"
+        ) as post:
+            result = dispatch_backup_health_alert_fallback(
+                "owner/repo", "token", "https://api.github.com",
+                enabled=True, unhealthy=True,
+                now=datetime(2026, 12, 18, 16, 45, tzinfo=timezone.utc),
+                cooldown_minutes=30,
+            )
+        self.assertEqual(result["state"], "not_due")
+        post.assert_not_called()
+
+    def test_in_flight_health_alert_run_suppresses_fallback_dispatch(self):
+        from scripts.independent_backup_watchdog import dispatch_backup_health_alert_fallback
+
+        workflows = [{
+            "id": 443455756,
+            "path": ".github/workflows/backup-workflow-health-alert.yml",
+            "state": "active",
+        }]
+        runs = {"workflow_runs": [{
+            "created_at": "2026-12-18T16:40:00Z",
+            "status": "in_progress",
+            "conclusion": None,
+            "event": "schedule",
+        }]}
+
+        def fake_get(url, token):
+            if url.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": workflows}
+            if "/actions/workflows/443455756/runs" in url:
+                return runs
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get), patch(
+            "scripts.independent_backup_watchdog._github_post"
+        ) as post:
+            result = dispatch_backup_health_alert_fallback(
+                "owner/repo", "token", "https://api.github.com",
+                enabled=True, unhealthy=True,
+                now=datetime(2026, 12, 18, 16, 45, tzinfo=timezone.utc),
+            )
+        self.assertEqual(result["state"], "in_flight")
+        post.assert_not_called()
+
+    def test_alert_workflow_dispatch_has_alert_only_input_and_disables_recovery(self):
+        from pathlib import Path
+
+        workflow = Path(".github/workflows/backup-workflow-health-alert.yml").read_text(encoding="utf-8")
+        self.assertIn("alert_only:", workflow)
+        self.assertIn("inputs.alert_only", workflow)
+        self.assertIn("BACKUP_AUTO_RECOVERY_ENABLED", workflow)
+        self.assertIn("DAILY_BACKUP_AUTO_RECOVERY_ENABLED", workflow)

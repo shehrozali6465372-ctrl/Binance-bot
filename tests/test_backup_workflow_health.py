@@ -180,7 +180,7 @@ class BackupWorkflowHealthTests(unittest.TestCase):
 class BackupWorkflowHealthWorkflowTests(unittest.TestCase):
     def test_watchdog_requires_explicit_variable_to_dispatch_production_backup_recovery(self):
         workflow = Path(".github/workflows/backup-workflow-health-alert.yml").read_text()
-        self.assertIn("BACKUP_AUTO_RECOVERY_ENABLED: ${{ vars.BACKUP_AUTO_RECOVERY_ENABLED }}", workflow)
+        self.assertIn("BACKUP_AUTO_RECOVERY_ENABLED: ${{ inputs.alert_only && 'false' || vars.BACKUP_AUTO_RECOVERY_ENABLED }}", workflow)
 
     def test_daily_backup_workflow_supports_tagged_recovery_only_on_default_branch(self):
         workflow = Path(".github/workflows/daily-database-backup.yml").read_text()
@@ -193,7 +193,7 @@ class BackupWorkflowHealthWorkflowTests(unittest.TestCase):
     def test_daily_recovery_uses_a_separate_owner_authorization_flag(self):
         workflow = Path(".github/workflows/backup-workflow-health-alert.yml").read_text()
         source = Path("scripts/check_backup_workflow_health.py").read_text()
-        self.assertIn("DAILY_BACKUP_AUTO_RECOVERY_ENABLED: ${{ vars.DAILY_BACKUP_AUTO_RECOVERY_ENABLED }}", workflow)
+        self.assertIn("DAILY_BACKUP_AUTO_RECOVERY_ENABLED: ${{ inputs.alert_only && 'false' || vars.DAILY_BACKUP_AUTO_RECOVERY_ENABLED }}", workflow)
         self.assertIn('os.environ.get("DAILY_BACKUP_AUTO_RECOVERY_ENABLED", "false")', source)
 
     def test_watchdog_checks_twice_hourly_and_has_scoped_action_dispatch_permission(self):
