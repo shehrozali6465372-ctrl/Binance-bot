@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import sys
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 try:
@@ -20,6 +20,8 @@ try:
         _github_get,
         evaluate_expected_slots,
         evaluate_latest_run,
+        _hourly_backup_job_succeeded,
+        _timestamp,
         recover_missed_hourly_backup,
         recover_missed_daily_backup,
         recover_missed_freshness_slot,
@@ -32,6 +34,8 @@ except ModuleNotFoundError:
         _github_get,
         evaluate_expected_slots,
         evaluate_latest_run,
+        _hourly_backup_job_succeeded,
+        _timestamp,
         recover_missed_hourly_backup,
         recover_missed_daily_backup,
         recover_missed_freshness_slot,
@@ -112,6 +116,20 @@ def collect_watchdog_health(
             item for item in runs
             if item.get("event") in {"schedule", "workflow_dispatch"}
         ]
+        if filename == "daily-database-backup.yml":
+            # A workflow-level success can still mean its conditional backup
+            # job was skipped. Validate the actual backup job for the small
+            # number of daily runs inside the rolling slot window.
+            recent_daily_runs = []
+            for item in slot_runs:
+                created_at = item.get("created_at")
+                if not isinstance(created_at, str):
+                    continue
+                created = _timestamp(created_at)
+                if current - timedelta(hours=24) <= created <= current:
+                    if _hourly_backup_job_succeeded(item, token):
+                        recent_daily_runs.append(item)
+            slot_runs = recent_daily_runs
         slot_result = None
         if filename in SCHEDULES:
             schedule = SCHEDULES[filename]
