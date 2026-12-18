@@ -225,7 +225,14 @@ def recover_missed_freshness_slot(
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Dispatch one idempotent, read-only freshness check for a missed cron slot."""
+    """Keep the read-only B2 freshness monitor current, not just one old slot.
+
+    The workflow itself runs every 15 minutes. A recovery from an earlier
+    daily slot must not be treated as proof that the latest monitor execution
+    is still fresh. The most recent scheduled or dispatched run is the source
+    of truth; a successful run is accepted only within the workflow's one-hour
+    health window.
+    """
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     schedule = SCHEDULES["monitor-database-backup-freshness.yml"]
     grace = timedelta(hours=schedule["grace_hours"])
@@ -263,57 +270,78 @@ def recover_missed_freshness_slot(
     workflow_id_value = workflow.get("id")
     if not isinstance(workflow_id_value, int) or workflow_id_value <= 0:
         return {"state": "dispatch_failed", "slot": slot_text, "reason": "freshness workflow ID is invalid"}
+
     workflow_id = urllib.parse.quote(str(workflow_id_value), safe="")
     base = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/runs"
-    # The Actions API's `created` filter uses GitHub's date-range search syntax.
-    # Use calendar dates here, then apply exact UTC timestamps locally below.
-    created_range = f"{slot.date().isoformat()}..{current.date().isoformat()}"
 
     def runs_for_event(event: str) -> list[dict[str, Any]]:
         query = urllib.parse.urlencode(
             {
                 "event": event,
                 "branch": "main",
-                "created": created_range,
+                "created": f"{slot.date().isoformat()}..{current.date().isoformat()}",
                 "per_page": "100",
             }
         )
         payload = _github_get(base + "?" + query, token)
         runs = payload.get("workflow_runs")
-        if not isinstance(runs, list) or any(
-            not isinstance(item, dict) for item in runs
-        ):
+        if not isinstance(runs, list) or any(not isinstance(item, dict) for item in runs):
             raise ValueError("GitHub workflow run history response is invalid")
         return runs
 
     scheduled_runs = runs_for_event("schedule")
-    # A delayed run for an earlier cron slot must not satisfy this slot. The
-    # configured grace interval is the maximum correlation window for cron
-    # dispatch; beyond it, use an explicit recovery dispatch instead.
-    scheduled_window_end = slot + grace
-    if any(
-        slot <= _timestamp(item["created_at"]) <= min(scheduled_window_end, current)
-        for item in scheduled_runs
-        if isinstance(item, dict) and isinstance(item.get("created_at"), str)
-    ):
-        return {
-            "state": "scheduled_run_observed",
-            "slot": slot_text,
-            "reason": "a scheduled run already started after this slot",
-        }
-
     recovery_runs = runs_for_event("workflow_dispatch")
+    all_runs = scheduled_runs + recovery_runs
+    valid_runs = [item for item in all_runs if isinstance(item.get("created_at"), str)]
+    max_age = timedelta(hours=WORKFLOWS["monitor-database-backup-freshness.yml"])
+    in_flight_states = {"queued", "in_progress", "requested", "waiting", "pending"}
+
+    latest = max(valid_runs, key=lambda item: _timestamp(item["created_at"])) if valid_runs else None
+    if latest is not None:
+        latest_age = max(timedelta(0), current - _timestamp(latest["created_at"]))
+        latest_status = latest.get("status")
+        if latest_status in in_flight_states and latest_age <= max_age:
+            return {
+                "state": "pending",
+                "slot": slot_text,
+                "reason": "the latest freshness monitor run is already in flight",
+                "url": str(latest.get("html_url") or ""),
+            }
+        if (
+            latest_status == "completed"
+            and latest.get("conclusion") == "success"
+            and latest_age <= max_age
+        ):
+            state = "recovered" if latest in recovery_runs or latest.get("event") == "workflow_dispatch" else "scheduled_run_observed"
+            return {
+                "state": state,
+                "slot": slot_text,
+                "reason": "the latest freshness monitor run completed successfully within the one-hour health window",
+                "url": str(latest.get("html_url") or ""),
+            }
+        if latest_status not in in_flight_states | {"completed"}:
+            return {
+                "state": "failed",
+                "slot": slot_text,
+                "reason": f"latest freshness monitor run has unknown status {latest_status!r}",
+                "url": str(latest.get("html_url") or ""),
+            }
+
+    # An old successful recovery must not mask a stale latest monitor run.
+    # Keep exact-slot identity for deduplication, but accept an existing run
+    # only while it is inside the one-hour health window.
     recovery_title = f"Backup freshness recovery [{slot_text}]"
     eligible_recoveries = [
         item for item in recovery_runs
         if isinstance(item.get("created_at"), str)
         and slot <= _timestamp(item["created_at"]) <= current
     ]
-    # Explicitly tagged recovery runs identify their slot. Legacy/manual runs
-    # have no slot identity, so accept them only in the grace-expiry-to-next-
-    # cron-slot window; never let an older manual run satisfy a later slot.
     existing = next(
-        (item for item in eligible_recoveries if item.get("display_title") == recovery_title),
+        (
+            item for item in eligible_recoveries
+            if item.get("display_title") == recovery_title
+            and current - _timestamp(item["created_at"]) <= max_age
+        ),
         None,
     )
     if existing is None:
@@ -328,6 +356,7 @@ def recover_missed_freshness_slot(
         legacy_recoveries = [
             item for item in eligible_recoveries
             if slot + grace <= _timestamp(item["created_at"]) < next_slot
+            and current - _timestamp(item["created_at"]) <= max_age
         ]
         if legacy_recoveries:
             existing = max(legacy_recoveries, key=lambda item: _timestamp(item["created_at"]))
@@ -335,7 +364,7 @@ def recover_missed_freshness_slot(
         status = existing.get("status")
         if status == "completed" and existing.get("conclusion") == "success":
             state = "recovered"
-        elif status in {"queued", "in_progress", "requested", "waiting", "pending"}:
+        elif status in in_flight_states:
             state = "pending"
         else:
             state = "failed"
@@ -355,9 +384,8 @@ def recover_missed_freshness_slot(
     return {
         "state": "dispatched",
         "slot": slot_text,
-        "reason": "read-only freshness recovery dispatched; awaiting completion",
+        "reason": "latest freshness monitor run is stale or failed; read-only freshness check dispatched",
     }
-
 
 
 
