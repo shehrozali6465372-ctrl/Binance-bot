@@ -890,3 +890,37 @@ No production database, Neon plan/branch, Render setting/deployment, secret valu
 - **Integrity/recoverability boundary:** AGE decryption with the recovery identity and an actual restore rehearsal into a newly approved disposable target were not performed. Therefore encrypted upload equality and freshness pass, but full archive decryptability, database restorability, application recovery and measured RTO are still unproven.
 - **Retention side effect:** the existing backup script invokes `rclone delete --min-age 14d` as part of its upload workflow. The one-time recovery therefore also executed the configured cleanup command; run output did not enumerate any deleted objects. Actual B2 Object Lock/default retention/lifecycle remains unverified and must not be inferred from this script-level cleanup.
 - This one-time recovery temporarily refreshed the archive but does not solve the approved `RPO <=1 hour`: the normal backup cadence remains daily at `03:30 UTC`. A separate approved higher-frequency backup/PITR architecture and acceptance evidence are still required. Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+
+## 2026-12-18 — encrypted backup monitoring and hourly slot recovery continuation
+
+### Merged changes and verification
+
+- PR #182 (`4ece24ffebe06bc8afacc53ad6e3287716ed2987`) added non-secret backup-watchdog diagnostics: `DAILY_BACKUP_JOB_CHECK` records workflow/run/job verification metadata and `DAILY_BACKUP_SLOT_AUDIT` reports expected/covered slot counts and evaluator status. It merged to `main` as `ffb2163d70d02cead1b10d68593f8c9986c4f53e`. Focused tests: 75 passed; full suite at that stage: 2,260 passed, 108 skipped, zero failures. No secret values or backup payloads are logged.
+- PR #183 (`63eef44b3edbb9d0313239d43a1c0ac4c41bbec9`) made hourly backup recovery slot-aware and merged to `main` as `7e41ff8c3019585e9a3a82ea2029ac1832e13a0c`. It evaluates the latest due slot only, requires actual successful `Read-only encrypted off-site backup` job evidence for coverage, treats in-flight work as pending, respects failed-recovery cooldown, and refuses late backfill after the recovery window closes. It does not dispatch an older missed slot after a newer slot has begun.
+- Hosted CI on the exact PR #183 head passed all required checks, including isolated PostgreSQL 16/18 integration and mocked safety suites. The full repository suite reported **2,263 passed, 108 skipped, zero failures**; focused backup tests reported **78 passed**; compileall and `git diff --check` passed. `run-agent` was skipped by repository policy and is not counted as a pass.
+
+### Live deployment and one real backup sample
+
+- Existing Render Cron service `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) is live on Starter/Singapore, schedule `*/15 * * * *`, auto-deploy OFF, running `python scripts/run_render_backup_monitor.py` at deployed main commit `7e41ff8c3019585e9a3a82ea2029ac1832e13a0c`. Deployment `dep-dci9ltec6qcc73b4ioag` reached live. The service was reused; no second paid service was created.
+- One real scheduled encrypted hourly-backup workflow run `50210014983` succeeded. Its actual backup job ID `154851965705` succeeded and the private B2 object `binance_publisher_production-20261218T023158Z.dump.age` was verified in bucket `binance-w2e-db-backups-2026`.
+- Deterministic offline replay at `2026-12-18T02:46:30Z` accepted slot `2026-12-18T02:07:00Z` through `02:37:00Z` as covered by that run. This replay made no HTTP POST dispatch. One successful sample plus replay does **not** establish sustained RPO <=1 hour or continuous scheduler reliability.
+
+### Monitoring findings that remain open
+
+- Live Render recheck at `2026-12-18T12:45Z`: the 12:30 cron run ended non-zero because the independent watchdog reported hourly backup ALERT (48 checked slots, including 20 named older misses plus the just-due 12:07 slot) and health-alert workflow ALERT for the missed `09:11Z` slot. At 12:45, the latest hourly slot `12:07–12:37Z` was reported RECOVERED after successful encrypted backup-job verification. The same 12:45 watchdog invocation still exited non-zero: 47 older/missing hourly slots remained in the rolling evaluation window, and health-alert slot `09:11Z` remained missing. Render Events record repeated 15-minute cron runs ending with non-zero exit status from 10:01 through 12:45 UTC. This is a live monitor reliability failure, not merely a harmless alert. Older hourly slots are intentionally not backfilled after their recovery windows close; they age out of the rolling window. Preserve alerts and prove sustained subsequent slot coverage before declaring recovery stable.
+- The Render wrapper is configured to run the media monitor and independent backup watchdog. The media monitor still requires its dedicated read-only PostgreSQL target/allowlist and fine-grained read-only GitHub token. Keep `MEDIA_RECOVERY_ENABLED=false`; never substitute the CMS write-capable `DATABASE_URL`. A successful disabled-path cron exit is not media-monitor acceptance.
+- Automatic backup recovery remains owner-gated. Do not set `BACKUP_AUTO_RECOVERY_ENABLED` or dispatch additional production backups without separate explicit approval.
+- `PROJECT_CONTEXT.md` and `PRODUCTION_READINESS.md` are being updated in the existing documentation-only worktree `/tmp/binance-context-update-20261218`, branch `docs/current-production-readiness-20261218`, based on current `main` SHA `7e41ff8c3019585e9a3a82ea2029ac1832e13a0c`. The separate PR #183 implementation worktree `/tmp/binance-reliable-fix-20261218` remains preserved.
+
+### Outstanding production acceptance gates
+
+1. Sustained <=1h RPO evidence across multiple consecutive scheduled slots and days, not a single successful sample.
+2. Independent scheduler/watchdog availability and end-to-end alert delivery proof; one health-alert missed slot was observed on 18-Dec.
+3. Bucket/prefix-scoped B2 writer key and separate read-only audit key; current broad key is not least privilege. Verify actual B2 Object Lock/default retention/lifecycle from the dedicated audit identity.
+4. AGE identity custody/decryption and full disposable PostgreSQL restore with roles, ACLs, application/runtime checks, and measured <=4h RTO. The prior ~97-second database restore is only a partial restore timing sample.
+5. Dedicated Render monitor read-only DSN, exact host/database allowlists, fine-grained GitHub token, and observed successful watchdog/media-monitor execution.
+6. Neon production project network/branch hardening, schema semantic equivalence beyond object presence, and production-like recovery acceptance.
+7. CMS deployment branch/ingress reconciliation and rollback contract; provider and publication authorization acceptance across all modules.
+
+**Production verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.** Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`. No production migrations, DB writes, role/credential changes, B2 retention changes, CMS ingestion, media recovery, or publishing are authorized by this checkpoint.
