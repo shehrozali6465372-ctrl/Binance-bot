@@ -173,6 +173,7 @@ def collect_watchdog_health(
             "workflow": filename,
             "healthy": healthy,
             "reason": "; ".join(reasons) if reasons else age_result["reason"],
+            "latest_run_healthy": age_result["healthy"],
             "checked_slots": slot_result.get("checked_slots", 0) if slot_result else 0,
         })
     return results
@@ -320,7 +321,11 @@ def main() -> int:
         if freshness_state == "recovered":
             freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
             if freshness_result:
-                freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "freshness slot recovered"))
+                # Recovery for a prior slot cannot override a stale latest-run
+                # age check. Only slot-coverage failures may be cleared by a
+                # successfully completed recovery for the matching slot.
+                if freshness_result.get("latest_run_healthy", False):
+                    freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "freshness slot recovered"))
 
     unhealthy = []
     for result in results:
