@@ -10866,3 +10866,30 @@ This checkpoint supersedes conflicting older target-candidate and role-membershi
 - Full repository discovery ran 2,217 tests but did not pass in this remote Python environment: 63 errors and 106 skipped. The observed import failures include missing `psycopg` and `PIL` dependencies and several test-module import failures. Do not claim a full-suite pass; rerun in the repository's provisioned CI/test environment.
 - Changes are in local worktree `/tmp/binance-render-cron-monitor-pagination-20261219`, branch `fix/render-cron-monitor-pagination-20261219`, based on main SHA `1d367119fa98fad0baaa6ceca3fa69cf55c8c4fb`. Not committed, not pushed, not merged, and not deployed at this checkpoint.
 - Production remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Keep publishing, CMS ingestion, media recovery, and production database mutation gates disabled.
+
+
+## 2026-12-19 — PR #195 merged; Render backup-monitor fix deployed
+
+### Confirmed root causes
+- **Render Cron false failure:** `scripts/independent_backup_watchdog.py` treated historical missed hourly-backup and half-hour health-alert schedule slots as current unhealthy workflow state, even when the latest due encrypted backup had recovered and the latest health-alert run was still within its existing 8-hour freshness SLO. The Render wrapper therefore reported `RENDER_BACKUP_MONITOR=FAILED media_monitor=0 backup_watchdog=1` and exited non-zero. The media monitor itself was healthy; the watchdog's classification of historical schedule gaps was the direct exit cause.
+- **Render log pagination bound:** `scripts/check_backup_workflow_health.py` stopped after 10 Render log pages. A live read-only probe fetched 12 pages (1,200 records) and still received `hasMore=true`; the GitHub health-alert workflow consequently raised `ValueError` when its log collection exceeded the old bound.
+- These are two distinct defects: the first caused the recurring Render Cron non-zero exit; the second caused the GitHub health-alert collector to fail on high-volume log windows. GitHub native scheduled triggers remain best-effort and were not made deterministic by these fixes.
+
+### Remediation merged and deployed
+- PR #195, **`fix: stabilize Render backup monitor cron health`**, merged successfully. Merge commit: `4e3f7f4c324f4b519feb15024c44dfbe964689de`; implementation commit: `80e86b9e2926e2dc9b0653f664910af23dda9f49`.
+- Render service `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) was manually deployed because auto-deploy remains OFF. Deployment `dep-dcis520m7kps739ankbg` reached LIVE. Existing service schedule/configuration was not changed.
+- Pagination is now bounded at 30 pages and validates strict backward cursor progression; missing, repeated or non-advancing cursors fail closed.
+- Watchdog logic now treats historical schedule gaps as `SCHEDULE_WARNING` when the latest health-alert run is still within its 8-hour freshness SLO. A verified latest hourly backup recovery clears the current hourly alert while retaining the historical gap warning. A stale/failed latest health-alert run remains unhealthy. The separate stale-freshness guard remains in place so an older recovered slot cannot mask a stale latest monitor run.
+
+### Verification evidence
+- Focused regression suites: **112 tests passed**. Affected-script `compileall` and `git diff --check` passed.
+- Full local repository discovery was **not clean** in the remote runtime: 2,217 tests, 63 errors and 106 skipped, including missing `psycopg` and `PIL` dependencies. Do not represent this local full-suite run as passing.
+- All 9 required GitHub PR checks passed on PR #195; `run-agent` was skipped by repository policy, not failed. Post-merge main checks also passed.
+- First post-deployment manual Render Cron diagnostic ended **successful**. Logs recorded `BACKUP_HOURLY_RECOVERY=RECOVERED`, historical gaps as `SCHEDULE_WARNING`, `INDEPENDENT_BACKUP_WATCHDOG=HEALTHY`, and `RENDER_BACKUP_MONITOR=HEALTHY recovery_disabled=true`. Database identity was `binance_backup_reader` and read-only mode was true.
+- GitHub hourly backup workflow run `50410453658` completed successfully and verified encrypted B2 object `binance_publisher_production-20261218T232827Z.dump.age` (one matching file, zero differences).
+- At this checkpoint, a subsequent scheduled Render Cron cycle and the next native GitHub scheduled trigger still require observation. One successful manual diagnostic is not proof of sustained scheduler reliability or <=1-hour RPO. The Render watchdog recovery path is the resilience mechanism; GitHub schedules themselves remain best-effort.
+
+### Safety and current disposition
+- No production database writes/migrations, credential or secret changes, backup-dispatch authorization changes, alert-fallback changes, Render service configuration changes, media recovery, CMS ingestion, or publishing were performed as part of this fix.
+- Daily recovery remains disabled by its separate owner-gated authorization flag. Do not enable it based on this monitor fix.
+- Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing and CMS ingestion disabled until every production gate passes and the project owner explicitly approves activation.
