@@ -922,8 +922,9 @@ def collect_render_media_health(
         events.extend(_unwrap_render_items(event_payload, "events"))
         if len(page_items) < 100:
             break
-        last_item = page_items[-1]
-        cursor = last_item.get("cursor") if isinstance(last_item, dict) else None
+        # Render's list-events API returns the continuation cursor on the
+        # response envelope, not on the individual event records.
+        cursor = event_payload.get("cursor")
         if not isinstance(cursor, str) or not cursor.strip() or cursor in seen_event_cursors:
             raise ValueError("Render Cron event pagination cursor is missing or repeated")
         seen_event_cursors.add(cursor)
