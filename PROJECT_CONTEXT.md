@@ -10844,3 +10844,25 @@ This checkpoint supersedes conflicting older target-candidate and role-membershi
 - **Current deployment target:** main `87940eef0ce92cf54cbcf2b0afa5735b89821229`. The Render Cron service remains on old deployment `dep-dcimb529lscs73ebkprg`, commit `644578fbc129a455bef74ea6f8bb7a6dc3f7a6db`, with auto-deploy OFF. No production deployment or environment change has been made.
 - **Immediate owner action:** approve a code-only manual deployment of the existing Render Cron service to current main `87940eef0ce92cf54cbcf2b0afa5735b89821229`. Do not change the `*/15` service schedule, credentials, environment flags, B2 lifecycle, publishing, CMS ingestion or media recovery as part of this deployment.
 - After deployment, verify the Render live commit, confirm the latest freshness-monitor run is within one hour or that the new read-only monitor recovery is dispatched, confirm the old 12:07 slot can no longer mask stale monitor age, and observe subsequent 30-minute encrypted B2 backups and slot coverage. Continue to require full disposable restore, RPO <= 1 hour, RTO <= 4 hours, 14-day retention and alert acknowledgement before any production GO.
+
+## 2026-12-19 — Render backup-monitor Cron failure diagnosis and local remediation
+
+### Live failure evidence
+- Remote Desktop Commander device was online. The existing Render Cron service `crn-dc67756c6qcc73bao9gg` (`binance-media-upload-recovery`) was queried read-only in the confirmed `3rd render 3500` workspace.
+- Render `cron_job_run_ended` events showed repeated 15-minute runs ending `unsuccessful` with `nonZeroExit=1` (including 2026-12-18T23:15:51Z, 23:00:51Z, 22:45:46Z and earlier runs).
+- Application logs identified the direct exit source: `RENDER_BACKUP_MONITOR=FAILED media_monitor=0 backup_watchdog=1`. The read-only media monitor succeeded; the independent watchdog returned 1 because it classified historical hourly backup and health-alert schedule-slot gaps as current unhealthy workflow state.
+- The same logs showed the latest due hourly backup recovery as `RECOVERED`, the daily backup as verified/PASS, and the freshness monitor as recovered/PASS. `BACKUP_DAILY_RECOVERY=DISABLED` is intentional because its separate owner authorization flag is not enabled; no daily recovery dispatch was attempted.
+- GitHub health-alert workflow run `50407668229` completed successfully. Its Render read-only health collection raised `ValueError` because `collect_render_media_health` stopped after 10 log pages. A live read-only Render API pagination probe fetched 12 pages (1,200 log records) and still returned `hasMore=true`, proving the hard-coded 10-page bound was too small for this 24-hour window.
+
+### Local code remediation (not deployed)
+- `scripts/check_backup_workflow_health.py`: increased the bounded Render log-page limit from 10 to 30 and added strict backward-progress/repeated-cursor validation. This removes the observed 10-page false error while keeping pagination bounded and fail-closed.
+- `scripts/independent_backup_watchdog.py`: a recent successful health-alert run is judged by its existing 8-hour latest-run freshness SLO; historical half-hour slot gaps remain emitted as `SCHEDULE_WARNING` instead of making the notification safety net fail the backup watchdog. If the health-alert run itself is stale/failed, it remains unhealthy.
+- A successfully verified hourly recovery clears the current hourly health alert while preserving the historical missed-slot reason as `SCHEDULE_WARNING`. An unsuccessful/unauthorized recovery still fails closed.
+- Retained the separate stale-freshness guard: an older recovered freshness slot cannot override a stale latest monitor run. No daily recovery flag, alert fallback flag, backup schedule, DB setting, secret, Render service configuration, or production deployment was changed.
+
+### Verification and limits
+- Focused regression suites: `test_render_media_recovery_monitoring`, `test_independent_backup_watchdog`, and `test_backup_workflow_health` — 112 tests passed.
+- `compileall` for the three affected scripts and `git diff --check` passed.
+- Full repository discovery ran 2,217 tests but did not pass in this remote Python environment: 63 errors and 106 skipped. The observed import failures include missing `psycopg` and `PIL` dependencies and several test-module import failures. Do not claim a full-suite pass; rerun in the repository's provisioned CI/test environment.
+- Changes are in local worktree `/tmp/binance-render-cron-monitor-pagination-20261219`, branch `fix/render-cron-monitor-pagination-20261219`, based on main SHA `1d367119fa98fad0baaa6ceca3fa69cf55c8c4fb`. Not committed, not pushed, not merged, and not deployed at this checkpoint.
+- Production remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Keep publishing, CMS ingestion, media recovery, and production database mutation gates disabled.

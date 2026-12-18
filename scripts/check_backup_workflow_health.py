@@ -21,6 +21,7 @@ WORKFLOWS = {
 FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))
 FRESHNESS_SLOT_GRACE_HOURS = 2
 MAX_RENDER_EVENT_PAGES = 10
+MAX_RENDER_LOG_PAGES = 30
 SCHEDULES = {
     "hourly-database-backup.yml": {
         # The backup workflow runs at minute 07 and 37 each hour. A 20-minute
@@ -970,15 +971,24 @@ def collect_render_media_health(
         ))
     logs = []
     page_url = logs_url
-    for page_number in range(10):
+    seen_log_cursors: set[tuple[str, str]] = set()
+    previous_end = current
+    for page_number in range(MAX_RENDER_LOG_PAGES):
         log_payload = _render_get(page_url, token)
         logs.extend(_unwrap_render_items(log_payload, "logs"))
         if not log_payload.get("hasMore", False):
             break
         next_start = log_payload.get("nextStartTime")
         next_end = log_payload.get("nextEndTime")
-        if not next_start or not next_end:
+        if not isinstance(next_start, str) or not next_start or not isinstance(next_end, str) or not next_end:
             raise ValueError("Render log pagination cursor is missing")
+        cursor = (next_start, next_end)
+        next_end_at = _timestamp(next_end)
+        next_start_at = _timestamp(next_start)
+        if cursor in seen_log_cursors or next_end_at >= previous_end or next_start_at > next_end_at:
+            raise ValueError("Render log pagination cursor is repeated or does not advance backwards")
+        seen_log_cursors.add(cursor)
+        previous_end = next_end_at
         page_url = (
             f"{root}/logs?"
             + urllib.parse.urlencode([

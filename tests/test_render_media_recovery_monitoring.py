@@ -372,3 +372,65 @@ class RenderBackupWatchdogLogSeparationTests(unittest.TestCase):
         result = summarize_render_backup_watchdog_logs([])
         self.assertFalse(result["healthy"])
         self.assertEqual(result["status"], "NO_EVIDENCE")
+
+
+class RenderLogPaginationCapacityRegressionTests(unittest.TestCase):
+    def test_render_health_collection_reads_more_than_ten_log_pages(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        page = 0
+        def fake_get(url, token):
+            nonlocal page
+            if "/events?" in url:
+                return {"events": [
+                    {"timestamp": "2026-12-18T23:59:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}}
+                ]}
+            if "/logs?" in url:
+                page += 1
+                logs = [{"message": "media recovery monitoring: pending_count=0, failed_count=0, expired_lease_count=0, unacknowledged_upload_count=0"}]
+                if page == 1:
+                    logs.append({"message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=backup"})
+                response = {"logs": logs, "hasMore": page < 11}
+                if response["hasMore"]:
+                    response["nextStartTime"] = "2026-12-18T00:00:00Z"
+                    response["nextEndTime"] = f"2026-12-18T23:{59 - page:02d}:00Z"
+                return response
+            raise AssertionError(f"unexpected Render URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
+            result = collect_render_media_health(
+                "crn-example", "render-token", "https://api.render.com/v1", owner_id="tea-example",
+                now=datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc), window_hours=24,
+            )
+
+        self.assertEqual(page, 11)
+        self.assertEqual(result["log_summary"]["metric_run_count"], 11)
+        self.assertTrue(result["log_summary"]["healthy"])
+        self.assertTrue(result["watchdog_summary"]["healthy"])
+        self.assertTrue(result["healthy"])
+
+    def test_render_health_collection_rejects_repeated_log_pagination_cursor(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        def fake_get(url, token):
+            if "/events?" in url:
+                return {"events": [{
+                    "timestamp": "2026-12-18T23:59:00Z",
+                    "type": "cron_job_run_ended",
+                    "details": {"status": "successful"},
+                }]}
+            return {
+                "logs": [],
+                "hasMore": True,
+                "nextStartTime": "2026-12-18T00:00:00Z",
+                "nextEndTime": "2026-12-18T23:30:00Z",
+            }
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
+            with self.assertRaisesRegex(ValueError, "repeated or does not advance backwards"):
+                collect_render_media_health(
+                    "crn-example", "render-token", "https://api.render.com/v1", owner_id="tea-example",
+                    now=datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc), window_hours=24,
+                )
