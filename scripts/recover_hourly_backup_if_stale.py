@@ -31,7 +31,11 @@ def main() -> int:
         return 1
 
     state = str(result.get("state", "unknown"))
-    print(f"BACKUP_HOURLY_RECOVERY={state.upper()} reason={result.get('reason', '')}")
+    print(
+        f"BACKUP_HOURLY_RECOVERY={state.upper()} "
+        f"slot={result.get('slot', '')} next_slot={result.get('next_slot', '')} "
+        f"reason={result.get('reason', '')}"
+    )
     if state in {"not_due", "recovered", "dispatched", "pending"}:
         return 0
     return 1

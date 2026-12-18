@@ -380,20 +380,48 @@ def recover_missed_hourly_backup(
     token: str,
     api_url: str,
     *,
-    now: datetime | None = None,
     enabled: bool = False,
-    max_age_hours: int = 1,
-    max_age_minutes: int = 15,
+    max_age_hours: float = 1,
     recovery_cooldown_minutes: int = 15,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Dispatch one encrypted hourly backup when its successful run is stale.
+    """Recover only the latest hourly slot whose grace expired and remains uncovered.
 
-    Recovery is owner-gated, deduplicated against recent in-flight/completed
-    dispatches, and uses the existing read-only encrypted backup workflow.
+    Recovery is slot-aware: a successful backup for the current slot suppresses
+    dispatch even when it is more than 15 minutes old, and a missed older slot is
+    never recovered after the next slot has begun.
     """
-    if max_age_hours <= 0 or max_age_minutes <= 0 or recovery_cooldown_minutes <= 0:
+    if max_age_hours <= 0 or recovery_cooldown_minutes <= 0:
         raise ValueError("hourly recovery age and cooldown must be positive")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    schedule = SCHEDULES["hourly-database-backup.yml"]
+    grace = timedelta(hours=schedule["grace_hours"])
+    enforcement_start = schedule["enforcement_start_utc"].astimezone(timezone.utc)
+    window_start = current - timedelta(hours=24)
+    due_slots = []
+    for day_offset in (1, 0):
+        day = (current - timedelta(days=day_offset)).date()
+        for hour, minute in schedule["slots"]:
+            candidate = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
+            if candidate < enforcement_start or candidate < window_start:
+                continue
+            if candidate + grace <= current:
+                due_slots.append(candidate)
+    if not due_slots:
+        return {"state": "not_due", "reason": "no hourly backup slot has passed its grace deadline"}
+
+    slot = max(due_slots)
+    next_slots = []
+    for day_offset in (0, 1):
+        day = (slot + timedelta(days=day_offset)).date()
+        for hour, minute in schedule["slots"]:
+            candidate = datetime(day.year, day.month, day.day, hour, minute, tzinfo=timezone.utc)
+            if candidate > slot:
+                next_slots.append(candidate)
+    if not next_slots:
+        return {"state": "dispatch_failed", "slot": slot.isoformat(), "reason": "next hourly backup slot could not be determined"}
+    next_slot = min(next_slots)
+
     root = api_url.rstrip("/")
     workflows_payload = _github_get(
         f"{root}/repos/{repository}/actions/workflows?per_page=100", token
@@ -403,54 +431,108 @@ def recover_missed_hourly_backup(
         if item.get("path", "").rsplit("/", 1)[-1] == "hourly-database-backup.yml"
     ), None)
     if not workflow:
-        return {"state": "dispatch_failed", "reason": "hourly backup workflow was not found"}
+        return {"state": "dispatch_failed", "slot": slot.isoformat(), "reason": "hourly backup workflow was not found"}
     if workflow.get("state") != "active":
-        return {"state": "dispatch_failed", "reason": f"hourly backup workflow is not active ({workflow.get('state') or 'unknown'})"}
+        return {"state": "dispatch_failed", "slot": slot.isoformat(), "reason": f"hourly backup workflow is not active ({workflow.get('state') or 'unknown'})"}
     workflow_id_value = workflow.get("id")
     if not isinstance(workflow_id_value, int) or workflow_id_value <= 0:
-        return {"state": "dispatch_failed", "reason": "hourly backup workflow ID is invalid"}
+        return {"state": "dispatch_failed", "slot": slot.isoformat(), "reason": "hourly backup workflow ID is invalid"}
     workflow_id = urllib.parse.quote(str(workflow_id_value), safe="")
     runs_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/runs"
     all_runs = _github_get(runs_url + "?branch=main&per_page=100", token).get("workflow_runs", [])
     if not isinstance(all_runs, list) or any(not isinstance(item, dict) for item in all_runs):
         raise ValueError("GitHub hourly backup run history response is invalid")
-    recent_recoveries = [
-        item for item in all_runs
-        if item.get("event") == "workflow_dispatch"
-        and isinstance(item.get("created_at"), str)
-        and _timestamp(item["created_at"]) >= current - timedelta(minutes=recovery_cooldown_minutes)
-    ]
-    if recent_recoveries:
-        latest_recovery = max(recent_recoveries, key=lambda item: _timestamp(item["created_at"]))
-        status, conclusion = latest_recovery.get("status"), latest_recovery.get("conclusion")
-        if status == "completed" and conclusion == "success":
-            state = "recovered" if _hourly_backup_job_succeeded(latest_recovery, token) else "failed"
-        elif status in {"queued", "in_progress", "requested", "waiting", "pending"}:
-            state = "pending"
-        else:
-            state = "failed"
-        return {"state": state, "reason": f"recent hourly recovery run {status}/{conclusion or 'in-flight'}", "url": str(latest_recovery.get("html_url") or "")}
 
-    latest = max(all_runs, key=lambda item: _timestamp(item["created_at"])) if all_runs else None
-    if latest:
-        created = _timestamp(latest["created_at"])
-        status, conclusion = latest.get("status"), latest.get("conclusion")
-        age_seconds = max(0, int((current - created).total_seconds()))
-        if age_seconds <= max_age_hours * 3600 and status in {"queued", "in_progress", "requested", "waiting", "pending"}:
-            return {"state": "pending", "reason": "hourly backup run is already in flight", "url": str(latest.get("html_url") or "")}
-        if age_seconds <= max_age_minutes * 60 and status == "completed" and conclusion == "success":
-            if _hourly_backup_job_succeeded(latest, token):
-                return {"state": "not_due", "reason": "recent hourly encrypted backup job succeeded", "url": str(latest.get("html_url") or "")}
+    slot_runs = []
+    for item in all_runs:
+        if item.get("event") not in {"schedule", "workflow_dispatch"}:
+            continue
+        created_at = item.get("created_at")
+        if not isinstance(created_at, str):
+            continue
+        created = _timestamp(created_at)
+        if slot <= created < next_slot:
+            slot_runs.append(item)
+
+    in_flight_states = {"queued", "in_progress", "requested", "waiting", "pending"}
+    in_flight = [item for item in slot_runs if item.get("status") in in_flight_states]
+    if in_flight:
+        latest_in_flight = max(in_flight, key=lambda item: _timestamp(item["created_at"]))
+        age_seconds = max(0, int((current - _timestamp(latest_in_flight["created_at"])).total_seconds()))
+        state = "pending" if age_seconds <= max_age_hours * 3600 else "failed"
+        return {
+            "state": state,
+            "slot": slot.isoformat(),
+            "next_slot": next_slot.isoformat(),
+            "reason": "hourly backup run for the latest due slot is already in flight",
+            "url": str(latest_in_flight.get("html_url") or ""),
+        }
+
+    successful_runs = []
+    failed_recent_recoveries = []
+    cooldown_start = current - timedelta(minutes=recovery_cooldown_minutes)
+    for item in slot_runs:
+        if item.get("status") != "completed":
+            continue
+        is_recovery = item.get("event") == "workflow_dispatch"
+        created = _timestamp(item["created_at"])
+        if item.get("conclusion") == "success":
+            job_succeeded = _hourly_backup_job_succeeded(item, token)
+            if job_succeeded:
+                successful_runs.append(item)
+            elif is_recovery and created >= cooldown_start:
+                failed_recent_recoveries.append(item)
+        elif is_recovery and created >= cooldown_start:
+            failed_recent_recoveries.append(item)
+
+    if successful_runs:
+        latest_success = max(successful_runs, key=lambda item: _timestamp(item["created_at"]))
+        state = "recovered" if latest_success.get("event") == "workflow_dispatch" else "not_due"
+        return {
+            "state": state,
+            "slot": slot.isoformat(),
+            "next_slot": next_slot.isoformat(),
+            "reason": "successful encrypted backup job covers the latest due hourly slot",
+            "url": str(latest_success.get("html_url") or ""),
+        }
+
+    if failed_recent_recoveries:
+        latest_failed = max(failed_recent_recoveries, key=lambda item: _timestamp(item["created_at"]))
+        return {
+            "state": "failed",
+            "slot": slot.isoformat(),
+            "next_slot": next_slot.isoformat(),
+            "reason": "recent hourly recovery run did not complete the encrypted backup job successfully",
+            "url": str(latest_failed.get("html_url") or ""),
+        }
+
+    if current >= next_slot:
+        return {
+            "state": "failed",
+            "slot": slot.isoformat(),
+            "next_slot": next_slot.isoformat(),
+            "reason": "latest missed hourly slot is no longer recoverable; alerting without a late duplicate dispatch",
+        }
 
     if not enabled:
-        return {"state": "approval_required", "reason": "automatic hourly backup recovery is disabled pending explicit owner authorization"}
+        return {
+            "state": "approval_required",
+            "slot": slot.isoformat(),
+            "next_slot": next_slot.isoformat(),
+            "reason": "automatic hourly backup recovery is disabled pending explicit owner authorization",
+        }
 
     dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
     try:
         _github_post(dispatch_url, token, {"ref": "main"})
     except Exception as exc:
-        return {"state": "dispatch_failed", "reason": f"hourly encrypted backup dispatch failed ({type(exc).__name__})"}
-    return {"state": "dispatched", "reason": "stale hourly backup detected; encrypted recovery dispatched"}
+        return {"state": "dispatch_failed", "slot": slot.isoformat(), "reason": f"hourly encrypted backup dispatch failed ({type(exc).__name__})"}
+    return {
+        "state": "dispatched",
+        "slot": slot.isoformat(),
+        "next_slot": next_slot.isoformat(),
+        "reason": "latest due hourly backup slot is uncovered; encrypted recovery dispatched",
+    }
 
 
 
@@ -938,6 +1020,7 @@ def main() -> int:
         hourly_recovery = {"state": "dispatch_failed", "reason": f"hourly backup recovery check failed ({type(exc).__name__})"}
     print(
         f"BACKUP_HOURLY_RECOVERY={hourly_recovery['state'].upper()} "
+        f"slot={hourly_recovery.get('slot', '')} next_slot={hourly_recovery.get('next_slot', '')} "
         f"reason={hourly_recovery.get('reason', '')}"
     )
     hourly_result = next((item for item in results if item["workflow"] == "hourly-database-backup.yml"), None)
