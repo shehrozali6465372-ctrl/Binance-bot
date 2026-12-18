@@ -326,7 +326,7 @@ class IndependentBackupSlotRecoveryCorrelationTests(unittest.TestCase):
                 return {"workflows": workflows}
             if "/101/runs" in url:
                 return {"workflow_runs": [
-                    {"event": "schedule", "created_at": "2026-12-17T10:24:00Z", "status": "completed", "conclusion": "success", "jobs_url": "https://api.github.com/jobs/daily"}
+                    {"id": 50030884861, "event": "schedule", "created_at": "2026-12-17T10:24:00Z", "status": "completed", "conclusion": "success", "jobs_url": "https://api.github.com/jobs/daily"}
                 ]}
             if url == "https://api.github.com/jobs/daily":
                 return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
@@ -344,13 +344,19 @@ class IndependentBackupSlotRecoveryCorrelationTests(unittest.TestCase):
                 ]}
             raise AssertionError(f"unexpected GitHub API URL: {url}")
 
+        import io
+        from contextlib import redirect_stdout
+
+        output = io.StringIO()
         with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get), patch(
             "scripts.check_backup_workflow_health._github_get", side_effect=fake_get
-        ):
+        ), redirect_stdout(output):
             results = collect_watchdog_health("owner/repo", "token", "https://api.github.com", now=now)
 
         daily = next(item for item in results if item["workflow"] == "daily-database-backup.yml")
         self.assertTrue(daily["healthy"], daily["reason"])
+        self.assertIn("DAILY_BACKUP_JOB_CHECK run_id=50030884861 event=schedule created_at=2026-12-17T10:24:00Z verified=true", output.getvalue())
+        self.assertIn("DAILY_BACKUP_SLOT_AUDIT healthy=true", output.getvalue())
 
     def test_daily_workflow_success_with_skipped_backup_job_does_not_cover_slot(self):
         from datetime import datetime, timezone
