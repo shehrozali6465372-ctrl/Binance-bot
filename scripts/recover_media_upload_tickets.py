@@ -48,6 +48,7 @@ def media_monitor_failure_reason_code(exc: BaseException) -> str:
 def connect_read_only_media_recovery_target(
     dsn: str, allowed_host: str, allowed_database: str,
     *, application_name: str = "binance_media_ticket_recovery_target_guard",
+    expected_role: str | None = None,
 ):
     """Open an allowlisted PostgreSQL connection with server-enforced read-only defaults."""
     if not isinstance(dsn, str):
@@ -72,6 +73,8 @@ def connect_read_only_media_recovery_target(
         raise RuntimeError("media recovery requires sslmode=verify-full")
     if info.get("channel_binding") != "require":
         raise RuntimeError("media recovery requires channel_binding=require")
+    if expected_role is not None and (not isinstance(expected_role, str) or not expected_role.strip()):
+        raise RuntimeError("media recovery expected database role is invalid")
     conn = connect(
         dsn, connect_timeout=15,
         options="-c default_transaction_read_only=on",
@@ -80,10 +83,40 @@ def connect_read_only_media_recovery_target(
     try:
         if not conn.pgconn.ssl_in_use:
             raise RuntimeError("media recovery client TLS is not active")
-        row = conn.execute("SELECT current_database() AS current_database").fetchone()
-        database = row.get("current_database") if isinstance(row, dict) else (row[0] if row else None)
-        if database != allowed_database:
-            raise RuntimeError("connected database identity does not match the configured allowlist")
+        if expected_role is None:
+            row = conn.execute("SELECT current_database() AS current_database").fetchone()
+            database = row.get("current_database") if isinstance(row, dict) else (row[0] if row else None)
+            if database != allowed_database:
+                raise RuntimeError("connected database identity does not match the configured allowlist")
+        else:
+            row = conn.execute(
+                """
+                SELECT current_database() AS current_database,
+                       current_user AS current_user,
+                       current_setting('transaction_read_only') AS transaction_read_only,
+                       r.rolsuper AS is_superuser,
+                       r.rolcreaterole AS can_create_roles,
+                       r.rolcreatedb AS can_create_databases,
+                       r.rolreplication AS can_replicate,
+                       r.rolbypassrls AS bypasses_rls
+                FROM pg_roles AS r
+                WHERE r.rolname = current_user
+                """
+            ).fetchone()
+            if not isinstance(row, dict):
+                raise RuntimeError("media recovery database role identity is unavailable")
+            if row.get("current_database") != allowed_database:
+                raise RuntimeError("connected database identity does not match the configured allowlist")
+            if row.get("current_user") != expected_role:
+                raise RuntimeError("media recovery database role identity mismatch")
+            if str(row.get("transaction_read_only", "")).lower() != "on":
+                raise RuntimeError("media recovery read-only transaction mode is not active")
+            privileged_flags = (
+                "is_superuser", "can_create_roles", "can_create_databases",
+                "can_replicate", "bypasses_rls",
+            )
+            if any(row.get(flag) is not False for flag in privileged_flags):
+                raise RuntimeError("media recovery database role is not least-privilege")
     except Exception:
         conn.close()
         raise
@@ -101,9 +134,13 @@ def collect_media_recovery_monitoring(dsn: str, allowed_host: str, allowed_datab
     conn = connect_read_only_media_recovery_target(
         dsn, allowed_host, allowed_database,
         application_name="binance_media_ticket_backlog_monitor",
+        expected_role="binance_backup_reader",
     )
     try:
-        return monitor_media_upload_backlog(conn)
+        metrics = dict(monitor_media_upload_backlog(conn))
+        metrics["database_role"] = "binance_backup_reader"
+        metrics["database_read_only"] = True
+        return metrics
     finally:
         conn.close()
 
