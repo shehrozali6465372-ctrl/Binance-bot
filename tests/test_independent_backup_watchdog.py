@@ -15,7 +15,7 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
             {"id": 3, "path": ".github/workflows/backup-workflow-health-alert.yml", "state": "active"},
         ]
         runs = {
-            1: [{"created_at": "2026-12-17T03:35:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}],
+            1: [{"created_at": "2026-12-17T03:35:00Z", "status": "completed", "conclusion": "success", "event": "schedule", "jobs_url": "https://api.github.com/jobs/daily"}],
             2: [
                 {"created_at": "2026-12-16T18:10:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
                 {"created_at": "2026-12-16T23:10:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
@@ -39,10 +39,14 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
         def fake_get(url, token):
             if url.endswith("/actions/workflows?per_page=100"):
                 return {"workflows": workflows}
+            if url == "https://api.github.com/jobs/daily":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
             workflow_id = int(url.split("/workflows/")[1].split("/")[0])
             return {"workflow_runs": runs[workflow_id]}
 
-        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get):
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_get", side_effect=fake_get
+        ):
             results = collect_watchdog_health("org/repo", "token", "https://api.github.com", now=now)
 
         self.assertEqual(len(results), 4)
@@ -173,10 +177,28 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
             "GITHUB_TOKEN": "token",
             "BACKUP_AUTO_RECOVERY_ENABLED": "false",
         }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
-            "scripts.independent_backup_watchdog.recover_missed_hourly_backup"
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "not_due", "reason": "recent verified encrypted backup"},
         ) as recover:
             self.assertEqual(main(), 0)
-        recover.assert_not_called()
+        recover.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=False)
+
+    def test_render_watchdog_fails_closed_when_backup_job_is_not_verified_and_recovery_is_not_authorized(self):
+        from scripts.independent_backup_watchdog import main
+        from unittest.mock import patch
+
+        healthy = [{"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "workflow run appears recent", "checked_slots": 48}]
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "false",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "approval_required", "reason": "backup job was skipped"},
+        ) as recover:
+            self.assertEqual(main(), 1)
+        recover.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=False)
 
     def test_render_watchdog_dispatches_stale_hourly_backup_when_owner_enabled(self):
         from scripts.independent_backup_watchdog import main
@@ -188,10 +210,15 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
             "GITHUB_TOKEN": "token",
             "GITHUB_API_URL": "https://api.github.com",
             "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "true",
         }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
             "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
             return_value={"state": "dispatched", "reason": "stale hourly backup"},
-        ) as recover:
+        ) as recover, patch(
+            "scripts.independent_backup_watchdog.recover_missed_daily_backup", return_value={"state": "not_due"}
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
+        ):
             self.assertEqual(main(), 0)
         recover.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=True)
 
@@ -204,8 +231,191 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
             "GITHUB_REPOSITORY": "owner/repo",
             "GITHUB_TOKEN": "token",
             "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "true",
         }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
             "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
             return_value={"state": "dispatch_failed", "reason": "forbidden"},
         ):
             self.assertEqual(main(), 1)
+
+
+class IndependentBackupRecoveryCoverageTests(unittest.TestCase):
+    def test_render_watchdog_runs_daily_and_freshness_recovery_when_owner_enabled(self):
+        from scripts.independent_backup_watchdog import main
+
+        healthy = [
+            {"workflow": "daily-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 1},
+            {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 48},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "reason": "recent", "checked_slots": 3},
+            {"workflow": "backup-workflow-health-alert.yml", "healthy": True, "reason": "recent", "checked_slots": 3},
+        ]
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "true",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due", "reason": "fresh"}
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_daily_backup", return_value={"state": "recovered", "slot": "2026-12-17T03:30:00Z", "reason": "done"}
+        ) as daily, patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "recovered", "slot": "2026-12-17T18:07:00Z", "reason": "done"}
+        ) as freshness:
+            self.assertEqual(main(), 0)
+        daily.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=True)
+        freshness.assert_called_once_with("owner/repo", "token", "https://api.github.com")
+
+    def test_hourly_recovery_flag_does_not_authorize_daily_backup_dispatch(self):
+        from scripts.independent_backup_watchdog import main
+
+        healthy = [
+            {"workflow": "daily-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 1},
+            {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 48},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "reason": "recent", "checked_slots": 3},
+            {"workflow": "backup-workflow-health-alert.yml", "healthy": True, "reason": "recent", "checked_slots": 3},
+        ]
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due"}
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_daily_backup"
+        ) as daily, patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
+        ):
+            self.assertEqual(main(), 0)
+        daily.assert_not_called()
+
+    def test_render_watchdog_fails_closed_when_daily_or_freshness_recovery_fails(self):
+        from scripts.independent_backup_watchdog import main
+
+        healthy = [{"workflow": "daily-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 1}]
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "true",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due"}
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_daily_backup", return_value={"state": "dispatch_failed"}
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
+        ):
+            self.assertEqual(main(), 1)
+
+class IndependentBackupSlotRecoveryCorrelationTests(unittest.TestCase):
+    def test_delayed_daily_schedule_run_before_next_daily_slot_is_accepted_by_watchdog(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from scripts.independent_backup_watchdog import collect_watchdog_health
+
+        now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+        workflows = [
+            {"id": 101, "path": ".github/workflows/daily-database-backup.yml", "state": "active"},
+            {"id": 102, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"},
+            {"id": 103, "path": ".github/workflows/monitor-database-backup-freshness.yml", "state": "active"},
+            {"id": 104, "path": ".github/workflows/backup-workflow-health-alert.yml", "state": "active"},
+        ]
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": workflows}
+            if "/101/runs" in url:
+                return {"workflow_runs": [
+                    {"event": "schedule", "created_at": "2026-12-17T10:24:00Z", "status": "completed", "conclusion": "success", "jobs_url": "https://api.github.com/jobs/daily"}
+                ]}
+            if url == "https://api.github.com/jobs/daily":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
+            if "/102/runs" in url:
+                return {"workflow_runs": [
+                    {"event": "schedule", "created_at": "2026-12-17T11:45:00Z", "status": "completed", "conclusion": "success"}
+                ]}
+            if "/103/runs" in url:
+                return {"workflow_runs": [
+                    {"event": "schedule", "created_at": "2026-12-17T11:30:00Z", "status": "completed", "conclusion": "success"}
+                ]}
+            if "/104/runs" in url:
+                return {"workflow_runs": [
+                    {"event": "schedule", "created_at": "2026-12-17T09:38:00Z", "status": "completed", "conclusion": "success"}
+                ]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_get", side_effect=fake_get
+        ):
+            results = collect_watchdog_health("owner/repo", "token", "https://api.github.com", now=now)
+
+        daily = next(item for item in results if item["workflow"] == "daily-database-backup.yml")
+        self.assertTrue(daily["healthy"], daily["reason"])
+
+    def test_daily_workflow_success_with_skipped_backup_job_does_not_cover_slot(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from scripts.independent_backup_watchdog import collect_watchdog_health
+
+        now = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+        workflows = [
+            {"id": 101, "path": ".github/workflows/daily-database-backup.yml", "state": "active"},
+            {"id": 102, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"},
+            {"id": 103, "path": ".github/workflows/monitor-database-backup-freshness.yml", "state": "active"},
+            {"id": 104, "path": ".github/workflows/backup-workflow-health-alert.yml", "state": "active"},
+        ]
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": workflows}
+            if "/101/runs" in url:
+                return {"workflow_runs": [
+                    {"event": "schedule", "created_at": "2026-12-17T10:24:00Z", "status": "completed", "conclusion": "success", "jobs_url": "https://api.github.com/jobs/daily"}
+                ]}
+            if url == "https://api.github.com/jobs/daily":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "skipped"}]}
+            if "/102/runs" in url or "/103/runs" in url or "/104/runs" in url:
+                return {"workflow_runs": []}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_get", side_effect=fake_get
+        ):
+            results = collect_watchdog_health("owner/repo", "token", "https://api.github.com", now=now)
+
+        daily = next(item for item in results if item["workflow"] == "daily-database-backup.yml")
+        self.assertFalse(daily["healthy"], daily["reason"])
+
+    def test_successful_hourly_workflow_dispatch_counts_for_its_actual_backup_slot(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from scripts.independent_backup_watchdog import collect_watchdog_health
+
+        now = datetime(2026, 12, 17, 2, 0, tzinfo=timezone.utc)
+        workflows = [
+            {"id": 101, "path": ".github/workflows/daily-database-backup.yml", "state": "active"},
+            {"id": 102, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"},
+            {"id": 103, "path": ".github/workflows/monitor-database-backup-freshness.yml", "state": "active"},
+            {"id": 104, "path": ".github/workflows/backup-workflow-health-alert.yml", "state": "active"},
+        ]
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": workflows}
+            if "/102/runs" in url:
+                return {"workflow_runs": [
+                    {"event": "workflow_dispatch", "created_at": "2026-12-17T01:45:00Z", "status": "completed", "conclusion": "success"}
+                ]}
+            if "/101/runs" in url:
+                return {"workflow_runs": [{"event": "schedule", "created_at": "2026-12-16T03:35:00Z", "status": "completed", "conclusion": "success"}]}
+            if "/103/runs" in url:
+                return {"workflow_runs": [{"event": "schedule", "created_at": "2026-12-16T23:10:00Z", "status": "completed", "conclusion": "success"}]}
+            if "/104/runs" in url:
+                return {"workflow_runs": [{"event": "schedule", "created_at": "2026-12-16T21:15:00Z", "status": "completed", "conclusion": "success"}]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get):
+            results = collect_watchdog_health("owner/repo", "token", "https://api.github.com", now=now)
+
+        hourly = next(item for item in results if item["workflow"] == "hourly-database-backup.yml")
+        self.assertTrue(hourly["healthy"], hourly["reason"])
