@@ -3,17 +3,17 @@
 > **Document class:** Locked architecture specification (design baseline)  
 > **Project:** Binance Square Write-to-Earn autonomous editorial agent  
 > **Repository:** https://github.com/shehrozali6465372-ctrl/Binance-bot  
-> **Architecture version:** 1.0  
-> **Architecture date:** 2026-11-09  
-> **Status:** 🔒 **LOCKED — design baseline; implementation not yet verified**  
-> **Canonical project context:** `Binance_Square_W2E_Agent_Master_Context.md`  
+> **Architecture version:** 1.1
+> **Architecture date:** 2026-12-18
+> **Status:** 🔒 **LOCKED — 21-module baseline plus backup/disaster-recovery architecture; production acceptance remains NO-GO until evidence gates pass**
+> **Canonical project context:** `PROJECT_CONTEXT.md`
 > **Important:** This is a target design contract. It does not claim that all 21 modules already exist or work in the repository.
 
 ---
 
 # 0. Lock declaration and change control
 
-This file is the separate, authoritative architecture specification for the 20x upgrade. The Master Context file must contain only a reference to this architecture, its status/version, and permanent project constraints. The full architecture must not be copied into the Master Context file.
+This file is the separate, authoritative architecture specification for the 20x upgrade. `PROJECT_CONTEXT.md` records project state and history and must point to this architecture's status/version; the full architecture must not be duplicated there.
 
 **LOCK means:**
 
@@ -22,7 +22,9 @@ This file is the separate, authoritative architecture specification for the 20x 
 3. No technology may be substituted, no hard rule weakened, and no new paid service introduced without evidence and explicit user approval.
 4. A discovered technical impossibility, provider limitation, security defect, or contradiction must be documented as a change proposal. Do not silently work around it.
 5. Any approved change must create a new version/revision entry, explain the reason and impact, preserve the prior version, and update the Master Context reference. Do not overwrite architectural history silently.
-6. Locking this design does not authorize repository edits, production configuration changes, paid subscriptions, workflow triggers, deployment, secret access, or real Binance Square publication.
+6. Locking this design does not authorize repository code changes, production configuration changes, paid subscriptions, workflow triggers, deployment, secret access, production restore/cutover, or real Binance Square publication.
+7. Version 1.1 adds the backup/disaster-recovery architecture in Section 16. It preserves the existing GitHub Actions + Render Cron + Backblaze B2 + Neon recovery topology; it does not authorize a new scheduler/provider or activation of owner-gated recovery flags.
+8. The approved recovery objectives remain RPO <= 1 hour and RTO <= 4 hours. They are acceptance targets, not claims that the current system meets them.
 
 **Current implementation status:** Not yet mapped module-by-module against the live repository in this architecture document. Every module must be classified during the read-only audit as `EXISTS_AND_VERIFIED`, `EXISTS_BUT_DEFECTIVE`, `PARTIAL`, `MISSING`, or `NOT_VERIFIABLE`. A module is not complete merely because a class/function/file exists.
 
@@ -1102,3 +1104,259 @@ This checklist does not authorize the work to be marked done merely by checking 
 | 1.0 | 2026-11-09 | Initial locked 21-module architecture; recorded permanent open-source reuse, no-duplicate/no-useless-logic, no-fake production, Binance Spot-only eligibility, listed-asset-only on-chain analysis, direct DeepSeek API, Cloudflare Workers AI image generation, single publishing gateway and safe verification requirements. | 🔒 Locked baseline |
 
 **No repository code, runtime configuration, credentials, workflow, deployment, paid plan, or Binance Square publication was changed while authoring this architecture document.**
+---
+
+# 16. Backup and disaster-recovery architecture — locked v1.1
+
+**Decision ID:** ADR-BACKUP-001
+**Decision status:** ACCEPTED as the architecture baseline on 2026-12-18
+**Operational status:** PARTIAL / NOT ACCEPTED FOR PRODUCTION RESILIENCE / NO-GO
+**Scope:** PostgreSQL production data protection, encrypted off-site backup, independent schedule supervision, restore, PITR, alerting and recovery governance.
+**Compatibility:** This section extends Module 21's operational architecture. It does not add a 22nd logical module and does not replace existing workflows, scripts, database roles, Render services, or runbooks.
+
+## 16.1 Decision summary
+
+Retain the existing four-part recovery topology:
+
+1. **GitHub Actions is the backup execution plane.** Existing daily and 30-minute workflows run the one canonical PostgreSQL export/encryption/upload implementation.
+2. **Render Cron is the independent schedule-supervision and recovery-control plane.** It observes GitHub workflow slots and B2 freshness from outside GitHub Actions, reports unhealthy states, and may dispatch only the existing idempotent recovery workflows when the corresponding owner-controlled flag is explicitly enabled.
+3. **Backblaze B2 is the encrypted off-site archive store.** Production PostgreSQL exports are encrypted with AGE before upload to the private bucket. B2 inventory/freshness checks do not require a production database connection.
+4. **Neon PITR is a separate short-window recovery mechanism.** It is not the B2 backup, does not replace an independently restorable archive, and must be tested using exact data-time evidence.
+
+Do not introduce a new paid scheduler, new backup vendor, new database, Cloudflare R2 destination, or duplicate backup implementation under this decision. The existing Cloudflare scheduler work is staging/test scope only; it is not a production backup scheduler in this locked baseline.
+
+**Scheduling authority:** GitHub cron is a best-effort trigger, not proof of schedule delivery. Render Cron is the independent supervisor of expected slots and the recovery dispatcher. GitHub Actions remains the trusted execution environment for the actual database export and B2 upload. Render does not become a second backup writer.
+
+## 16.2 System context and data flow
+
+```mermaid
+flowchart TD
+    PG[(Production PostgreSQL / Neon)]
+    BR[binance_backup_reader<br/>read-only role]
+    GH[GitHub Actions<br/>backup execution plane]
+    D[pg_dump custom archive]
+    AGE[AGE encryption<br/>public recipient only]
+    B2[(Private Backblaze B2<br/>postgres/daily)]
+    FM[GitHub B2 freshness monitor]
+    HA[GitHub scheduled health-alert workflow]
+    R[Render Cron<br/>independent watchdog]
+    SMTP[Alert email channel]
+    PITR[Neon PITR<br/>separate short-window recovery]
+    OFFLINE[Offline AGE private identity custodian]
+    RESTORE[Isolated disposable restore target]
+    ACCEPT[Integrity + schema + ACL + RPO/RTO acceptance]
+
+    PG -->|TLS verify-full + channel binding| BR
+    BR --> GH
+    GH --> D --> AGE --> B2
+    B2 --> FM
+    GH --> HA
+    R -->|read workflow slots and B2 state| GH
+    R -->|owner-gated dispatch of existing workflow| GH
+    R --> SMTP
+    HA --> SMTP
+    B2 -->|ciphertext only| OFFLINE
+    OFFLINE -->|decrypt in approved isolated environment| RESTORE
+    RESTORE --> ACCEPT
+    PG --> PITR --> RESTORE
+```
+
+The diagram describes the logical responsibilities. It does not imply that every arrow has passed live production acceptance.
+
+## 16.3 Component contracts and ownership
+
+| Component | Canonical owner | Responsibility | Forbidden responsibility |
+|---|---|---|---|
+| Production PostgreSQL / Neon | Database provider | Source of truth; provider PITR within the configured history window | Backup job must not write application data or alter schema |
+| `.github/workflows/hourly-database-backup.yml` | GitHub Actions | Nominal 30-minute encrypted logical backup execution | Must not publish, ingest CMS events, or run media recovery |
+| `.github/workflows/daily-database-backup.yml` | GitHub Actions | Daily scheduled archive / recovery path | Must not be treated as proof of one-hour RPO |
+| `scripts/backup_postgres_to_b2.py` | Single backup implementation | Validate target/role/TLS, create custom dump, AGE-encrypt, upload, verify object, maintain marker and age-based cleanup | No plaintext upload; no alternate backup writer |
+| `.github/workflows/monitor-database-backup-freshness.yml` | GitHub Actions | B2-only inventory/freshness check; optional owner-gated recovery dispatch | Must not connect to production PostgreSQL for freshness inventory |
+| `.github/workflows/backup-workflow-health-alert.yml` | GitHub Actions | Detect missed/failed backup-related workflow slots and submit alerts | Its own scheduled success cannot be self-proven by its own cron |
+| Render Cron `crn-dc67756c6qcc73bao9gg` (`binance-media-upload-recovery`) | Render | Independent observer of GitHub schedule health, B2 freshness/recovery status, and the existing read-only media monitor entrypoint | Must not be conflated with the CMS worker; must not activate media recovery |
+| Backblaze B2 bucket `binance-w2e-db-backups-2026`, prefix `postgres/daily` | Backblaze B2 | Private off-site storage of timestamped AGE ciphertext | Not a live database, not an application runtime, not a public artifact store |
+| Offline AGE identity custodian | Named human custodian | Retain decryption identity and provide it only to an approved isolated restore environment | Private identity must not be pasted into chat, committed, or stored as a GitHub Actions secret |
+| `PRODUCTION_DISASTER_RECOVERY_RUNBOOK.md` | Operations / recovery owner | Disposable restore sequence, role/ACL recreation, integrity checks, RPO/RTO measurement and separate cutover gates | Does not authorize production cutover |
+
+**Existing Render service boundary:** the Cron service is a combined monitoring entrypoint. It invokes the existing media-ticket monitor and the independent backup watchdog. The entrypoint requires `MEDIA_RECOVERY_ENABLED` to be explicitly disabled; media recovery remains out of scope and must stay disabled. Do not repurpose the CMS announcement worker.
+
+## 16.4 Trigger schedule and slot contract
+
+The following are the source-controlled schedules observed in the default-branch workflows at the v1.1 baseline:
+
+| Workflow / controller | UTC schedule | Intended meaning |
+|---|---|---|
+| Hourly-named backup workflow | `7,37 * * * *` | Actual cadence is every 30 minutes, not hourly |
+| Daily backup workflow | `30 3 * * *` | Daily backup slot |
+| GitHub B2 freshness monitor | `*/15 * * * *` | Check encrypted object inventory every 15 minutes |
+| GitHub health-alert workflow | `17,47 * * * *` | Check scheduled workflow slots twice per hour |
+| Render Cron watchdog | Every 15 minutes in the last verified service inventory | Independent observer and owner-gated recovery controller |
+
+The actual cron expressions and expected-slot definitions in source are authoritative; workflow display names are not schedule definitions.
+
+Operational rules:
+
+- `BINANCE_BACKUP_ENABLED=true` is the workflow-level gate for the backup job. Presence of a workflow or a successful skipped workflow is not backup evidence.
+- The hourly-named workflow intentionally sets `BACKUP_RECOVERY_DISPATCH=true`, so each 30-minute execution writes a uniquely timestamped archive instead of relying on the daily completion marker.
+- The daily workflow uses the same backup implementation and its daily completion marker; an explicitly authorized recovery dispatch must identify the exact missed UTC slot.
+- Both backup workflows use the same `binance-production-db-backup` concurrency group with `cancel-in-progress: false`. This prevents two backup exports from racing each other.
+- The freshness workflow currently has a separate concurrency group. It can therefore overlap a backup upload. The monitor must not interpret a transient in-flight upload as a final missing-backup condition; the implementation must detect/allow an in-flight backup or serialize the relevant check. This is an explicit regression/acceptance requirement, not an assumed guarantee.
+- The Render watchdog evaluates expected UTC slots and GitHub run state. A recovery dispatch is idempotent and slot-aware: it may recover only the latest due uncovered slot, must suppress duplicates/in-flight runs, and must not replay an old slot after the next slot has started.
+- A successful `workflow_dispatch` can prove that a recovery backup executed. It does **not** prove that the GitHub scheduled trigger ran punctually. Keep scheduled-run evidence and recovery-run evidence separate.
+- The GitHub health-alert workflow cannot prove its own missed execution. The Render watchdog is the external observer for that failure mode.
+- The alert-only fallback dispatch passes `alert_only=true`; it must never trigger hourly or daily backup recovery.
+
+## 16.5 Canonical backup execution sequence
+
+1. GitHub Actions checks the workflow-level `BINANCE_BACKUP_ENABLED` gate and checks out trusted default-branch source with persisted checkout credentials disabled.
+2. The runner installs PostgreSQL client tools, AGE and rclone.
+3. `scripts/backup_postgres_to_b2.py` validates:
+   - PostgreSQL URI syntax and exact expected host/database;
+   - dedicated role identity `binance_backup_reader`;
+   - `sslmode=verify-full` and `channel_binding=require`;
+   - private B2 bucket/prefix and B2 credentials;
+   - AGE public recipient format.
+4. The backup connects using the dedicated read-only role. It writes a temporary `.pgpass` with mode `0600`; the password is not placed on the process command line.
+5. `pg_dump --format=custom --no-owner --no-acl` creates a consistent PostgreSQL custom-format archive.
+6. AGE encrypts the archive using the configured public recipient. Plaintext dump and temporary password material are removed from the temporary directory before the upload verification completes.
+7. rclone uploads the encrypted object to the private B2 bucket/prefix.
+8. rclone verifies the uploaded object. The daily marker is written only after the archive upload and object check succeed.
+9. The backup process reports the exact object key and outcome without logging credentials, DSNs or key material.
+10. Age-based cleanup is performed by the existing backup script. The separate B2 lifecycle configuration and actual expiry event must also be read back and observed; a code-level cleanup command is not proof of provider lifecycle expiry.
+
+**Backup success definition:** successful job completion plus the exact timestamped encrypted B2 object being present and verified. A green workflow badge without the successful backup job and object evidence is insufficient.
+
+## 16.6 Monitoring, recovery and alert semantics
+
+The Render watchdog is the independent schedule-supervision component. It checks the required workflow inventory, active state, run history, expected slots, job-level backup success and B2 freshness. It records bounded reason codes and must not expose secret values or raw credential-bearing exceptions.
+
+The following controls are separate and must not be conflated:
+
+- `BACKUP_AUTO_RECOVERY_ENABLED`: owner-gated missed 30-minute backup recovery.
+- `DAILY_BACKUP_AUTO_RECOVERY_ENABLED`: separately owner-gated missed daily backup recovery.
+- `BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED`: owner-gated alert-only fallback dispatch when the GitHub health-alert schedule itself is stale.
+- `MEDIA_RECOVERY_ENABLED`: must remain false; it is unrelated to database backup recovery.
+
+All owner-gated recovery flags default to false in code. A missing/false flag means monitoring only. The existence of a recovery function or a passing unit test does not mean production recovery is enabled.
+
+The alert-only fallback must dispatch only the existing health-alert workflow with `alert_only=true`. It must not enable backup recovery, media recovery, publishing, or CMS ingestion. Email submission is not the same as confirmed mailbox delivery or human acknowledgement.
+
+**Failure behavior:**
+
+- Missing workflow, inactive workflow, malformed run history, failed backup job, stale B2 object, invalid Render identity, invalid database target, TLS failure, or dispatch failure produces an explicit unhealthy/error state.
+- Do not convert unknown, missing or stale evidence into PASS.
+- A monitor that cannot establish whether a backup is in flight must defer or report an explicitly qualified state; it must not silently count an old object as a new backup.
+- Recovery must be bounded, idempotent, slot-aware, cooldown-protected and limited to the existing backup workflow.
+- If Render itself is unavailable, the current topology has no fully verified independent observer of the Render Cron service. That is a residual single-observer risk; do not claim multi-provider monitoring until a separate external monitor is approved and verified.
+
+## 16.7 Storage, encryption, retention and key custody
+
+**Off-site store:** private B2 bucket `binance-w2e-db-backups-2026`, prefix `postgres/daily`. Each archive has a unique UTC timestamped filename. The database dump is AGE-encrypted before leaving the GitHub runner.
+
+**Key separation:**
+
+- GitHub Actions receives only the AGE public recipient needed to encrypt.
+- The AGE private identity remains offline with its authorized custodian.
+- Restore access is a separate, explicitly approved operation in an isolated environment.
+- The backup database credential is the dedicated read-only `binance_backup_reader`, never the application, CMS worker, importer, migrator or Neon owner role.
+- B2 writer and B2 inventory-reader credentials must be separately scoped to the minimum required bucket/prefix capabilities. Existing credentials must not be revoked/rotated until replacements are created and read/write/restore acceptance is completed.
+
+**Retention target:** keep the required encrypted recovery set for at least 14 days, with a prefix-scoped and provider-read-back-verified deletion policy. The current backup script also requests hard deletion of objects older than 14 days during a successful backup run. The provider lifecycle rule must not affect unrelated bucket objects. Actual expiry of a suitably aged timestamped object must be observed before the retention gate is closed.
+
+**Manifest/evidence contract:** each accepted backup must be traceable to repository, workflow run ID, commit SHA, source database/host identity, read-only role identity, UTC snapshot/backup time, B2 bucket/prefix/object key, object verification result, archive checksum, AGE recipient key identifier (not private key), and outcome. Never include a password, DSN, B2 application key or AGE private identity in the manifest.
+
+## 16.8 Restore and disaster-recovery sequence
+
+The B2 restore path is independent from Neon PITR:
+
+1. Select the newest eligible encrypted B2 object and record its object key, modification time and expected source identity.
+2. Obtain the matching AGE private identity from its offline custodian through an approved secure handoff. Do not generate a replacement identity and do not assume a new key can decrypt historical archives.
+3. Download and decrypt only inside a newly approved isolated restore environment. Remove temporary ciphertext/plaintext and credentials after the drill.
+4. Validate the custom archive with PostgreSQL restore tooling before importing it.
+5. Provision a fresh disposable target pinned by provider project, branch, host, database and role. Prove it is empty and is not production.
+6. Restore with the documented production-like role topology. The archive uses `--no-owner --no-acl`; ownership and runtime grants therefore must be recreated explicitly through the reviewed restore runbook and grant scripts.
+7. Use the dedicated restore/migration identities; re-establish the reviewed runtime ACL matrix and the backup reader's SELECT-only access. Do not grant the backup reader DML, schema CREATE, sequence write privileges or migrator membership.
+8. Verify server version, migration checksums, table/index/sequence inventory, constraints, schema fingerprint, critical row counts/content fingerprints, extensions, large objects, ownership and all runtime role grants.
+9. Run isolated application-readiness checks without enabling publishing, CMS ingestion, media recovery, provider writes or Square publication.
+10. Record the complete recovery timeline and the selected data recovery point. A fast `pg_restore` command alone is not an RTO measurement.
+
+The checked-in `scripts/restore_postgres_from_b2.py` and `PRODUCTION_DISASTER_RECOVERY_RUNBOOK.md` retain the disposable-only safety boundary. They must not be weakened or repurposed for production restore.
+
+## 16.9 Neon PITR relationship
+
+Neon PITR is a distinct provider-native recovery path with a finite history window. The latest recorded production metadata in the project evidence showed a Free-plan six-hour history window and no automatic snapshot schedule; this must be re-read from the exact production project before relying on it.
+
+PITR acceptance must prove:
+
+- the exact requested recovery timestamp and the provider's actual restored data-time/LSN semantics;
+- that the requested timestamp is within the live history window;
+- the restored branch/database identity and source ancestry;
+- schema, migration ledger and critical data consistency;
+- measured restore and application-readiness time.
+
+A PITR request accepted by the API, a branch created successfully, or an empty schema diff is not by itself proof of exact data-time recovery. PITR must not be described as a continuous WAL archive owned by this repository; it is a Neon-managed capability with provider-specific limits.
+
+## 16.10 Recovery objectives and measurable acceptance
+
+Owner-approved objectives:
+
+- **RPO <= 1 hour.** At an incident time, the newest independently recoverable committed data point must be no more than one hour old.
+- **RTO <= 4 hours.** From incident declaration to an independently verified, application-ready recovery target must be no more than four hours, including provisioning, key access, download, decryption, restore, ownership/ACL recreation, validation and service-readiness checks.
+
+These are hard acceptance targets, not present-tense claims.
+
+**Important timing finding:** the nominal 30-minute backup interval, current 20-minute slot grace and 15-minute Render polling interval can allow approximately 65 minutes to elapse from the prior scheduled backup point before a missed-slot recovery is even dispatched, before the next backup completes. Therefore the current scheduler/grace/polling values alone do not mathematically guarantee RPO <= 1 hour. Neon PITR may provide an additional short-window recovery point, but its exact data-time must be verified. Do not mark RPO PASS from a single fresh-object check or a manual backup.
+
+Required evidence before closing the recovery gate:
+
+- [ ] A sustained, timestamped sequence of scheduled 30-minute backup runs with no uncovered interval beyond the RPO bound. Manual dispatches are separately labelled and do not substitute for schedule proof.
+- [ ] B2 object inventory checks that correctly handle in-flight uploads and do not race a running backup.
+- [ ] Independent Render watchdog slot coverage, recovery idempotency, duplicate suppression, cooldown and failed-dispatch behavior.
+- [ ] Exact PITR data-time/LSN proof for the selected recovery point, or another independently proven recovery mechanism meeting the same RPO.
+- [ ] Latest encrypted B2 archive decrypted using the authorized offline identity and fully restored into a fresh disposable PostgreSQL target.
+- [ ] Post-restore schema, migration, ownership, ACL, constraints, indexes, sequences and critical-data checks pass.
+- [ ] Full end-to-end RTO <= 4 hours measured, not inferred from the database import duration.
+- [ ] Actual 14-day B2 object expiry observed for a timestamped object under the intended prefix-scoped retention policy.
+- [ ] B2 least-privilege writer/reader capabilities verified.
+- [ ] Alert delivery is verified end-to-end, including receipt/acknowledgement by the intended operator.
+- [ ] Render Cron service identity, live commit, schedule, read-only database target, TLS and sanitized logs are independently verified.
+- [ ] Recovery flags and production safety settings are read back from their live configuration before any separate activation decision.
+
+## 16.11 Current implementation assessment at lock time
+
+The following is the architecture-to-implementation boundary, not a production acceptance report:
+
+| Area | Implemented in source | Runtime / acceptance state |
+|---|---|---|
+| 30-minute encrypted B2 export | Yes: existing workflow and canonical backup script | Scheduled punctuality and continuous RPO not proven |
+| Daily encrypted B2 export | Yes: existing workflow | Supplementary cadence; does not prove one-hour RPO |
+| AGE encryption before B2 upload | Yes | Historical restore evidence exists; newest-archive restore must be revalidated |
+| B2 object verification | Yes: rclone upload + object check | Freshness at one instant is not sustained schedule proof |
+| GitHub slot/failure monitoring | Yes | GitHub cron cannot independently prove its own schedule |
+| Render independent watchdog | Yes in source; existing Cron service identified | Live runtime/identity/configuration and sustained reliability require fresh evidence |
+| Owner-gated backup recovery | Yes in source | Flags default false; production activation is not authorized by this architecture lock |
+| Alert-only fallback | Yes in source; dispatch explicitly disables recovery | Fallback configuration and end-to-end mailbox delivery remain separate gates |
+| Neon PITR | Provider capability previously observed | Exact data-time/RPO and full recovery acceptance remain open |
+| B2 retention | Script-level age cleanup exists | Provider lifecycle read-back and real aged-object expiry must be proven |
+| Full B2 restore | Restore path and disposable-only guard exist; prior disposable restore evidence exists | Latest archive + production-like role/ACL + full RTO rehearsal remain required |
+| Production cutover | Runbook defines a separate process | NOT AUTHORIZED |
+
+## 16.12 Permanent safety invariants
+
+1. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false` and `MEDIA_RECOVERY_ENABLED=false` until their separate production gates pass and the owner explicitly authorizes activation.
+2. Backup creation may read production data only through the dedicated read-only backup role. No production schema change, role/grant change, data mutation or restore is implied.
+3. Never restore over production or an existing database. Every restore rehearsal uses a new, isolated, disposable target with identity guards.
+4. Never store or transmit AGE private identity material through GitHub, repository files, chat, workflow logs or ordinary application environment variables.
+5. Never weaken TLS hostname verification, channel binding, host/database pinning or role identity checks to make a backup/restore pass.
+6. Never treat a workflow dispatch acknowledgement, a successful job badge, a recent object timestamp, a provider snapshot request or a test fixture as proof of a recoverable data point.
+7. No production recovery/cutover, credential rotation, retention-policy mutation, service activation or new paid provider is authorized by this document.
+8. Any change to the backup executor, supervisor, storage provider, encryption scheme, retention policy, recovery role topology or RPO/RTO objective requires a versioned architecture change proposal and explicit owner approval.
+
+---
+
+# 17. Architecture revision record
+
+| Version | Date | Decision / change | Status |
+|---|---|---|---|
+| 1.0 | 2026-11-09 | Initial locked 21-module architecture; permanent open-source reuse, no-duplicate/no-useless-logic, no-fake production, Binance Spot-only eligibility, listed-asset-only on-chain analysis, direct DeepSeek API, Cloudflare Workers AI image generation, single publishing gateway and safe verification requirements. | Preserved baseline |
+| 1.1 | 2026-12-18 | Added ADR-BACKUP-001: locked the existing GitHub Actions backup execution + Render independent watchdog/recovery control + private AGE-encrypted B2 archives + separate Neon PITR + disposable-only restore topology; recorded exact schedule semantics, security/key custody, RPO/RTO acceptance, timing shortfall and production NO-GO boundaries. No runtime configuration or production resources changed. | 🔒 Locked architecture; operational acceptance OPEN |
