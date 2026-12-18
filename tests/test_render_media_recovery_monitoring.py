@@ -116,17 +116,17 @@ class RenderCronEventPaginationTests(unittest.TestCase):
 
         calls = []
         first_page = [
-            {"event": {"timestamp": f"2026-12-09T15:{index % 60:02d}:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}}, "cursor": f"cursor-{index}"}
+            {"event": {"timestamp": f"2026-12-09T15:{index % 60:02d}:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}}}
             for index in range(100)
         ]
-        second_page = [{"event": {"timestamp": "2026-12-09T15:59:00Z", "type": "cron_job_run_ended", "details": {"status": "failed"}}, "cursor": "cursor-100"}]
+        second_page = [{"event": {"timestamp": "2026-12-09T15:59:00Z", "type": "cron_job_run_ended", "details": {"status": "failed"}}}]
 
         def fake_get(url, token):
             calls.append(url)
             if "/events?" in url:
-                if "cursor=" in url:
+                if "cursor=cursor-99" in url:
                     return {"items": second_page}
-                return {"items": first_page}
+                return {"items": first_page, "cursor": "cursor-99"}
             if "/logs?" in url:
                 return {"logs": []}
             raise AssertionError(f"unexpected Render URL: {url}")
