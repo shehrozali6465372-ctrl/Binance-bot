@@ -41,9 +41,12 @@ SCHEDULES = {
         "enforcement_start_utc": datetime(2026, 12, 7, 6, 7, tzinfo=timezone.utc),
     },
     "backup-workflow-health-alert.yml": {
-        "slots": ((3, 11), (9, 11), (15, 11), (21, 11)),
-        "grace_hours": 2,
-        "enforcement_start_utc": datetime(2026, 12, 7, 3, 11, tzinfo=timezone.utc),
+        # The watchdog workflow itself is scheduled at minutes 17 and 47
+        # every hour. Keep this registry aligned with the actual cron and use
+        # a 20-minute grace so adjacent half-hour slots cannot overlap.
+        "slots": tuple((hour, minute) for hour in range(24) for minute in (17, 47)),
+        "grace_hours": 1 / 3,
+        "enforcement_start_utc": datetime(2026, 12, 7, 3, 17, tzinfo=timezone.utc),
     },
 }
 

@@ -223,6 +223,18 @@ class BackupWorkflowHealthWorkflowTests(unittest.TestCase):
 
 
 class BackupWorkflowScheduleCoverageTests(unittest.TestCase):
+    def test_health_alert_slot_registry_matches_its_twice_hourly_cron(self):
+        from scripts.check_backup_workflow_health import SCHEDULES
+
+        self.assertEqual(
+            SCHEDULES["backup-workflow-health-alert.yml"]["slots"],
+            tuple((hour, minute) for hour in range(24) for minute in (17, 47)),
+        )
+        self.assertEqual(
+            SCHEDULES["backup-workflow-health-alert.yml"]["grace_hours"],
+            1 / 3,
+        )
+
     def test_schedule_registry_includes_daily_backup_freshness_and_watchdog(self):
         from scripts.check_backup_workflow_health import SCHEDULES, WORKFLOWS
 
@@ -238,7 +250,7 @@ class BackupWorkflowScheduleCoverageTests(unittest.TestCase):
         self.assertEqual(SCHEDULES["daily-database-backup.yml"]["slots"], ((3, 30),))
         self.assertEqual(
             SCHEDULES["backup-workflow-health-alert.yml"]["slots"],
-            ((3, 11), (9, 11), (15, 11), (21, 11)),
+            tuple((hour, minute) for hour in range(24) for minute in (17, 47)),
         )
 
     def test_collect_health_alerts_for_late_backup_and_missing_watchdog_slots(self):
