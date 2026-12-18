@@ -127,9 +127,20 @@ def collect_watchdog_health(
                     continue
                 created = _timestamp(created_at)
                 if current - timedelta(hours=24) <= created <= current:
-                    if _hourly_backup_job_succeeded(item, token):
+                    verified = _hourly_backup_job_succeeded(item, token)
+                    print(
+                        "DAILY_BACKUP_JOB_CHECK "
+                        f"run_id={item.get('id', 'unknown')} "
+                        f"event={item.get('event', 'unknown')} "
+                        f"created_at={created_at} verified={str(verified).lower()}"
+                    )
+                    if verified:
                         recent_daily_runs.append(item)
             slot_runs = recent_daily_runs
+            print(
+                "DAILY_BACKUP_SLOT_AUDIT "
+                f"runs_seen={len(runs)} candidates_24h={len(slot_runs)}"
+            )
         slot_result = None
         if filename in SCHEDULES:
             schedule = SCHEDULES[filename]
@@ -144,6 +155,13 @@ def collect_watchdog_health(
                 ),
                 allow_late_success_until_next_slot=True,
             )
+            if filename == "daily-database-backup.yml":
+                print(
+                    "DAILY_BACKUP_SLOT_AUDIT "
+                    f"healthy={str(slot_result['healthy']).lower()} "
+                    f"checked_slots={slot_result.get('checked_slots', 0)} "
+                    f"reason={slot_result['reason']}"
+                )
         healthy = age_result["healthy"] and (slot_result is None or slot_result["healthy"])
         reasons = []
         if not age_result["healthy"]:
