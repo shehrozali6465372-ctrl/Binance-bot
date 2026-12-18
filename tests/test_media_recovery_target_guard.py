@@ -153,16 +153,19 @@ class MediaRecoveryReadOnlyIdentityTests(unittest.TestCase):
 
         def execute(self, sql):
             self.calls.append(sql)
-            return _Result({
-                "current_database": "binance_publisher_production",
-                "current_user": self.user,
-                "transaction_read_only": self.read_only,
-                "is_superuser": self.is_superuser,
-                "can_create_roles": self.can_create_roles,
-                "can_create_databases": self.can_create_databases,
-                "can_replicate": self.can_replicate,
-                "bypasses_rls": self.bypasses_rls,
-            })
+            class IdentityResult:
+                def fetchone(inner_self):
+                    return {
+                        "current_database": "binance_publisher_production",
+                        "current_user": self.user,
+                        "transaction_read_only": self.read_only,
+                        "is_superuser": self.is_superuser,
+                        "can_create_roles": self.can_create_roles,
+                        "can_create_databases": self.can_create_databases,
+                        "can_replicate": self.can_replicate,
+                        "bypasses_rls": self.bypasses_rls,
+                    }
+            return IdentityResult()
 
         def close(self):
             self.closed = True
