@@ -312,7 +312,7 @@ def recover_missed_freshness_slot(
             and latest.get("conclusion") == "success"
             and latest_age <= max_age
         ):
-            state = "recovered" if latest.get("event") == "workflow_dispatch" else "scheduled_run_observed"
+            state = "recovered" if latest in recovery_runs or latest.get("event") == "workflow_dispatch" else "scheduled_run_observed"
             return {
                 "state": state,
                 "slot": slot_text,
