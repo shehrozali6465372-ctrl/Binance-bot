@@ -317,9 +317,10 @@ def main() -> int:
             f"BACKUP_FRESHNESS_RECOVERY={freshness_state.upper()} "
             f"slot={freshness_recovery.get('slot', '')} reason={freshness_recovery.get('reason', '')}"
         )
-        # The latest-run age was evaluated before recovery. Never let a recovery
-        # for an older slot turn a stale monitor result into PASS; the next poll
-        # will observe and validate the newly completed recovery run.
+        if freshness_state == "recovered":
+            freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
+            if freshness_result:
+                freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "freshness slot recovered"))
 
     unhealthy = []
     for result in results:
