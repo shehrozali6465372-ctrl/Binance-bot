@@ -197,6 +197,7 @@ def main() -> int:
     recovery_state = str(recovery.get("state", "unknown"))
     print(
         f"BACKUP_HOURLY_RECOVERY={recovery_state.upper()} "
+        f"slot={recovery.get('slot', '')} next_slot={recovery.get('next_slot', '')} "
         f"reason={recovery.get('reason', '')}"
     )
     hourly_result = next((item for item in results if item["workflow"] == "hourly-database-backup.yml"), None)

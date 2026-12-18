@@ -883,7 +883,7 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
         self.assertEqual(result["state"], "approval_required")
         post.assert_not_called()
 
-    def test_backup_older_than_one_half_hour_slot_dispatches_before_next_slot_grace_expires(self):
+    def test_successful_backup_for_previous_slot_does_not_dispatch_before_next_slot_grace(self):
         from unittest.mock import patch
         from scripts.check_backup_workflow_health import recover_missed_hourly_backup
 
@@ -906,8 +906,8 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
         ):
             result = recover_missed_hourly_backup("owner/repo", "token", "https://api.github.com", now=now, enabled=True)
 
-        self.assertEqual(result["state"], "dispatched")
-        self.assertEqual(len(posts), 1)
+        self.assertEqual(result["state"], "not_due")
+        self.assertEqual(posts, [])
 
     def test_recent_recovery_within_15_minute_cooldown_is_not_dispatched_twice(self):
         from unittest.mock import patch
@@ -933,6 +933,112 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
 
         self.assertEqual(result["state"], "recovered")
         post.assert_not_called()
+
+    def test_hourly_recovery_does_not_dispatch_when_latest_slot_has_success_older_than_15_minutes(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        workflow = {"id": 7, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}
+        run = {
+            "id": 700,
+            "event": "schedule",
+            "created_at": "2026-12-18T02:37:00Z",
+            "status": "completed",
+            "conclusion": "success",
+            "jobs_url": "https://api.github.com/jobs/hourly",
+        }
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [workflow]}
+            if "/workflows/7/runs?" in url:
+                return {"workflow_runs": [run]}
+            if url == "https://api.github.com/jobs/hourly":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        now = datetime(2026, 12, 18, 3, 0, tzinfo=timezone.utc)
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post"
+        ) as dispatch:
+            result = recover_missed_hourly_backup(
+                "org/repo", "token", "https://api.github.com", enabled=True, now=now
+            )
+
+        self.assertEqual(result["state"], "not_due")
+        dispatch.assert_not_called()
+
+    def test_hourly_recovery_waits_until_next_slot_grace_expires_before_recovering_old_miss(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        workflow = {"id": 7, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}
+        run = {
+            "id": 701,
+            "event": "workflow_dispatch",
+            "created_at": "2026-12-18T02:01:00Z",
+            "status": "completed",
+            "conclusion": "success",
+            "jobs_url": "https://api.github.com/jobs/hourly",
+        }
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [workflow]}
+            if "/workflows/7/runs?" in url:
+                return {"workflow_runs": [run]}
+            if url == "https://api.github.com/jobs/hourly":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        now = datetime(2026, 12, 18, 2, 50, tzinfo=timezone.utc)
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post"
+        ) as dispatch:
+            result = recover_missed_hourly_backup(
+                "org/repo", "token", "https://api.github.com", enabled=True, now=now
+            )
+
+        self.assertEqual(result["state"], "failed")
+        dispatch.assert_not_called()
+
+    def test_hourly_recovery_dispatches_for_latest_slot_after_its_grace_expires(self):
+        from datetime import datetime, timezone
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        workflow = {"id": 7, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}
+        run = {
+            "id": 702,
+            "event": "workflow_dispatch",
+            "created_at": "2026-12-18T02:01:00Z",
+            "status": "completed",
+            "conclusion": "success",
+            "jobs_url": "https://api.github.com/jobs/hourly",
+        }
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [workflow]}
+            if "/workflows/7/runs?" in url:
+                return {"workflow_runs": [run]}
+            if url == "https://api.github.com/jobs/hourly":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        now = datetime(2026, 12, 18, 3, 0, tzinfo=timezone.utc)
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post", return_value={"id": 703}
+        ) as dispatch:
+            result = recover_missed_hourly_backup(
+                "org/repo", "token", "https://api.github.com", enabled=True, now=now
+            )
+
+        self.assertEqual(result["state"], "dispatched")
+        self.assertEqual(result["slot"], "2026-12-18T02:37:00+00:00")
+        dispatch.assert_called_once()
 
     def test_new_half_hour_slot_can_recover_after_previous_recovery_cooldown_expires(self):
         from unittest.mock import patch
