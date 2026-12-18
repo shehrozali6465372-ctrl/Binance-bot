@@ -29,10 +29,17 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
                 if (hour, minute) >= (1, 37) and (hour, minute) <= (12, 7)
             ],
             3: [
-                {"created_at": "2026-12-16T15:15:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
-                {"created_at": "2026-12-16T21:15:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
-                {"created_at": "2026-12-17T03:15:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
-                {"created_at": "2026-12-17T09:15:00Z", "status": "completed", "conclusion": "success", "event": "schedule"},
+                {
+                    "created_at": f"2026-12-{day:02d}T{hour:02d}:{minute + 2:02d}:00Z",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "event": "schedule",
+                }
+                for day, hours in ((16, range(12, 24)), (17, range(0, 12)))
+                for hour in hours
+                for minute in (17, 47)
+                if (day, hour, minute) >= (16, 12, 47)
+                and (day, hour, minute) <= (17, 11, 47)
             ],
         }
 
