@@ -109,6 +109,7 @@ def evaluate_expected_slots(
     slots: tuple[tuple[int, int], ...] = FRESHNESS_SLOTS_UTC,
     grace_hours: int = FRESHNESS_SLOT_GRACE_HOURS,
     enforcement_start_utc: datetime = datetime(2026, 12, 7, 6, 7, tzinfo=timezone.utc),
+    allow_late_success_until_next_slot: bool = False,
 ) -> dict[str, Any]:
     """Ensure every configured scheduled slot due in the last 24h has a successful run."""
     if not 0 < grace_hours < 24:
@@ -134,6 +135,26 @@ def evaluate_expected_slots(
                 item for item in runs
                 if expected <= _timestamp(item["created_at"]) <= expected + timedelta(hours=grace_hours)
             ]
+            if allow_late_success_until_next_slot:
+                next_slots = []
+                for day_offset in (0, 1):
+                    candidate_day = expected.date() + timedelta(days=day_offset)
+                    for next_hour, next_minute in slots:
+                        candidate = datetime(
+                            candidate_day.year, candidate_day.month, candidate_day.day,
+                            next_hour, next_minute, tzinfo=timezone.utc,
+                        )
+                        if candidate > expected:
+                            next_slots.append(candidate)
+                next_slot = min(next_slots) if next_slots else expected + timedelta(days=1)
+                late_successes = [
+                    item for item in runs
+                    if expected + timedelta(hours=grace_hours) < _timestamp(item["created_at"]) < next_slot
+                    and item.get("status") == "completed"
+                    and item.get("conclusion") == "success"
+                ]
+                if late_successes:
+                    continue
             if not matching:
                 missing.append(expected.strftime("%Y-%m-%d %H:%M UTC"))
                 continue
@@ -362,8 +383,8 @@ def recover_missed_hourly_backup(
     now: datetime | None = None,
     enabled: bool = False,
     max_age_hours: int = 1,
-    max_age_minutes: int = 45,
-    recovery_cooldown_minutes: int = 30,
+    max_age_minutes: int = 15,
+    recovery_cooldown_minutes: int = 15,
 ) -> dict[str, Any]:
     """Dispatch one encrypted hourly backup when its successful run is stale.
 
@@ -928,7 +949,7 @@ def main() -> int:
     try:
         daily_recovery = recover_missed_daily_backup(
             repository, token, api_url,
-            enabled=os.environ.get("BACKUP_AUTO_RECOVERY_ENABLED", "false").strip().lower() == "true",
+            enabled=os.environ.get("DAILY_BACKUP_AUTO_RECOVERY_ENABLED", "false").strip().lower() == "true",
         )
     except Exception as exc:
         daily_recovery = {"state": "dispatch_failed", "reason": f"daily backup recovery check failed ({type(exc).__name__})"}

@@ -21,6 +21,8 @@ try:
         evaluate_expected_slots,
         evaluate_latest_run,
         recover_missed_hourly_backup,
+        recover_missed_daily_backup,
+        recover_missed_freshness_slot,
     )
 except ModuleNotFoundError:
     # Direct execution from Render's repository root places scripts/ on sys.path.
@@ -31,6 +33,8 @@ except ModuleNotFoundError:
         evaluate_expected_slots,
         evaluate_latest_run,
         recover_missed_hourly_backup,
+        recover_missed_daily_backup,
+        recover_missed_freshness_slot,
     )
 
 
@@ -101,12 +105,18 @@ def collect_watchdog_health(
         if not isinstance(runs, list) or any(not isinstance(item, dict) for item in runs):
             raise ValueError(f"{filename} returned invalid workflow run history")
         age_result = evaluate_latest_run(runs, now=current, max_age_hours=max_age_hours)
-        scheduled_runs = [item for item in runs if item.get("event") == "schedule"]
+        # A successful workflow_dispatch executes the same backup or freshness
+        # check as its cron trigger. Count it for slot coverage too; otherwise
+        # a successful recovery is reported as a permanently missing cron slot.
+        slot_runs = [
+            item for item in runs
+            if item.get("event") in {"schedule", "workflow_dispatch"}
+        ]
         slot_result = None
         if filename in SCHEDULES:
             schedule = SCHEDULES[filename]
             slot_result = evaluate_expected_slots(
-                scheduled_runs,
+                slot_runs,
                 now=current,
                 slots=schedule["slots"],
                 grace_hours=schedule["grace_hours"],
@@ -114,6 +124,7 @@ def collect_watchdog_health(
                     schedule["enforcement_start_utc"].astimezone(timezone.utc),
                     WATCHDOG_ENFORCEMENT_START_UTC,
                 ),
+                allow_late_success_until_next_slot=True,
             )
         healthy = age_result["healthy"] and (slot_result is None or slot_result["healthy"])
         reasons = []
@@ -141,21 +152,62 @@ def main() -> int:
         return 2
 
     recovery_enabled = os.environ.get("BACKUP_AUTO_RECOVERY_ENABLED", "false").strip().lower() == "true"
-    if recovery_enabled:
+    try:
+        recovery = recover_missed_hourly_backup(
+            repository, token, api_url, enabled=recovery_enabled
+        )
+    except Exception as exc:
+        recovery = {"state": "dispatch_failed", "reason": f"hourly recovery check failed ({type(exc).__name__})"}
+    recovery_state = str(recovery.get("state", "unknown"))
+    print(
+        f"BACKUP_HOURLY_RECOVERY={recovery_state.upper()} "
+        f"reason={recovery.get('reason', '')}"
+    )
+    hourly_result = next((item for item in results if item["workflow"] == "hourly-database-backup.yml"), None)
+    if recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and hourly_result:
+        hourly_result.update(
+            healthy=False,
+            reason=f"{recovery.get('reason', recovery_state)}; verified backup recovery state={recovery_state}",
+        )
+
+    daily_recovery_enabled = os.environ.get("DAILY_BACKUP_AUTO_RECOVERY_ENABLED", "false").strip().lower() == "true"
+    daily_state = "disabled"
+    freshness_state = "disabled"
+    if daily_recovery_enabled:
         try:
-            recovery = recover_missed_hourly_backup(
+            daily_recovery = recover_missed_daily_backup(
                 repository, token, api_url, enabled=True
             )
         except Exception as exc:
-            recovery = {"state": "dispatch_failed", "reason": f"hourly recovery check failed ({type(exc).__name__})"}
-        recovery_state = str(recovery.get("state", "unknown"))
+            daily_recovery = {"state": "dispatch_failed", "reason": f"daily recovery check failed ({type(exc).__name__})"}
+        daily_state = str(daily_recovery.get("state", "unknown"))
         print(
-            f"BACKUP_HOURLY_RECOVERY={recovery_state.upper()} "
-            f"reason={recovery.get('reason', '')}"
+            f"BACKUP_DAILY_RECOVERY={daily_state.upper()} "
+            f"slot={daily_recovery.get('slot', '')} reason={daily_recovery.get('reason', '')}"
         )
+        if daily_state == "recovered":
+            daily_result = next((item for item in results if item["workflow"] == "daily-database-backup.yml"), None)
+            if daily_result:
+                daily_result.update(healthy=True, reason=daily_recovery.get("reason", "daily backup recovered"))
     else:
-        recovery_state = "disabled"
-        print("BACKUP_HOURLY_RECOVERY=DISABLED reason=owner_flag_not_enabled")
+        print("BACKUP_DAILY_RECOVERY=DISABLED reason=dedicated_owner_flag_not_enabled")
+
+    if recovery_enabled:
+        try:
+            freshness_recovery = recover_missed_freshness_slot(
+                repository, token, api_url
+            )
+        except Exception as exc:
+            freshness_recovery = {"state": "dispatch_failed", "reason": f"freshness recovery check failed ({type(exc).__name__})"}
+        freshness_state = str(freshness_recovery.get("state", "unknown"))
+        print(
+            f"BACKUP_FRESHNESS_RECOVERY={freshness_state.upper()} "
+            f"slot={freshness_recovery.get('slot', '')} reason={freshness_recovery.get('reason', '')}"
+        )
+        if freshness_state == "recovered":
+            freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
+            if freshness_result:
+                freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "freshness slot recovered"))
 
     unhealthy = []
     for result in results:
@@ -168,8 +220,14 @@ def main() -> int:
         )
         if not result["healthy"]:
             unhealthy.append(result)
-    if recovery_enabled and recovery_state not in {"not_due", "recovered", "dispatched", "pending"}:
-        unhealthy.append({"workflow": "hourly-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
+    if recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and not any(
+        item["workflow"] == "hourly-database-backup.yml" for item in results
+    ):
+        unhealthy.append({"workflow": "hourly-backup-recovery", "reason": "latest encrypted backup could not be verified"})
+    if daily_recovery_enabled and daily_state not in {"not_due", "recovered", "dispatched", "pending"}:
+        unhealthy.append({"workflow": "daily-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
+    if recovery_enabled and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed"}:
+        unhealthy.append({"workflow": "freshness-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
     if unhealthy:
         print(f"INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows={len(unhealthy)}")
         return 1
