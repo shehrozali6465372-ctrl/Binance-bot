@@ -138,6 +138,8 @@ def collect_media_recovery_monitoring(dsn: str, allowed_host: str, allowed_datab
     )
     try:
         metrics = dict(monitor_media_upload_backlog(conn))
+        metrics["database_host"] = allowed_host
+        metrics["database_name"] = allowed_database
         metrics["database_role"] = "binance_backup_reader"
         metrics["database_read_only"] = True
         return metrics
