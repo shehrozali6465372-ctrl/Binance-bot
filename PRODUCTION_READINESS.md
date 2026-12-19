@@ -975,3 +975,20 @@ No production database, Neon plan/branch, Render setting/deployment, secret valu
 - The 10:15 UTC Render Cron cycle was healthy after recovery, but the 10:30 UTC cycle again ended non-zero because hourly slot 10:07 UTC was uncovered; the watchdog dispatched recovery and failed closed while it was in flight. GitHub run 50476528000 (workflow_dispatch) and its encrypted backup/upload job completed SUCCESS at 10:31:42Z. The 10:45 UTC Render cycle is the next live recovery confirmation; the 10:47 UTC scheduled health-alert run is the first post-merge test of PR #201.
 - The latest 50 hourly workflow runs show only one schedule event on 19-Dec (04:54Z); other 19-Dec runs are workflow_dispatch recoveries. Native GitHub schedule reliability remains degraded; the external recovery path is successfully creating backups but does not prove the native scheduler is repaired.
 - Sustained consecutive 15-minute Render cycles, native schedule reliability, encrypted backup coverage, full restore/RPO/RTO/retention acceptance remain open. Production stays PARTIAL / NOT PRODUCTION-READY / NO-GO.
+
+
+## 2026-12-19 — PostgreSQL 18 full disposable restore rehearsal completed
+
+### Verified PASS evidence
+- PR #204 merged at `905da1a4f0040e9bd02c24182042a10ac864eea0`, correcting restore preflight handling of PostgreSQL 18's implicit `pg_database_owner` membership while continuing to reject unexpected memberships.
+- Protected read-only target acceptance passed for the pinned disposable PostgreSQL 18 database: expected database and role identity, `sslmode=verify-full`, channel binding, empty target relations, role not elevated, and required database/schema privileges. The separate AGE private identity verification workflow passed without exposing key material.
+- Fresh encrypted backup run `50493323947` succeeded. Selected archive: `binance_publisher_production-20261219T133049Z.dump.age` in private B2 bucket `binance-w2e-db-backups-2026`, prefix `postgres/daily`; object verification returned one matching file and zero differences.
+- Full protected disposable restore run `50496976280` completed with conclusion `success`: https://github.com/shehrozali6465372-ctrl/Binance-bot/actions/runs/50496976280. The restore job and the selected encrypted-backup restore step both concluded SUCCESS. Destination was the isolated Neon PostgreSQL 18 database `binance_pg18_restore_acceptance_20261219` on branch `pg18-compatibility-test`, role `binance_backup_restore`.
+
+### Acceptance limits still open
+- This is a successful archive decryption/validation and `pg_restore` execution into a disposable target. Independent post-restore semantic schema/data validation, application/runtime functional checks, and full role/ACL equivalence have not yet been established by this run.
+- Do not treat workflow wall-clock duration as measured RTO. A controlled end-to-end RTO measurement and proof of <=4 hours remain required.
+- Sustained <=1-hour RPO across consecutive backup slots/days, native scheduler reliability, B2 14-day retention expiry, least-privilege B2 writer/reader separation, and end-to-end alert delivery/acknowledgement remain open.
+- Production Neon hardening, CMS deployment/ingress/rollback reconciliation, and all module-specific production gates remain separate requirements.
+
+**Verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.** This disposable restore PASS does not authorize production restore/cutover, migrations, credential or role changes, publishing, CMS ingestion, or media recovery. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false` until all gates pass and the project owner separately authorizes activation.
