@@ -110,7 +110,7 @@ def restore_target_check_sql() -> str:
         "r.rolreplication::text || E'\\t' || r.rolbypassrls::text || E'\\t' || "
         "(NOT EXISTS (SELECT 1 FROM pg_roles member_role "
         "WHERE member_role.rolname <> current_user "
-        "AND pg_has_role(current_user, member_role.oid, 'MEMBER')))::text || E'\\t' || "
+        "AND pg_has_role(current_user, member_role.rolname, 'MEMBER')))::text || E'\\t' || "
         "has_schema_privilege(current_user, 'public', 'CREATE')::text "
         "FROM pg_roles r WHERE r.rolname=current_user;"
     )
@@ -168,7 +168,22 @@ def run_restore(cfg: RestoreConfig) -> str:
         pg_env = base_env.copy()
         pg_env.update(_pg_environment(cfg, pgpass))
         check_sql = restore_target_check_sql()
-        probe = subprocess.run(["psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", check_sql], check=True, env=pg_env, capture_output=True, text=True)
+        try:
+            probe = subprocess.run(
+                ["psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", check_sql],
+                check=True, env=pg_env, capture_output=True, text=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            detail = (exc.stderr or "").strip()
+            parsed_dsn = urlparse(cfg.dsn)
+            for secret in (cfg.dsn, unquote(parsed_dsn.password or "")):
+                if secret:
+                    detail = detail.replace(secret, "[REDACTED]")
+            detail = re.sub(r"postgres(?:ql)?://\S+", "[REDACTED-POSTGRES-DSN]", detail)
+            detail = " ".join(detail.split())[:300] or "no PostgreSQL diagnostic was returned"
+            raise ValueError(
+                f"disposable restore target preflight query failed (psql exit {exc.returncode}): {detail}"
+            ) from None
         fields = probe.stdout.strip().split("\t")
         if (len(fields) != 10 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
                 or fields[2] != "0" or fields[3:8] != ["false"] * 5 or fields[8] != "true"):
