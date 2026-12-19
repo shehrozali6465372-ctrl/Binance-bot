@@ -1,0 +1,101 @@
+name: Layer 4 — Publishing & Autonomous Operations
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - work/four-layer-validation-workflows-20261219
+    paths:
+      - "main.py"
+      - "layer1/publication*.py"
+      - "layer1/media*.py"
+      - "scripts/reconcile_publications.py"
+      - "scripts/recover_publication_projections.py"
+      - "tests/test_authorization_snapshot.py"
+      - "tests/test_publication_authorization.py"
+      - "tests/test_publication_runtime.py"
+      - "tests/test_persistence_integrity.py"
+      - "tests/test_main_dry_run_safety.py"
+      - "tests/test_publisher_kill_switch.py"
+      - "tests/test_publisher_safety.py"
+      - "tests/test_media_upload_receipts.py"
+      - "tests/test_media_ticket_monitoring.py"
+      - "tests/test_media_ticket_polling.py"
+      - "tests/test_reconcile_publications.py"
+      - "tests/test_publication_projection_audit.py"
+      - "tests/test_publication_projection_recovery.py"
+      - "tests/test_scheduled_persistence_safety.py"
+      - "tests/test_end_to_end_pipeline.py"
+      - ".github/workflows/layer-4-publishing-autonomous-operations.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "main.py"
+      - "layer1/publication*.py"
+      - "layer1/media*.py"
+      - "scripts/reconcile_publications.py"
+      - "scripts/recover_publication_projections.py"
+      - "tests/test_authorization_snapshot.py"
+      - "tests/test_publication_authorization.py"
+      - "tests/test_publication_runtime.py"
+      - "tests/test_persistence_integrity.py"
+      - "tests/test_main_dry_run_safety.py"
+      - "tests/test_publisher_kill_switch.py"
+      - "tests/test_publisher_safety.py"
+      - "tests/test_media_upload_receipts.py"
+      - "tests/test_media_ticket_monitoring.py"
+      - "tests/test_media_ticket_polling.py"
+      - "tests/test_reconcile_publications.py"
+      - "tests/test_publication_projection_audit.py"
+      - "tests/test_publication_projection_recovery.py"
+      - "tests/test_scheduled_persistence_safety.py"
+      - "tests/test_end_to_end_pipeline.py"
+      - ".github/workflows/layer-4-publishing-autonomous-operations.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binance-layer-4-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-layer-4:
+    name: Validate Module 21 without enabling publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install deterministic test dependencies
+        run: |
+          python -m pip install --disable-pip-version-check Pillow
+          python -m pip install --disable-pip-version-check -r requirements-onchain-postgres.txt
+      - name: Compile publishing and operations source
+        run: python -m compileall -q main.py layer1 scripts/reconcile_publications.py scripts/recover_publication_projections.py
+      - name: Run publication authorization, persistence, reconciliation and kill-switch tests
+        run: |
+          set -euo pipefail
+          python -m unittest -v \
+            tests.test_authorization_snapshot \
+            tests.test_publication_authorization \
+            tests.test_publication_runtime \
+            tests.test_persistence_integrity \
+            tests.test_main_dry_run_safety \
+            tests.test_publisher_kill_switch \
+            tests.test_publisher_safety \
+            tests.test_media_upload_receipts \
+            tests.test_media_ticket_monitoring \
+            tests.test_media_ticket_polling \
+            tests.test_reconcile_publications \
+            tests.test_publication_projection_audit \
+            tests.test_publication_projection_recovery \
+            tests.test_scheduled_persistence_safety \
+            tests.test_end_to_end_pipeline
