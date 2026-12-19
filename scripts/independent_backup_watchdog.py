@@ -277,7 +277,14 @@ def main() -> int:
         f"reason={recovery.get('reason', '')}"
     )
     hourly_result = next((item for item in results if item["workflow"] == "hourly-database-backup.yml"), None)
-    if recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and hourly_result:
+    if (recovery_state == "recovered" or recovery.get("latest_slot_covered") is True) and hourly_result:
+        if not hourly_result.get("healthy", False):
+            hourly_result["schedule_warning"] = hourly_result.get("reason", "historical hourly slot gaps")
+        hourly_result.update(
+            healthy=True,
+            reason=recovery.get("reason", "verified encrypted backup covers the latest due hourly slot"),
+        )
+    elif recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and hourly_result:
         hourly_result.update(
             healthy=False,
             reason=f"{recovery.get('reason', recovery_state)}; verified backup recovery state={recovery_state}",
@@ -324,6 +331,11 @@ def main() -> int:
 
     unhealthy = []
     for result in results:
+        if result.get("schedule_warning"):
+            print(
+                "INDEPENDENT_BACKUP_WATCHDOG=SCHEDULE_WARNING "
+                f"workflow={result['workflow']} reason={result['schedule_warning']}"
+            )
         state = "PASS" if result["healthy"] else "ALERT"
         print(
             f"INDEPENDENT_BACKUP_WATCHDOG={state} "
