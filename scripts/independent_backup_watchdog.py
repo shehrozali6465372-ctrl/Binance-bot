@@ -113,15 +113,23 @@ def collect_watchdog_health(
         # A successful workflow_dispatch executes the same backup or freshness
         # check as its cron trigger. Count it for slot coverage too; otherwise
         # a successful recovery is reported as a permanently missing cron slot.
+        # Backup-slot coverage may include an explicitly dispatched recovery,
+        # because that run can produce the missing encrypted artifact. Native
+        # scheduler coverage must remain schedule-only so manual recovery never
+        # masks a missed GitHub cron trigger.
         slot_runs = [
             item for item in runs
             if item.get("event") in {"schedule", "workflow_dispatch"}
+        ]
+        scheduled_slot_runs = [
+            item for item in runs if item.get("event") == "schedule"
         ]
         if filename == "daily-database-backup.yml":
             # A workflow-level success can still mean its conditional backup
             # job was skipped. Validate the actual backup job for the small
             # number of daily runs inside the rolling slot window.
             recent_daily_runs = []
+            recent_scheduled_daily_runs = []
             for item in slot_runs:
                 created_at = item.get("created_at")
                 if not isinstance(created_at, str):
@@ -137,7 +145,10 @@ def collect_watchdog_health(
                     )
                     if verified:
                         recent_daily_runs.append(item)
+                        if item.get("event") == "schedule":
+                            recent_scheduled_daily_runs.append(item)
             slot_runs = recent_daily_runs
+            scheduled_slot_runs = recent_scheduled_daily_runs
             print(
                 "DAILY_BACKUP_SLOT_AUDIT "
                 f"runs_seen={len(runs)} candidates_24h={len(slot_runs)}"
@@ -163,6 +174,20 @@ def collect_watchdog_health(
                     f"checked_slots={slot_result.get('checked_slots', 0)} "
                     f"reason={slot_result['reason']}"
                 )
+        scheduler_result = None
+        if filename in SCHEDULES:
+            schedule = SCHEDULES[filename]
+            scheduler_result = evaluate_expected_slots(
+                scheduled_slot_runs,
+                now=current,
+                slots=schedule["slots"],
+                grace_hours=schedule["grace_hours"],
+                enforcement_start_utc=max(
+                    schedule["enforcement_start_utc"].astimezone(timezone.utc),
+                    WATCHDOG_ENFORCEMENT_START_UTC,
+                ),
+                allow_late_success_until_next_slot=True,
+            )
         # The health-alert workflow is a notification safety net, not a backup
         # data-plane job. GitHub schedule dispatch is best-effort; its freshness
         # SLO is the configured 8-hour latest-run bound above. Preserve missed
@@ -186,6 +211,15 @@ def collect_watchdog_health(
         }
         if slot_coverage_is_warning_only and slot_result is not None and not slot_result["healthy"]:
             result["schedule_warning"] = slot_result["reason"]
+        if scheduler_result is not None and not scheduler_result["healthy"]:
+            result["scheduler_warning"] = (
+                "native scheduled slot coverage is incomplete: " + scheduler_result["reason"]
+            )
+            result["scheduler_checked_slots"] = scheduler_result.get("checked_slots", 0)
+        else:
+            result["scheduler_checked_slots"] = (
+                scheduler_result.get("checked_slots", 0) if scheduler_result else 0
+            )
         results.append(result)
     return results
 
@@ -361,6 +395,13 @@ def main() -> int:
             print(
                 "INDEPENDENT_BACKUP_WATCHDOG=SCHEDULE_WARNING "
                 f"workflow={result['workflow']} reason={result['schedule_warning']}"
+            )
+        if result.get("scheduler_warning"):
+            print(
+                "INDEPENDENT_BACKUP_WATCHDOG=SCHEDULER_WARNING "
+                f"workflow={result['workflow']} "
+                f"checked_slots={result.get('scheduler_checked_slots', 0)} "
+                f"reason={result['scheduler_warning']}"
             )
         state = "PASS" if result["healthy"] else "ALERT"
         print(
