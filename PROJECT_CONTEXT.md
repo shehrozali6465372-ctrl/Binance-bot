@@ -10866,3 +10866,37 @@ This checkpoint supersedes conflicting older target-candidate and role-membershi
 - Full repository discovery ran 2,217 tests but did not pass in this remote Python environment: 63 errors and 106 skipped. The observed import failures include missing `psycopg` and `PIL` dependencies and several test-module import failures. Do not claim a full-suite pass; rerun in the repository's provisioned CI/test environment.
 - Changes are in local worktree `/tmp/binance-render-cron-monitor-pagination-20261219`, branch `fix/render-cron-monitor-pagination-20261219`, based on main SHA `1d367119fa98fad0baaa6ceca3fa69cf55c8c4fb`. Not committed, not pushed, not merged, and not deployed at this checkpoint.
 - Production remains PARTIAL / NOT PRODUCTION-READY / NO-GO. Keep publishing, CMS ingestion, media recovery, and production database mutation gates disabled.
+
+
+## 2026-12-19 — follow-up Render Cron failure: verified NOT_DUE state misclassified
+
+### Live evidence and exact root cause
+- Render Cron service `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) in workspace `3rd render 3500` showed failed runs at 00:00, 00:15 and 00:30 UTC on 2026-12-19. The 00:30 run ended `nonZeroExit=1`; its backup watchdog snapshot was taken before the recovery dispatches completed.
+- At 00:15, the hourly recovery evaluator returned `NOT_DUE` with reason `successful encrypted backup job covers the latest due hourly slot`: the latest due slot was already covered by a verified successful scheduled encrypted backup. Older historical missed slots still appeared in the rolling slot audit. `independent_backup_watchdog.main()` only cleared those slot-coverage alerts for state `recovered`, not for this equally verified `NOT_DUE` case. This made a healthy current backup look like an unhealthy current workflow and caused the Render Cron exit 1.
+- The 00:30 run also observed the freshness-monitor and hourly recovery dispatches before their jobs completed, so that invocation correctly remained fail-closed. Both recovery jobs subsequently succeeded. The hourly run was GitHub Actions run `50418568962`; its verified encrypted B2 object was `binance_publisher_production-20261219T003611Z.dump.age` (1 matching file, zero differences).
+
+### TDD fix merged
+- PR #198: https://github.com/shehrozali6465372-ctrl/Binance-bot/pull/198 — merged.
+- Merge commit: `823fc615b770b48975448787957e9708895711de`; PR head: `3fc5a721e9ffc3efb09aebf3fadb21f80a72400f`.
+- `recover_missed_hourly_backup()` now returns explicit `latest_slot_covered=true` evidence only after verifying the actual encrypted backup job succeeded for the latest due slot. The watchdog treats that verified evidence like `recovered`: current hourly health becomes PASS, while historical slot gaps remain visible as `SCHEDULE_WARNING`. Failed, stale, unauthorized or otherwise unverified states still fail closed.
+- RED regression reproduced the false failure (expected exit 0, observed exit 1); GREEN regression passes. Focused backup watchdog, backup workflow health and Render monitor suites: **113 tests passed**. `compileall` and `git diff --check` passed.
+- Hosted PR checks passed: Phase 1 safety (including PostgreSQL 16/18 integration), announcement worker tests, Module 9 safe validation, and pull-request safety. `run-agent` was skipped by repository policy and was not counted as a pass. The full local repository test discovery was stopped after remaining active without output; no local full-suite pass is claimed.
+
+### Render deployment and live verification
+- Existing Render service has `autoDeploy=off`, branch `main`, schedule `*/15 * * * *`, command `python scripts/run_render_backup_monitor.py`; no service configuration, schedule, environment variable or secret was changed.
+- Manually deployed merged main commit `823fc615b770b48975448787957e9708895711de` because auto-deploy is OFF. Deployment `dep-dcit7kcs728c73avtgt0` reached **LIVE** at 2026-12-19 00:46:28 UTC.
+- The previous deployment's 00:45 scheduled Cron run `crn-dc67756c6qcc73bao9gg-29960685` ended successful at 00:45:50 UTC. This is pre-fix scheduled evidence.
+- Post-deploy diagnostic Cron run `crn-dc67756c6qcc73bao9gg-1797641220` ran the new build and ended **successful** at 00:47:22 UTC. Logs confirmed:
+  - database identity `binance_backup_reader`, read-only true;
+  - `BACKUP_HOURLY_RECOVERY=RECOVERED` for slot `2026-12-19T00:07:00Z`;
+  - freshness monitor recovery verified the latest run within its one-hour SLO;
+  - hourly, daily, freshness and health-alert watchdog checks PASS;
+  - historical health-alert slot gaps remain explicit `SCHEDULE_WARNING`;
+  - `INDEPENDENT_BACKUP_WATCHDOG=HEALTHY` and `RENDER_BACKUP_MONITOR=HEALTHY recovery_disabled=true`.
+- The diagnostic run did not dispatch a new backup; the existing latest encrypted backup was already verified. Daily recovery remains disabled by its separate owner-gated flag; media recovery remains disabled.
+
+### Current disposition and remaining limits
+- The specific verified-`NOT_DUE` false-failure defect is merged and deployed, and the post-deploy diagnostic run passed. Continue observing subsequent scheduled 15-minute Cron cycles and sustained encrypted B2 backup coverage before claiming long-term scheduler/RPO reliability.
+- GitHub native scheduled triggers remain best-effort; the external Render watchdog recovery path remains the resilience mechanism. Historical schedule warnings are not suppressed.
+- This fix does not establish the full backup/DR acceptance gates (sustained RPO <=1 hour, disposable restore, measured RTO <=4 hours, 14-day retention expiry, least-privilege B2 key split and end-to-end alert acknowledgement).
+- No production DB writes/migrations, credentials/secrets changes, recovery-authorization changes, alert-fallback changes, CMS ingestion, publishing or production activation occurred. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false` and `MEDIA_RECOVERY_ENABLED=false`. Overall production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
