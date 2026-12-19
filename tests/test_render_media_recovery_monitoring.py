@@ -24,7 +24,8 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
         self.assertEqual(result["canceled_count"], 1)
         self.assertEqual(result["started_count"], 1)
         self.assertEqual(result["latest_completed_at"], "2026-12-09T15:45:00+00:00")
-        self.assertFalse(result["healthy"])
+        self.assertEqual(result["latest_completed_status"], "successful")
+        self.assertTrue(result["healthy"])
 
     def test_render_event_summary_fails_closed_on_unknown_completion_status(self):
         from scripts.check_backup_workflow_health import summarize_render_cron_events
@@ -91,7 +92,11 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
                     {"timestamp": "2026-12-09T15:45:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}}
                 ]}
             if "/logs?" in url:
-                return {"logs": [{"message": "media recovery: poll_errors=0 failed=0"}, {"message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=backup"}]}
+                return {"logs": [
+                    {"timestamp": "2026-12-09T15:45:00Z", "message": "media recovery: poll_errors=0 failed=0"},
+                    {"timestamp": "2026-12-09T15:45:00Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=backup"},
+                    {"timestamp": "2026-12-09T15:45:00.100Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=HEALTHY"},
+                ]}
             raise AssertionError(f"unexpected Render URL: {url}")
 
         with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
@@ -354,9 +359,9 @@ class RenderBackupWatchdogLogSeparationTests(unittest.TestCase):
         )
 
         logs = [
-            {"message": "media recovery monitoring: pending_count=0, failed_count=0, expired_lease_count=0, unacknowledged_upload_count=0"},
-            {"message": "INDEPENDENT_BACKUP_WATCHDOG=ALERT workflow=hourly-database-backup.yml reason=missing scheduled slot"},
-            {"message": "INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows=1"},
+            {"timestamp": "2026-12-19T09:45:22Z", "message": "media recovery monitoring: pending_count=0, failed_count=0, expired_lease_count=0, unacknowledged_upload_count=0"},
+            {"timestamp": "2026-12-19T09:45:22Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=ALERT workflow=hourly-database-backup.yml reason=missing scheduled slot"},
+            {"timestamp": "2026-12-19T09:45:22.100Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows=1"},
         ]
         media = summarize_render_media_logs(logs)
         watchdog = summarize_render_backup_watchdog_logs(logs)
@@ -388,9 +393,12 @@ class RenderLogPaginationCapacityRegressionTests(unittest.TestCase):
                 ]}
             if "/logs?" in url:
                 page += 1
-                logs = [{"message": "media recovery monitoring: pending_count=0, failed_count=0, expired_lease_count=0, unacknowledged_upload_count=0"}]
+                logs = [{"timestamp": "2026-12-18T23:59:00Z", "message": "media recovery monitoring: pending_count=0, failed_count=0, expired_lease_count=0, unacknowledged_upload_count=0"}]
                 if page == 1:
-                    logs.append({"message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=backup"})
+                    logs.extend([
+                        {"timestamp": "2026-12-18T23:59:00Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=backup"},
+                        {"timestamp": "2026-12-18T23:59:00.100Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=HEALTHY"},
+                    ])
                 response = {"logs": logs, "hasMore": page < 11}
                 if response["hasMore"]:
                     response["nextStartTime"] = "2026-12-18T00:00:00Z"

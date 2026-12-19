@@ -1191,3 +1191,126 @@ class BackupFreshnessRecoveryStaleSlotTests(unittest.TestCase):
         self.assertEqual(result["state"], "dispatched")
         self.assertEqual(result["slot"], "2026-12-18T12:07:00Z")
         self.assertEqual(len(calls), 1)
+
+
+class RenderWatchdogLatestStateRegressionTests(unittest.TestCase):
+    def test_latest_successful_cron_run_clears_historical_failure_state(self):
+        from scripts.check_backup_workflow_health import summarize_render_cron_events
+
+        events = [
+            {
+                "type": "cron_job_run_ended",
+                "timestamp": "2026-12-19T09:45:44Z",
+                "details": {"status": "unsuccessful"},
+            },
+            {
+                "type": "cron_job_run_ended",
+                "timestamp": "2026-12-19T10:00:55Z",
+                "details": {"status": "successful"},
+            },
+        ]
+
+        result = summarize_render_cron_events(
+            events, now=datetime(2026, 12, 19, 10, 1, tzinfo=timezone.utc)
+        )
+
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["failed_count"], 1)
+        self.assertEqual(result["successful_count"], 1)
+        self.assertEqual(result["latest_completed_status"], "successful")
+
+    def test_latest_failed_cron_run_remains_unhealthy_after_prior_success(self):
+        from scripts.check_backup_workflow_health import summarize_render_cron_events
+
+        events = [
+            {
+                "type": "cron_job_run_ended",
+                "timestamp": "2026-12-19T09:45:44Z",
+                "details": {"status": "successful"},
+            },
+            {
+                "type": "cron_job_run_ended",
+                "timestamp": "2026-12-19T10:00:55Z",
+                "details": {"status": "unsuccessful"},
+            },
+        ]
+
+        result = summarize_render_cron_events(
+            events, now=datetime(2026, 12, 19, 10, 1, tzinfo=timezone.utc)
+        )
+
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["latest_completed_status"], "unsuccessful")
+
+    def test_latest_healthy_watchdog_state_clears_historical_alerts(self):
+        from scripts.check_backup_workflow_health import summarize_render_backup_watchdog_logs
+
+        logs = [
+            {
+                "timestamp": "2026-12-19T09:45:22Z",
+                "message": "INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows=1",
+            },
+            {
+                "timestamp": "2026-12-19T09:45:22Z",
+                "message": "INDEPENDENT_BACKUP_WATCHDOG=ALERT workflow=hourly-database-backup.yml reason=slot pending",
+            },
+            {
+                "timestamp": "2026-12-19T10:00:55Z",
+                "message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=hourly-database-backup.yml reason=verified backup",
+            },
+            {
+                "timestamp": "2026-12-19T10:00:55.100Z",
+                "message": "INDEPENDENT_BACKUP_WATCHDOG=HEALTHY",
+            },
+        ]
+
+        result = summarize_render_backup_watchdog_logs(logs)
+
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["failed_count"], 1)
+        self.assertEqual(result["alert_count"], 1)
+        self.assertEqual(result["status"], "HEALTHY")
+
+    def test_latest_failed_watchdog_state_remains_unhealthy_after_prior_healthy(self):
+        from scripts.check_backup_workflow_health import summarize_render_backup_watchdog_logs
+
+        logs = [
+            {
+                "timestamp": "2026-12-19T10:00:00Z",
+                "message": "INDEPENDENT_BACKUP_WATCHDOG=HEALTHY",
+            },
+            {
+                "timestamp": "2026-12-19T10:15:00Z",
+                "message": "INDEPENDENT_BACKUP_WATCHDOG=ALERT workflow=hourly-database-backup.yml",
+            },
+            {
+                "timestamp": "2026-12-19T10:15:00.100Z",
+                "message": "INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows=1",
+            },
+        ]
+
+        result = summarize_render_backup_watchdog_logs(logs)
+
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(result["failed_count"], 1)
+        self.assertEqual(result["alert_count"], 1)
+
+    def test_newer_incomplete_watchdog_invocation_fails_closed(self):
+        from scripts.check_backup_workflow_health import summarize_render_backup_watchdog_logs
+
+        logs = [
+            {
+                "timestamp": "2026-12-19T10:00:00Z",
+                "message": "INDEPENDENT_BACKUP_WATCHDOG=HEALTHY",
+            },
+            {
+                "timestamp": "2026-12-19T10:15:00Z",
+                "message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=hourly-database-backup.yml",
+            },
+        ]
+
+        result = summarize_render_backup_watchdog_logs(logs)
+
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["status"], "INCOMPLETE")

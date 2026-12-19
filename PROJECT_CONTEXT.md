@@ -10900,3 +10900,27 @@ This checkpoint supersedes conflicting older target-candidate and role-membershi
 - GitHub native scheduled triggers remain best-effort; the external Render watchdog recovery path remains the resilience mechanism. Historical schedule warnings are not suppressed.
 - This fix does not establish the full backup/DR acceptance gates (sustained RPO <=1 hour, disposable restore, measured RTO <=4 hours, 14-day retention expiry, least-privilege B2 key split and end-to-end alert acknowledgement).
 - No production DB writes/migrations, credentials/secrets changes, recovery-authorization changes, alert-fallback changes, CMS ingestion, publishing or production activation occurred. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false` and `MEDIA_RECOVERY_ENABLED=false`. Overall production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
+## 2026-12-19 10:15 UTC — Render backup watchdog sticky-history alert root cause
+
+### Live evidence
+- Gmail alert received at 2026-12-19T07:55:08Z reported failed_runs=87, backup_watchdog_alerts=158 and backup_watchdog_failures=87 for the Render backup/media monitor Cron. These counts came from the bounded 24-hour event/log inventory, not one latest execution.
+- Render Cron run at 10:00:36Z ended unsuccessful (nonZeroExit=1) while it dispatched recovery for hourly slot 2026-12-19T09:37:00Z; this invocation correctly failed closed while recovery was still in flight.
+- GitHub hourly backup run 50473757713 completed successfully. The next Render Cron run started at 10:15:09Z and ended successful at 10:15:43Z. Its logs recorded BACKUP_HOURLY_RECOVERY=RECOVERED for slot 09:37Z, daily backup PASS, freshness monitor PASS, INDEPENDENT_BACKUP_WATCHDOG=HEALTHY, and RENDER_BACKUP_MONITOR=HEALTHY recovery_disabled=true.
+- The read-only media monitor reported zero pending, failed, expired-lease and unacknowledged-upload items, with database identity binance_backup_reader and database_read_only=True.
+
+### Root cause in the GitHub health-alert evaluator
+- summarize_render_cron_events() marked the Render Cron unhealthy whenever any failed/canceled/unknown event existed anywhere in the 24-hour window, even when a newer completed event was successful.
+- summarize_render_backup_watchdog_logs() marked the watchdog unhealthy whenever any historical INDEPENDENT_BACKUP_WATCHDOG=FAILED or =ALERT log existed in the 24-hour window, even when a later terminal =HEALTHY record proved recovery.
+- Consequently, recovered runs could continue producing alert emails until historical failures aged out of the window; repeated monitor failures also kept refreshing the historical failure inventory. Historical counters were useful diagnostics but were incorrectly used as current health state.
+
+### TDD remediation in progress — not merged or deployed
+- New branch/worktree: fix/render-watchdog-latest-state-20261219, /tmp/binance-render-watchdog-latest-state-20261219, based on main 5a3892ad4e1fc69e107f637a72f28ffff92bd62a.
+- The evaluator now determines Cron health from the latest completed event status, while retaining historical failure counts as diagnostics. Watchdog health is determined from the latest timestamped terminal HEALTHY/FAILED result; a newer partial invocation, missing terminal result, or absent evidence remains fail-closed.
+- Five regression tests cover historical failure followed by success, latest failure after success, latest terminal HEALTHY after old watchdog alerts, latest FAILED after prior HEALTHY, and a newer incomplete invocation. All five failed before the code change and passed after it.
+- Focused backup/Render test groups: 96 passed. Full repository suite using the provisioned /tmp/binance-validation-venv: **2,286 tests, 107 skipped, zero failures**. compileall and git diff --check passed.
+- No code has been pushed, PR opened, merged or deployed at this checkpoint. This evaluator change affects the GitHub health-alert workflow only; it does not change the Render service, backup schedules, credentials, database, recovery flags or production publishing gates.
+
+### Current disposition
+- Render's 10:15 UTC live Cron cycle is healthy after verified hourly recovery. This is one successful post-recovery cycle, not proof of sustained scheduler reliability or RPO.
+- Keep production publishing, CMS ingestion, media recovery and production database mutation disabled. Overall production remains PARTIAL / NOT PRODUCTION-READY / NO-GO.
