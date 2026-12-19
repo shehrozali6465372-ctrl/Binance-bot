@@ -525,6 +525,7 @@ def recover_missed_hourly_backup(
             "slot": slot.isoformat(),
             "next_slot": next_slot.isoformat(),
             "reason": "successful encrypted backup job covers the latest due hourly slot",
+            "latest_slot_covered": True,
             "url": str(latest_success.get("html_url") or ""),
         }
 

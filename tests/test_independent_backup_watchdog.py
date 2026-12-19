@@ -675,3 +675,39 @@ class IndependentBackupRecoveryStaleFreshnessTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=ALERT workflow=monitor-database-backup-freshness.yml", output.getvalue())
         self.assertIn("latest scheduled run is older than 1 hours", output.getvalue())
+
+
+class IndependentBackupVerifiedLatestSlotNotDueTests(unittest.TestCase):
+    def test_verified_latest_hourly_slot_turns_older_slot_gaps_into_warnings(self):
+        import contextlib
+        import io
+        from scripts.independent_backup_watchdog import main
+
+        health = [
+            {"workflow": "daily-database-backup.yml", "healthy": True, "reason": "recent daily backup", "checked_slots": 1},
+            {"workflow": "hourly-database-backup.yml", "healthy": False, "reason": "missing/failed scheduled slot(s): 2026-12-18 00:37 UTC", "checked_slots": 48},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "reason": "latest freshness run is recent", "checked_slots": 3, "latest_run_healthy": True},
+            {"workflow": "backup-workflow-health-alert.yml", "healthy": True, "reason": "latest alert run is recent", "checked_slots": 48},
+        ]
+        output = io.StringIO()
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+            "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED": "false",
+        }, clear=True), patch(
+            "scripts.independent_backup_watchdog.collect_watchdog_health", return_value=health
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "not_due", "slot": "2026-12-18T23:37:00Z", "next_slot": "2026-12-19T00:07:00Z", "reason": "successful encrypted backup job covers the latest due hourly slot", "latest_slot_covered": True},
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot",
+            return_value={"state": "not_due", "reason": "latest freshness run is recent"},
+        ), contextlib.redirect_stdout(output):
+            result = main()
+
+        self.assertEqual(result, 0)
+        self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=SCHEDULE_WARNING workflow=hourly-database-backup.yml", output.getvalue())
+        self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=hourly-database-backup.yml", output.getvalue())
