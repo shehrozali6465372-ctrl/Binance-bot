@@ -289,7 +289,7 @@ def main() -> int:
         f"reason={recovery.get('reason', '')}"
     )
     hourly_result = next((item for item in results if item["workflow"] == "hourly-database-backup.yml"), None)
-    if recovery_state == "recovered" and hourly_result:
+    if (recovery_state == "recovered" or recovery.get("latest_slot_covered") is True) and hourly_result:
         if not hourly_result.get("healthy", False):
             hourly_result["schedule_warning"] = hourly_result.get("reason", "historical hourly slot gaps")
         hourly_result.update(
