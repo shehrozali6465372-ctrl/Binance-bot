@@ -737,3 +737,44 @@ class IndependentBackupVerifiedLatestSlotNotDueTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=SCHEDULE_WARNING workflow=hourly-database-backup.yml", output.getvalue())
         self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=hourly-database-backup.yml", output.getvalue())
+
+
+class SchedulerEventIntegrityRegressionTests(unittest.TestCase):
+    def test_manual_dispatch_covers_backup_slot_but_not_native_scheduler_slot(self):
+        from scripts.independent_backup_watchdog import collect_watchdog_health
+
+        now = datetime(2026, 12, 17, 12, 35, tzinfo=timezone.utc)
+        workflows = [
+            {"id": 1, "path": ".github/workflows/daily-database-backup.yml", "state": "active"},
+            {"id": 4, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"},
+            {"id": 2, "path": ".github/workflows/monitor-database-backup-freshness.yml", "state": "active"},
+            {"id": 3, "path": ".github/workflows/backup-workflow-health-alert.yml", "state": "active"},
+        ]
+        runs = {
+            1: [],
+            4: [
+                *[
+                    {"created_at": f"2026-12-17T{hour:02d}:{minute + 1:02d}:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}
+                    for hour in range(1, 13)
+                    for minute in (7, 37)
+                    if (hour, minute) >= (1, 37) and (hour, minute) < (12, 7)
+                ],
+                {"created_at": "2026-12-17T12:30:00Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch"},
+            ],
+            2: [{"created_at": "2026-12-17T12:45:00Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch"}],
+            3: [{"created_at": "2026-12-17T12:47:00Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch"}],
+        }
+
+        def fake_get(url, token):
+            if url.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": workflows}
+            workflow_id = int(url.split("/workflows/")[1].split("/")[0])
+            return {"workflow_runs": runs[workflow_id]}
+
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get):
+            results = collect_watchdog_health("owner/repo", "token", "https://api.github.com", now=now)
+
+        hourly = next(item for item in results if item["workflow"] == "hourly-database-backup.yml")
+        self.assertTrue(hourly["healthy"], hourly)
+        self.assertTrue(hourly["latest_run_healthy"], hourly)
+        self.assertIn("native scheduled slot", hourly["scheduler_warning"])
