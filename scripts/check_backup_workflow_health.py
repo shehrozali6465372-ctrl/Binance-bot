@@ -748,7 +748,7 @@ def summarize_render_cron_events(
 ) -> dict[str, Any]:
     """Summarize observed Render Cron runs without guessing a missed-run grace period."""
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    completed = []
+    completed: list[tuple[datetime, str | None]] = []
     started = 0
     failed = canceled = successful = unknown = 0
     for event in events:
@@ -765,7 +765,7 @@ def summarize_render_cron_events(
         if not isinstance(details, dict):
             raise ValueError("Render Cron event details are invalid")
         status = details.get("status")
-        completed.append(timestamp)
+        completed.append((timestamp, status if isinstance(status, str) else None))
         if status in {"successful", "succeeded"}:
             successful += 1
         elif status in {"failed", "unsuccessful"}:
@@ -774,20 +774,32 @@ def summarize_render_cron_events(
             canceled += 1
         else:
             unknown += 1
-    latest = max(completed) if completed else None
+    latest_at = max((item[0] for item in completed), default=None)
+    latest_statuses = {
+        status for timestamp, status in completed if timestamp == latest_at
+    } if latest_at else set()
+    latest_status = (
+        next(iter(latest_statuses))
+        if len(latest_statuses) == 1
+        else "ambiguous" if latest_statuses
+        else None
+    )
     return {
-        # An empty event inventory is not evidence of a healthy Cron. Keep
-        # missed-run timing unevaluated until an owner-approved grace policy
-        # exists, but fail closed when no completed execution was observed.
-        "healthy": bool(completed) and failed == 0 and canceled == 0 and unknown == 0,
+        # Historical failures remain visible in the counters, but health is
+        # determined by the newest completed run. A newer successful run
+        # resolves an older failure; an empty or ambiguous latest state fails
+        # closed. Missed-run timing remains unevaluated until an approved
+        # freshness grace policy exists.
+        "healthy": bool(latest_at) and latest_status in {"successful", "succeeded"},
         "completed_count": len(completed),
         "successful_count": successful,
         "failed_count": failed,
         "canceled_count": canceled,
         "started_count": started,
         "unknown_status_count": unknown,
-        "latest_completed_at": latest.isoformat() if latest else None,
-        "latest_completed_age_seconds": max(0, int((current - latest).total_seconds())) if latest else None,
+        "latest_completed_at": latest_at.isoformat() if latest_at else None,
+        "latest_completed_age_seconds": max(0, int((current - latest_at).total_seconds())) if latest_at else None,
+        "latest_completed_status": latest_status,
         "missed_run_status": "NOT_EVALUATED_NO_APPROVED_GRACE",
     }
 
@@ -880,26 +892,66 @@ def summarize_render_media_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def summarize_render_backup_watchdog_logs(logs: list[dict[str, Any]]) -> dict[str, Any]:
-    """Keep independent backup-watchdog health separate from media-ticket health."""
+    """Evaluate the newest complete watchdog result; retain older alerts as diagnostics."""
     failed = 0
     alert_count = 0
     pass_count = 0
+    status_records: list[tuple[datetime, str]] = []
+    untimestamped_status_count = 0
     for entry in logs:
         if not isinstance(entry, dict):
             raise ValueError("Render application log entry is invalid")
         message = str(entry.get("message") or entry.get("text") or "")
-        if "INDEPENDENT_BACKUP_WATCHDOG=FAILED" in message:
+        marker = "INDEPENDENT_BACKUP_WATCHDOG="
+        if marker not in message:
+            continue
+        status = message.split(marker, 1)[1].split(None, 1)[0].strip()
+        if status not in {"FAILED", "ALERT", "PASS", "HEALTHY"}:
+            continue
+        if status == "FAILED":
             failed += 1
-        elif "INDEPENDENT_BACKUP_WATCHDOG=ALERT" in message:
+        elif status == "ALERT":
             alert_count += 1
-        elif "INDEPENDENT_BACKUP_WATCHDOG=PASS" in message:
+        elif status == "PASS":
             pass_count += 1
+        timestamp_value = entry.get("timestamp")
+        if not isinstance(timestamp_value, str) or not timestamp_value.strip():
+            untimestamped_status_count += 1
+            continue
+        try:
+            status_records.append((_timestamp(timestamp_value), status))
+        except ValueError:
+            untimestamped_status_count += 1
+
+    terminal_records = [
+        item for item in status_records if item[1] in {"FAILED", "HEALTHY"}
+    ]
+    latest_status_at = max((item[0] for item in status_records), default=None)
+    latest_terminal_at = max((item[0] for item in terminal_records), default=None)
+    if not status_records or not terminal_records:
+        status = "NO_EVIDENCE" if not status_records else "INCOMPLETE"
+    elif untimestamped_status_count or latest_status_at > latest_terminal_at:
+        # A newer partial invocation without its terminal result is not a PASS.
+        status = "INCOMPLETE"
+    else:
+        latest_terminal_statuses = {
+            value for timestamp, value in terminal_records if timestamp == latest_terminal_at
+        }
+        status = (
+            "FAILED" if "FAILED" in latest_terminal_statuses
+            else "HEALTHY" if latest_terminal_statuses == {"HEALTHY"}
+            else "INCOMPLETE"
+        )
     return {
-        "healthy": failed == 0 and alert_count == 0 and pass_count > 0,
+        # Historical failures/alerts remain available for diagnosis, but they
+        # do not keep the monitor unhealthy after a newer complete HEALTHY run.
+        "healthy": status == "HEALTHY",
         "failed_count": failed,
         "alert_count": alert_count,
         "pass_count": pass_count,
-        "status": "FAILED" if failed else "ALERT" if alert_count else "HEALTHY" if pass_count else "NO_EVIDENCE",
+        "latest_status_at": latest_status_at.isoformat() if latest_status_at else None,
+        "latest_terminal_at": latest_terminal_at.isoformat() if latest_terminal_at else None,
+        "status": status,
     }
 
 
