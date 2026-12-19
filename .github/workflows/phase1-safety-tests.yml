@@ -106,6 +106,7 @@ jobs:
           tests.test_onchain_quarantine_keyset_postgres
           tests.test_onchain_provider_quota_postgres
           tests.test_onchain_provider_request_rate_postgres
+          tests.test_restore_target_membership_postgres
       - name: Verify production-like logical restore role topology
         shell: bash
         run: |

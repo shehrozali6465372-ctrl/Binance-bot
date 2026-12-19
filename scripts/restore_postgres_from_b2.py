@@ -110,6 +110,7 @@ def restore_target_check_sql() -> str:
         "r.rolreplication::text || E'\\t' || r.rolbypassrls::text || E'\\t' || "
         "(NOT EXISTS (SELECT 1 FROM pg_roles member_role "
         "WHERE member_role.rolname <> current_user "
+        "AND member_role.rolname <> 'pg_database_owner' "
         "AND pg_has_role(current_user, member_role.rolname, 'MEMBER')))::text || E'\\t' || "
         "has_schema_privilege(current_user, 'public', 'CREATE')::text "
         "FROM pg_roles r WHERE r.rolname=current_user;"
