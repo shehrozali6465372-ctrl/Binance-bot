@@ -49,16 +49,16 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
         with self.psycopg.connect(self.target_dsn, autocommit=True) as connection:
             connection.execute(self.sql.SQL("SET ROLE {}").format(self.sql.Identifier(self.owner_role)))
             self.assertEqual(connection.execute("SELECT current_user").fetchone()[0], self.owner_role)
-            return connection.execute(self.check_sql).fetchone()
+            return connection.execute(self.check_sql).fetchone()[0].split("\t")
 
     def test_database_owner_implicit_membership_is_allowed_but_unexpected_membership_is_rejected(self):
         owner_membership = self.probe()
         self.assertEqual(owner_membership[0], self.database)
         self.assertEqual(owner_membership[1], self.owner_role)
-        self.assertEqual(owner_membership[2], 0)
-        self.assertEqual(owner_membership[3:8], (False, False, False, False, False))
-        self.assertIs(owner_membership[8], True)
-        self.assertIs(owner_membership[9], True)
+        self.assertEqual(owner_membership[2], "0")
+        self.assertEqual(owner_membership[3:8], ["false"] * 5)
+        self.assertEqual(owner_membership[8], "true")
+        self.assertEqual(owner_membership[9], "true")
 
         with self.psycopg.connect(self.dsn, autocommit=True) as admin:
             admin.execute(self.sql.SQL("GRANT {} TO {}").format(
@@ -66,7 +66,7 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
             ))
 
         unexpected_membership = self.probe()
-        self.assertIs(unexpected_membership[8], False)
+        self.assertEqual(unexpected_membership[8], "false")
 
 
 if __name__ == "__main__":
