@@ -72,7 +72,8 @@ class RestoreConfigTests(unittest.TestCase):
     def test_restore_target_check_rejects_membership_in_any_role(self):
         query = restore_target_check_sql()
         self.assertIn("member_role.rolname <> current_user", query)
-        self.assertIn("pg_has_role(current_user, member_role.oid, 'MEMBER')", query)
+        self.assertIn("pg_has_role(current_user, member_role.rolname, 'MEMBER')", query)
+        self.assertNotIn("member_role.oid", query)
         self.assertNotIn("sensitive.rolname IN", query)
         self.assertIn("has_schema_privilege(current_user, 'public', 'CREATE')", query)
 
@@ -106,6 +107,36 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
 
 
 class RestoreRunTests(unittest.TestCase):
+    def test_reports_psql_preflight_error_without_leaking_dsn_or_password(self):
+        from subprocess import CalledProcessError
+        from types import SimpleNamespace
+        from scripts.restore_postgres_from_b2 import run_restore
+        password = 'do-not-log-this-password'
+        cfg = RestoreConfig(
+            dsn=f'postgresql://binance_backup_restore:{password}@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_database='restore_lab', expected_host='restore-db.example.neon.tech',
+            expected_role='binance_backup_restore', production_database='binance_publisher_production',
+            production_host='prod-db.example.neon.tech', bucket='backup-bucket',
+            filename='binance_publisher_production-20261212T172059Z.dump.age',
+            b2_account='read-account', b2_key='read-key', age_identity='unit-test', age_recipient='age1' + 'a' * 58,
+        )
+        calls = []
+        def fake_run(command, check, env, **kwargs):
+            calls.append(command)
+            if command[0] == 'age-keygen':
+                return SimpleNamespace(stdout='age1' + 'a' * 58 + '\n')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'archive')
+            if command[0] == 'psql':
+                raise CalledProcessError(2, command, stderr=f'ERROR: permission denied; password={password}')
+            return SimpleNamespace(stdout='')
+        with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, 'preflight query failed.*permission denied') as caught:
+                run_restore(cfg)
+        self.assertNotIn(password, str(caught.exception))
+        self.assertNotIn(cfg.dsn, str(caught.exception))
+        self.assertFalse(any('--dbname' in command for command in calls))
+
     def test_refuses_restore_role_without_public_schema_create_before_pg_restore(self):
         from types import SimpleNamespace
         from scripts.restore_postgres_from_b2 import run_restore
