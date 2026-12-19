@@ -1,0 +1,95 @@
+name: Layer 2 — Research & Intelligence
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - work/four-layer-validation-workflows-20261219
+    paths:
+      - "layer1/onchain*.py"
+      - "layer1/event_graph.py"
+      - "layer1/event_lifecycle.py"
+      - "layer1/evidence_verification.py"
+      - "layer1/research_package.py"
+      - "layer1/opportunity.py"
+      - "tests/test_market_analysis.py"
+      - "tests/test_onchain_*.py"
+      - "tests/test_event_graph.py"
+      - "tests/test_evidence_verification.py"
+      - "tests/test_event_lifecycle.py"
+      - "tests/test_research_package.py"
+      - "tests/test_opportunity*.py"
+      - ".github/workflows/layer-2-research-intelligence.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "layer1/onchain*.py"
+      - "layer1/event_graph.py"
+      - "layer1/event_lifecycle.py"
+      - "layer1/evidence_verification.py"
+      - "layer1/research_package.py"
+      - "layer1/opportunity.py"
+      - "tests/test_market_analysis.py"
+      - "tests/test_onchain_*.py"
+      - "tests/test_event_graph.py"
+      - "tests/test_evidence_verification.py"
+      - "tests/test_event_lifecycle.py"
+      - "tests/test_research_package.py"
+      - "tests/test_opportunity*.py"
+      - ".github/workflows/layer-2-research-intelligence.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binance-layer-2-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-layer-2:
+    name: Validate Modules 8–14
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.11"
+      - name: Install deterministic test dependencies
+        run: |
+          python -m pip install --disable-pip-version-check Pillow
+          python -m pip install --disable-pip-version-check -r requirements-onchain-postgres.txt
+      - name: Compile research and intelligence source
+        run: python -m compileall -q layer1
+      - name: Run Research & Intelligence tests
+        run: |
+          set -euo pipefail
+          python -m unittest -v \
+            tests.test_market_analysis \
+            tests.test_onchain_intelligence \
+            tests.test_onchain_candidate_integration \
+            tests.test_onchain_aggregation \
+            tests.test_onchain_aggregation_runtime \
+            tests.test_onchain_bitcoin_worker \
+            tests.test_onchain_evm_worker \
+            tests.test_onchain_solana_worker \
+            tests.test_onchain_xrpl_worker \
+            tests.test_onchain_ingestion \
+            tests.test_onchain_providers \
+            tests.test_onchain_event_manifest_builder \
+            tests.test_onchain_event_manifest_config \
+            tests.test_onchain_evidence_security \
+            tests.test_onchain_source_authority \
+            tests.test_onchain_store_protocols \
+            tests.test_event_graph \
+            tests.test_evidence_verification \
+            tests.test_event_lifecycle \
+            tests.test_research_package \
+            tests.test_opportunity \
+            tests.test_opportunity_claim_support \
+            tests.test_opportunity_registry_resolution
