@@ -35,9 +35,9 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
             admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS").format(sql.Identifier(cls.owner_role)))
             admin.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(cls.unexpected_role)))
             admin.execute(sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS").format(sql.Identifier(cls.backup_reader_role)))
-            admin.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(cls.database), sql.Identifier(cls.owner_role)))
+            admin.execute(sql.SQL("CREATE DATABASE {} OWNER {} TEMPLATE template0").format(sql.Identifier(cls.database), sql.Identifier(cls.owner_role)))
             admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(cls.database), sql.Identifier(cls.backup_reader_role)))
-            admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(cls.backup_database)))
+            admin.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(cls.backup_database)))
             admin.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(sql.Identifier(cls.backup_database), sql.Identifier(cls.backup_reader_role)))
 
         cls.target_dsn = make_conninfo(dsn, dbname=cls.database)
@@ -92,17 +92,22 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
 
 
     def test_default_privileges_make_an_otherwise_empty_restore_target_nonempty(self):
+        baseline = self.probe()
+        self.assertEqual(baseline[2], "0")
+        self.assertEqual(baseline[10], "true")
         with self.psycopg.connect(self.dsn, autocommit=True) as admin:
             admin.execute(self.sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT ON TABLES TO {}").format(
                 self.sql.Identifier(self.owner_role), self.sql.Identifier(self.unexpected_role)
             ))
-        result = self.probe()
-        self.assertEqual(result[2], "0")
-        self.assertEqual(result[10], "false")
-        with self.psycopg.connect(self.dsn, autocommit=True) as admin:
-            admin.execute(self.sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public REVOKE SELECT ON TABLES FROM {}").format(
-                self.sql.Identifier(self.owner_role), self.sql.Identifier(self.unexpected_role)
-            ))
+        try:
+            result = self.probe()
+            self.assertEqual(result[2], "0")
+            self.assertEqual(result[10], "false")
+        finally:
+            with self.psycopg.connect(self.dsn, autocommit=True) as admin:
+                admin.execute(self.sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public REVOKE SELECT ON TABLES FROM {}").format(
+                    self.sql.Identifier(self.owner_role), self.sql.Identifier(self.unexpected_role)
+                ))
 
     def test_backup_read_only_query_detects_column_and_large_object_write_grants(self):
         import json
