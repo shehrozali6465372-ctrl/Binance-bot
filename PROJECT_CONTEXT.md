@@ -10938,3 +10938,30 @@ This checkpoint supersedes conflicting older target-candidate and role-membershi
 - Focused restore tests: **17 passed, 0 failed**. Full repository suite using the existing dependency-complete test environments: **2,287 tests passed, 0 failures, 0 errors, 108 skipped** (`PYTHONPATH=/tmp/binance-module11-test-venv/lib/python3.11/site-packages:$PWD /tmp/binance-w2e-test-venv/bin/python -m unittest discover -s tests`, 190.796s). `compileall` for the changed Python files and `git diff --check` passed.
 - Code/test commit: `70805f6169b9a7c1b50b9e2c51c6ba67e2539085` on branch `fix/disposable-restore-pg18-role-query-20261219`, based on main `3f672cc7efe609ef24c5fba99f1ba6573f10c3ae`.
 - Code/test commit `70805f6169b9a7c1b50b9e2c51c6ba67e2539085` was pushed on branch `fix/disposable-restore-pg18-role-query-20261219`; PR #203 is OPEN, non-draft, and targets `main` (base SHA at creation `3f672cc7efe609ef24c5fba99f1ba6573f10c3ae`). No merge, restore rerun, database write, migration, production change, or deployment has been performed. The failed restore run remains failed; a fresh protected workflow run is required after this fix is merged to `main`. Any new run must again pass the environment approval gate and target only the pinned disposable database. Production remains **NO-GO**; publishing, CMS ingestion, and media recovery remain disabled.
+
+
+## 2026-12-20 — Cloudflare staging GitHub-auth probe: edge 1010 blocker and evidence boundary
+
+### Code and deployment state
+- PR #208 (`test(cloudflare): verify staging GitHub token authentication`) remains OPEN and unmerged. Reviewed head: `d0aa95a4ba5c329de0fa369f04f9f0b90ec9b7e9` on branch `fix/cloudflare-staging-github-auth-probe-20261220`.
+- The Worker code exposes two staging-only, POST-only, probe-key-gated read-only checks: `/__staging/github-auth` calls GitHub `GET /user`; `/__staging/github-repo-access` calls GitHub `GET /repos/shehrozali6465372-ctrl/Binance-bot`. Both sanitize responses and do not return the GitHub token or account identity.
+- Both GitHub REST requests now include the descriptive `User-Agent: Binance-Square-Backup-Scheduler` header. This addresses the GitHub API request contract; it does **not** explain or remediate the separate inbound Cloudflare `1010` response.
+- Cloudflare staging Worker `binance-backup-fallback-scheduler-staging` was deployed using the staging-only config. Latest verified deployment after the staging probe-key secret update: deployment `1f2f95bc-71a4-4107-abe5-d35a5601b93c`, version `9b8fae28-e059-498c-9598-f5b617744963`, 100% traffic. Binding metadata confirms `GITHUB_TOKEN` and `STAGING_PROBE_KEY` are secret-text bindings; values were not read. Durable Object binding is present. Cloudflare reports `schedules: []`; no Cron trigger is configured. Production Worker/config was not changed.
+- The staging probe key was rotated only on this staging Worker after explicit owner approval. Its value must never be logged, committed, or pasted into chat.
+
+### Observed blocker and root-cause boundary
+- Requests sent from the authorized Remote Desktop Commander host to the staging `workers.dev` hostname returned HTTP `403` with Cloudflare error code `1010` for `/`, `POST /__staging/github-auth`, and `POST /__staging/github-repo-access`.
+- This is an edge-layer rejection observed before a usable Worker response. It is **not evidence** that the GitHub token is invalid, that the repository permission is missing, or that either Worker route returned an application-level denial. The authenticated GitHub checks have therefore **not been accepted as PASS**.
+- The exact Cloudflare rule, visitor-signature classification, or platform-side reason producing `1010` has not been identified from the available evidence. Do not label the cause as a confirmed User-Agent/browser-integrity rule without Cloudflare security-event evidence. Do not weaken or bypass Cloudflare protections to force the request through.
+- Earlier `404 Not Found` from a probe endpoint occurred before the later `403/1010` observation; it is historical and does not prove current authenticated probe success.
+
+### Validation and review
+- Local scheduler tests on the PR head: `npm test` — 42 passed, 0 failed; `git diff --check` — PASS. Wrangler staging dry-run passed.
+- Hosted GitHub Actions for `d0aa95a4ba5c329de0fa369f04f9f0b90ec9b7e9`: Cloudflare scheduler unit tests, Module 9 Safe Validation, CMS announcement worker tests (including PostgreSQL security integration), and Phase 1 Safety Tests completed SUCCESS. The Auto Poster workflow's `run-agent` job was skipped by repository policy; no agent publishing occurred.
+- Codex review on the current PR head reported no findings and no unresolved findings. The earlier review request to add a GitHub REST `User-Agent` header was addressed in `d0aa95a`.
+
+### Required next action and disposition
+- To complete acceptance, an owner/operator must provide an authorized execution path from a network/client permitted to reach the staging Worker, or inspect Cloudflare's relevant security event/edge diagnostics to identify the precise `1010` cause. Keep the probe key local and use it only from that authorized terminal; never disclose it in chat. Do not disable security controls broadly.
+- Once the edge request reaches the Worker, run both authenticated POST probes and record their sanitized results independently: GitHub identity endpoint and repository-access endpoint. Until then, both remain **UNVERIFIED / BLOCKED**.
+- PR #208 remains OPEN / UNMERGED. No production Worker, Cron schedule, GitHub workflow dispatch, backup, production database, production secret, CMS ingestion, media recovery, or publishing setting was changed by this staging investigation.
+- Overall production status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false` until every production gate passes and the project owner separately authorizes activation.
