@@ -378,6 +378,7 @@ class IndependentBackupSlotRecoveryCorrelationTests(unittest.TestCase):
             raise AssertionError(f"unexpected GitHub API URL: {url}")
 
         import io
+        import os
         from contextlib import redirect_stdout
 
         output = io.StringIO()
@@ -778,3 +779,22 @@ class SchedulerEventIntegrityRegressionTests(unittest.TestCase):
         self.assertTrue(hourly["healthy"], hourly)
         self.assertTrue(hourly["latest_run_healthy"], hourly)
         self.assertIn("native scheduled slot", hourly["scheduler_warning"])
+
+class WatchdogHttpDiagnosticTests(unittest.TestCase):
+    def test_logs_http_status_without_leaking_url_or_token(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from urllib.error import HTTPError
+        from unittest.mock import patch
+        from scripts.independent_backup_watchdog import main
+        output = io.StringIO()
+        error = HTTPError("https://api.github.com/repos/owner/repo/actions/workflows?token=secret", 403, "Forbidden", {}, None)
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "secret"}, clear=True), \
+             patch("scripts.independent_backup_watchdog.collect_watchdog_health", side_effect=error), \
+             redirect_stdout(output):
+            self.assertEqual(main(), 2)
+        self.assertIn("error_type=HTTPError", output.getvalue())
+        self.assertIn("http_status=403", output.getvalue())
+        self.assertNotIn("secret", output.getvalue())
+        self.assertNotIn("api.github.com", output.getvalue())

@@ -15,35 +15,34 @@ REPOSITORY = "shehrozali6465372-ctrl/Binance-bot"
 
 
 def main() -> int:
-    required = (
+    media_required = (
         "POSTGRES_DSN",
         "POSTGRES_ALLOWED_HOST",
         "POSTGRES_ALLOWED_DATABASE",
-        "GITHUB_TOKEN",
     )
-    missing = [name for name in required if not os.environ.get(name, "").strip()]
-    if missing:
-        print("RENDER_BACKUP_MONITOR=CONFIG_ERROR missing=" + ",".join(missing))
-        return 2
-
+    media_missing = [name for name in media_required if not os.environ.get(name, "").strip()]
     recovery_enabled = os.environ.get("MEDIA_RECOVERY_ENABLED", "").strip().lower()
+
+    media_status = 2
     if recovery_enabled not in {"false", "0", "no"}:
         print("RENDER_BACKUP_MONITOR=CONFIG_ERROR MEDIA_RECOVERY_ENABLED_must_remain_false")
-        return 2
+    elif media_missing:
+        print("RENDER_BACKUP_MONITOR=CONFIG_ERROR media_monitor_missing=" + ",".join(media_missing))
+    else:
+        media_command = [sys.executable, "scripts/recover_media_upload_tickets.py", "--limit", "5"]
+        media_status = subprocess.run(media_command, check=False).returncode
 
-    os.environ.setdefault("GITHUB_REPOSITORY", REPOSITORY)
-    os.environ.setdefault("GITHUB_API_URL", "https://api.github.com")
+    backup_status = 2
+    if not os.environ.get("GITHUB_TOKEN", "").strip():
+        print("RENDER_BACKUP_MONITOR=CONFIG_ERROR backup_watchdog_missing=GITHUB_TOKEN")
+    else:
+        os.environ.setdefault("GITHUB_REPOSITORY", REPOSITORY)
+        os.environ.setdefault("GITHUB_API_URL", "https://api.github.com")
+        backup_command = [sys.executable, "scripts/independent_backup_watchdog.py"]
+        backup_status = subprocess.run(backup_command, check=False).returncode
 
-    commands = (
-        [sys.executable, "scripts/recover_media_upload_tickets.py", "--limit", "5"],
-        [sys.executable, "scripts/independent_backup_watchdog.py"],
-    )
-    results = []
-    for command in commands:
-        result = subprocess.run(command, check=False)
-        results.append(result.returncode)
-    if any(code != 0 for code in results):
-        print("RENDER_BACKUP_MONITOR=FAILED media_monitor=" + str(results[0]) + " backup_watchdog=" + str(results[1]))
+    if media_status != 0 or backup_status != 0:
+        print("RENDER_BACKUP_MONITOR=FAILED media_monitor=" + str(media_status) + " backup_watchdog=" + str(backup_status))
         return 1
     print("RENDER_BACKUP_MONITOR=HEALTHY recovery_disabled=true")
     return 0

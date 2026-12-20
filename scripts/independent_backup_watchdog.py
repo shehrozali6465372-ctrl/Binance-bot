@@ -49,6 +49,12 @@ except ModuleNotFoundError:
 WATCHDOG_ENFORCEMENT_START_UTC = datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)
 
 
+def _safe_http_status(exc: Exception) -> int | None:
+    """Expose only a bounded HTTP status for diagnosis; never log request URLs."""
+    status = getattr(exc, "code", None)
+    return status if isinstance(status, int) and 100 <= status <= 599 else None
+
+
 def collect_watchdog_health(
     repository: str,
     token: str,
@@ -306,7 +312,9 @@ def main() -> int:
     try:
         results = collect_watchdog_health(repository, token, api_url)
     except Exception as exc:
-        print(f"INDEPENDENT_BACKUP_WATCHDOG=ERROR error_type={type(exc).__name__}")
+        status = _safe_http_status(exc)
+        suffix = f" http_status={status}" if status is not None else ""
+        print(f"INDEPENDENT_BACKUP_WATCHDOG=ERROR error_type={type(exc).__name__}{suffix}")
         return 2
 
     recovery_enabled = os.environ.get("BACKUP_AUTO_RECOVERY_ENABLED", "false").strip().lower() == "true"
