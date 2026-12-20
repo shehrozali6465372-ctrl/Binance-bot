@@ -26,7 +26,7 @@ function githubFailureDiagnostics(response, upstreamMessage = "") {
   if (reset && /^\d{1,12}$/.test(reset)) safe.rate_limit_reset = reset;
   if (retryAfter && /^\d{1,6}$/.test(retryAfter)) safe.retry_after = retryAfter;
   if (ssoHeader) safe.sso_authorization_required = ssoRequired;
-  if (response.status === 403 && rateLimited) safe.reason = "github_rate_limited";
+  if ((response.status === 403 || response.status === 429) && rateLimited) safe.reason = "github_rate_limited";
   else if (response.status === 403 && ssoRequired) safe.reason = "github_sso_authorization_required";
   return safe;
 }

@@ -19,7 +19,7 @@ concurrency:
 jobs:
   staging-contention:
     name: Run authenticated staging Durable Object contention probe
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/cloudflare-staging-github-auth-probe-20261220') && inputs.confirm_staging_only == true
+    if: github.ref == 'refs/heads/main' && inputs.confirm_staging_only == true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

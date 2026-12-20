@@ -986,3 +986,33 @@ test("staging repository probe includes safe rate-limit diagnostics for generic 
     globalThis.fetch = originalFetch;
   }
 });
+
+test("staging GitHub identity probe classifies HTTP 429 as rate limiting", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "x".repeat(40);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit" }), {
+    status: 429,
+    headers: {
+      "content-type": "application/json",
+      "x-github-request-id": "AUTH-429-REQUEST",
+      "retry-after": "120",
+    },
+  });
+  try {
+    const response = await worker.fetch(new Request("https://staging.example/__staging/github-auth", {
+      method: "POST", headers: { "x-staging-probe-key": key },
+    }), {
+      ...env, GITHUB_BACKUP_WORKFLOW_ID: "0", GITHUB_DEFAULT_BRANCH: "staging", STAGING_PROBE_KEY: key,
+      GITHUB_TOKEN: "test-token",
+    });
+    assert.equal(response.status, 502);
+    const body = await response.json();
+    assert.equal(body.reason, "github_rate_limited");
+    assert.equal(body.retry_after, "120");
+    assert.equal(body.github_request_id, "AUTH-429-REQUEST");
+    assert.equal("message" in body, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
