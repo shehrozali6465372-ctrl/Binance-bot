@@ -339,15 +339,11 @@ def main() -> int:
             reason=recovery.get("reason", "verified encrypted backup covers the latest due hourly slot"),
         )
     elif recovery_state in {"dispatched", "pending"} and hourly_result:
-        # A successfully dispatched recovery is an in-flight operation, not a
-        # failed Render monitor execution. Preserve the uncovered-slot warning;
-        # the next watchdog poll must verify the encrypted backup job before
-        # treating the slot as recovered, and will alert if it fails.
-        if not hourly_result.get("healthy", False):
-            hourly_result["schedule_warning"] = hourly_result.get("reason", "hourly backup recovery is in flight")
+        # A dispatch is not backup evidence. Keep the slot unhealthy until the
+        # exact encrypted backup job and resulting B2 artifact are verified.
         hourly_result.update(
-            healthy=True,
-            reason="hourly encrypted backup recovery is in flight; completion remains unverified",
+            healthy=False,
+            reason="hourly encrypted backup recovery is pending; completion remains unverified",
         )
     elif recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and hourly_result:
         hourly_result.update(

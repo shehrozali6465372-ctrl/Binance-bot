@@ -204,7 +204,7 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
             self.assertEqual(main(), 1)
         recover.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=False)
 
-    def test_render_watchdog_dispatches_stale_hourly_backup_when_owner_enabled(self):
+    def test_render_watchdog_does_not_pass_stale_hourly_backup_after_dispatch(self):
         from scripts.independent_backup_watchdog import main
         from unittest.mock import patch
 
@@ -223,10 +223,10 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
         ), patch(
             "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
         ):
-            self.assertEqual(main(), 0)
+            self.assertEqual(main(), 1)
         recover.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=True)
 
-    def test_dispatched_hourly_recovery_is_in_flight_not_a_failed_render_monitor_run(self):
+    def test_dispatched_hourly_recovery_is_not_healthy_until_backup_job_is_verified(self):
         from scripts.independent_backup_watchdog import main
         from unittest.mock import patch
 
@@ -250,7 +250,7 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
         ), patch(
             "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
         ):
-            self.assertEqual(main(), 0)
+            self.assertEqual(main(), 1)
 
     def test_render_watchdog_fails_when_owner_enabled_recovery_dispatch_fails(self):
         from scripts.independent_backup_watchdog import main
@@ -795,6 +795,25 @@ class WatchdogHttpDiagnosticTests(unittest.TestCase):
         self.assertIn("http_status=403", output.getvalue())
         self.assertNotIn("secret", output.getvalue())
         self.assertNotIn("api.github.com", output.getvalue())
+
+
+class PendingRecoveryMustNotPassTests(unittest.TestCase):
+    def test_pending_hourly_recovery_is_not_healthy_until_backup_job_is_verified(self):
+        import os
+        from scripts.independent_backup_watchdog import main
+        from unittest.mock import patch
+        unhealthy = [{"workflow": "hourly-database-backup.yml", "healthy": False, "reason": "missing scheduled slot", "checked_slots": 48}]
+        with patch.dict(os.environ, {
+            "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=unhealthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "pending", "slot": "2026-12-19T14:07:00Z", "reason": "recovery is still running"},
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
+        ):
+            self.assertEqual(main(), 1)
 
 
 if __name__ == "__main__":
