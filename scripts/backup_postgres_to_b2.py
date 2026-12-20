@@ -113,9 +113,9 @@ def _base_command_env() -> dict[str, str]:
     return {key: os.environ[key] for key in allowed if key in os.environ}
 
 
-def _validate_live_backup_role(cfg: BackupConfig, pg_env: dict[str, str]) -> None:
-    """Prove the connected PostgreSQL identity is the approved read-only role."""
-    query = """
+def backup_role_check_sql() -> str:
+    """Return a server-side proof of the backup role's effective read-only boundary."""
+    return """
     SELECT json_build_object(
         'current_user', current_user,
         'current_database', current_database(),
@@ -140,8 +140,8 @@ def _validate_live_backup_role(cfg: BackupConfig, pg_env: dict[str, str]) -> Non
               AND namespace.nspname <> 'information_schema'
               AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
               AND (
-                has_table_privilege(current_user, relation.oid, 'INSERT') OR
-                has_table_privilege(current_user, relation.oid, 'UPDATE') OR
+                has_any_column_privilege(current_user, relation.oid, 'INSERT') OR
+                has_any_column_privilege(current_user, relation.oid, 'UPDATE') OR
                 has_table_privilege(current_user, relation.oid, 'DELETE') OR
                 has_table_privilege(current_user, relation.oid, 'TRUNCATE') OR
                 has_table_privilege(current_user, relation.oid, 'TRIGGER')
@@ -156,6 +156,17 @@ def _validate_live_backup_role(cfg: BackupConfig, pg_env: dict[str, str]) -> Non
                 has_sequence_privilege(current_user, sequence.oid, 'USAGE') OR
                 has_sequence_privilege(current_user, sequence.oid, 'UPDATE')
               )
+        ) OR EXISTS (
+            SELECT 1 FROM pg_largeobject_metadata large_object
+            WHERE pg_has_role(current_user, large_object.lomowner, 'USAGE')
+               OR EXISTS (
+                    SELECT 1 FROM aclexplode(large_object.lomacl) acl
+                    WHERE acl.privilege_type = 'UPDATE'
+                      AND CASE
+                          WHEN acl.grantee = 0 THEN true
+                          ELSE pg_has_role(current_user, acl.grantee, 'USAGE')
+                      END
+               )
         ),
         'role_memberships', COALESCE((
             SELECT json_agg(granted.rolname)
@@ -167,6 +178,11 @@ def _validate_live_backup_role(cfg: BackupConfig, pg_env: dict[str, str]) -> Non
     FROM pg_roles role
     WHERE role.rolname = current_user
     """
+
+
+def _validate_live_backup_role(cfg: BackupConfig, pg_env: dict[str, str]) -> None:
+    """Prove the connected PostgreSQL identity is the approved read-only role."""
+    query = backup_role_check_sql()
     result = subprocess.run(
         ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query],
         check=True,

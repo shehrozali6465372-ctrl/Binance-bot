@@ -127,10 +127,14 @@ def restore_target_check_sql() -> str:
         "AND NOT EXISTS (SELECT 1 FROM pg_extension e WHERE e.extname <> 'plpgsql') "
         "AND NOT EXISTS (SELECT 1 FROM pg_event_trigger) "
         "AND NOT EXISTS (SELECT 1 FROM pg_publication) "
-        "AND NOT EXISTS (SELECT 1 FROM pg_subscription) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_subscription s "
+        "WHERE s.subdbid = (SELECT oid FROM pg_database WHERE datname=current_database())) "
         "AND NOT EXISTS (SELECT 1 FROM pg_foreign_server) "
         "AND NOT EXISTS (SELECT 1 FROM pg_largeobject_metadata) "
-        "AND NOT EXISTS (SELECT 1 FROM pg_db_role_setting s JOIN pg_database d ON d.oid=s.setdatabase WHERE d.datname=current_database()))::text "
+        "AND NOT EXISTS (SELECT 1 FROM pg_default_acl) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_db_role_setting s "
+        "WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname=current_database()) "
+        "OR (s.setdatabase = 0 AND s.setrole = (SELECT oid FROM pg_roles WHERE rolname=current_user))))::text "
         "FROM pg_roles r WHERE r.rolname=current_user;"
     )
 

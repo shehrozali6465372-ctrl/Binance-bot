@@ -385,5 +385,16 @@ class LiveBackupRolePreflightRegressionTests(unittest.TestCase):
                 _validate_live_backup_role(cfg, {"PATH": "/usr/bin"})
 
 
+class BackupRoleSqlCoverageTests(unittest.TestCase):
+    def test_live_role_sql_detects_column_and_large_object_write_privileges(self):
+        from scripts.backup_postgres_to_b2 import backup_role_check_sql
+        query = backup_role_check_sql()
+        self.assertIn("has_any_column_privilege(current_user, relation.oid, 'INSERT')", query)
+        self.assertIn("has_any_column_privilege(current_user, relation.oid, 'UPDATE')", query)
+        self.assertIn("pg_largeobject_metadata", query)
+        self.assertIn("aclexplode(large_object.lomacl)", query)
+        self.assertIn("acl.privilege_type = 'UPDATE'", query)
+
+
 if __name__ == "__main__":
     unittest.main()
