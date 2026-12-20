@@ -200,7 +200,7 @@ def run_restore(cfg: RestoreConfig) -> str:
 
 def main() -> int:
     filename = run_restore(config_from_env())
-    print(f"Disposable PostgreSQL restore completed and verified: {filename}")
+    print(f"Disposable PostgreSQL restore command completed: {filename}. Full application, ownership, and ACL verification is still required before production recovery.")
     return 0
 
 

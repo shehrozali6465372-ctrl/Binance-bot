@@ -315,3 +315,18 @@ class RestoreRunTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class RestoreCompletionClaimRegressionTests(unittest.TestCase):
+    def test_disposable_restore_does_not_claim_full_verification(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from scripts.restore_postgres_from_b2 import main
+        output = io.StringIO()
+        with patch("scripts.restore_postgres_from_b2.config_from_env", return_value=object()), \
+             patch("scripts.restore_postgres_from_b2.run_restore", return_value="backup.dump.age"), \
+             redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertIn("Disposable PostgreSQL restore command completed", output.getvalue())
+        self.assertIn("Full application, ownership, and ACL verification is still required", output.getvalue())
+        self.assertNotIn("completed and verified", output.getvalue())
