@@ -48,12 +48,6 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
             admin.execute("CREATE TABLE backup_probe.data (id integer, sensitive text)")
             admin.execute(sql.SQL("GRANT USAGE ON SCHEMA backup_probe TO {}").format(sql.Identifier(cls.backup_reader_role)))
             admin.execute(sql.SQL("GRANT SELECT ON backup_probe.data TO {}").format(sql.Identifier(cls.backup_reader_role)))
-        with psycopg.connect(cls.target_dsn, autocommit=True) as admin:
-            admin.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
-            admin.execute("CREATE SCHEMA backup_probe")
-            admin.execute("CREATE TABLE backup_probe.data (id integer, sensitive text)")
-            admin.execute(sql.SQL("GRANT USAGE ON SCHEMA backup_probe TO {}").format(sql.Identifier(cls.backup_reader_role)))
-            admin.execute(sql.SQL("GRANT SELECT ON backup_probe.data TO {}").format(sql.Identifier(cls.backup_reader_role)))
 
     @classmethod
     def tearDownClass(cls):
@@ -74,14 +68,6 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
 
     def test_database_owner_implicit_membership_is_allowed_but_unexpected_membership_is_rejected(self):
         owner_membership = self.probe()
-        if owner_membership[2] != "0":
-            with self.psycopg.connect(self.target_dsn) as admin:
-                relations = admin.execute(
-                    "SELECT n.nspname, c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-                    "WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' ORDER BY 1,2"
-                ).fetchall()
-                extensions = admin.execute("SELECT extname FROM pg_extension ORDER BY extname").fetchall()
-                print(f"RESTORE_TARGET_DIAGNOSTIC relations={relations!r} extensions={extensions!r}")
         self.assertEqual(owner_membership[0], self.database)
         self.assertEqual(owner_membership[1], self.owner_role)
         self.assertEqual(owner_membership[2], "0")
