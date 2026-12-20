@@ -1,6 +1,7 @@
 """Create an encrypted, target-pinned PostgreSQL logical backup in Backblaze B2."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -112,6 +113,94 @@ def _base_command_env() -> dict[str, str]:
     return {key: os.environ[key] for key in allowed if key in os.environ}
 
 
+def _validate_live_backup_role(cfg: BackupConfig, pg_env: dict[str, str]) -> None:
+    """Prove the connected PostgreSQL identity is the approved read-only role."""
+    query = """
+    SELECT json_build_object(
+        'current_user', current_user,
+        'current_database', current_database(),
+        'transaction_read_only', current_setting('transaction_read_only'),
+        'rolcanlogin', role.rolcanlogin,
+        'rolsuper', role.rolsuper,
+        'rolcreatedb', role.rolcreatedb,
+        'rolcreaterole', role.rolcreaterole,
+        'rolreplication', role.rolreplication,
+        'rolbypassrls', role.rolbypassrls,
+        'database_create', has_database_privilege(current_user, current_database(), 'CREATE'),
+        'schema_create', EXISTS (
+            SELECT 1 FROM pg_namespace namespace
+            WHERE namespace.nspname !~ '^pg_'
+              AND namespace.nspname <> 'information_schema'
+              AND has_schema_privilege(current_user, namespace.oid, 'CREATE')
+        ),
+        'data_write', EXISTS (
+            SELECT 1 FROM pg_class relation
+            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+            WHERE namespace.nspname !~ '^pg_'
+              AND namespace.nspname <> 'information_schema'
+              AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+              AND (
+                has_table_privilege(current_user, relation.oid, 'INSERT') OR
+                has_table_privilege(current_user, relation.oid, 'UPDATE') OR
+                has_table_privilege(current_user, relation.oid, 'DELETE') OR
+                has_table_privilege(current_user, relation.oid, 'TRUNCATE') OR
+                has_table_privilege(current_user, relation.oid, 'TRIGGER')
+              )
+        ) OR EXISTS (
+            SELECT 1 FROM pg_class sequence
+            JOIN pg_namespace namespace ON namespace.oid = sequence.relnamespace
+            WHERE sequence.relkind = 'S'
+              AND namespace.nspname !~ '^pg_'
+              AND namespace.nspname <> 'information_schema'
+              AND (
+                has_sequence_privilege(current_user, sequence.oid, 'USAGE') OR
+                has_sequence_privilege(current_user, sequence.oid, 'UPDATE')
+              )
+        ),
+        'role_memberships', COALESCE((
+            SELECT json_agg(granted.rolname)
+            FROM pg_auth_members membership
+            JOIN pg_roles granted ON granted.oid = membership.roleid
+            WHERE membership.member = role.oid
+        ), '[]'::json)
+    )::text
+    FROM pg_roles role
+    WHERE role.rolname = current_user
+    """
+    result = subprocess.run(
+        ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query],
+        check=True,
+        env=pg_env,
+        capture_output=True,
+        text=True,
+    )
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise ValueError("live database role preflight returned an invalid identity record")
+    try:
+        identity = json.loads(lines[0])
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("live database role preflight returned invalid JSON") from exc
+    memberships = identity.get("role_memberships")
+    allowed_read_only_memberships = {
+        "pg_read_all_data", "pg_read_all_settings", "pg_read_all_stats", "pg_monitor"
+    }
+    safe = (
+        identity.get("current_user") == cfg.expected_role
+        and identity.get("current_database") == cfg.expected_database
+        and identity.get("transaction_read_only") == "on"
+        and identity.get("rolcanlogin") is True
+        and all(identity.get(flag) is False for flag in (
+            "rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls",
+            "database_create", "schema_create", "data_write",
+        ))
+        and isinstance(memberships, list)
+        and all(isinstance(name, str) and name in allowed_read_only_memberships for name in memberships)
+    )
+    if not safe:
+        raise ValueError("live database role is not an approved read-only backup identity")
+
+
 def build_backup_filename(now: datetime | None = None) -> str:
     timestamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return f"binance_publisher_production-{timestamp}.dump.age"
@@ -162,6 +251,8 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         pgpass_path = tmp_path / "pgpass"
         pg_env = _base_command_env()
         pg_env.update(_write_pgpass(cfg, pgpass_path))
+        pg_env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        _validate_live_backup_role(cfg, pg_env)
         subprocess.run([
             "pg_dump", "--format=custom", "--no-owner", "--no-acl",
             "--file", str(dump_path),
