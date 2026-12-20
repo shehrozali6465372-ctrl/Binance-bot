@@ -785,6 +785,7 @@ test("staging GitHub identity probe verifies the configured token using a read-o
     assert.equal(String(url), "https://api.github.com/user");
     assert.equal(init.method, "GET");
     assert.equal(init.headers.Authorization, "Bearer test-token");
+    assert.equal(init.headers["User-Agent"], "Binance-Square-Backup-Scheduler");
     return Response.json({ login: "test" });
   };
   try {
@@ -836,6 +837,151 @@ test("staging GitHub identity probe rejects invalid probe keys and sanitizes ups
       upstream_status: 401,
     });
     assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("staging GitHub probes expose only a sanitized fetch exception class when upstream fetch throws", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "x".repeat(40);
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  const logged = [];
+  globalThis.fetch = async () => { throw new TypeError("socket failed; Authorization: Bearer DO_NOT_LOG_THIS"); };
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    for (const pathname of ["/__staging/github-auth", "/__staging/github-repo-access"]) {
+      const response = await worker.fetch(new Request(`https://staging.example${pathname}`, {
+        method: "POST", headers: { "x-staging-probe-key": key },
+      }), { ...env, GITHUB_BACKUP_WORKFLOW_ID: "0", GITHUB_DEFAULT_BRANCH: "staging", STAGING_PROBE_KEY: key, GITHUB_TOKEN: "test-token" });
+      assert.equal(response.status, 502);
+      const body = await response.json();
+      assert.equal(body.reason, "github_fetch_failed");
+      assert.equal(body.failure_type, "TypeError");
+      assert.equal(JSON.stringify(body).includes("DO_NOT_LOG_THIS"), false);
+    }
+    assert.equal(logged.length, 2);
+    assert.equal(logged.every((line) => line.includes("github_fetch_failed") && line.includes("TypeError")), true);
+    assert.equal(logged.some((line) => line.includes("DO_NOT_LOG_THIS") || line.includes("test-token")), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalError;
+  }
+});
+
+test("staging GitHub repository-access probe checks only the configured Binance-bot repository", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "x".repeat(40);
+  const originalFetch = globalThis.fetch;
+  let requestedUrl;
+  globalThis.fetch = async (url, init) => {
+    requestedUrl = String(url);
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers.Authorization, "Bearer test-token");
+    assert.equal(init.headers["User-Agent"], "Binance-Square-Backup-Scheduler");
+    return Response.json({ full_name: "shehrozali6465372-ctrl/Binance-bot", permissions: { actions: "write" } });
+  };
+  try {
+    const response = await worker.fetch(new Request("https://staging.example/__staging/github-repo-access", {
+      method: "POST", headers: { "x-staging-probe-key": key },
+    }), {
+      ...env, GITHUB_BACKUP_WORKFLOW_ID: "0", GITHUB_DEFAULT_BRANCH: "staging",
+      STAGING_PROBE_KEY: key, GITHUB_TOKEN: "test-token",
+    });
+    assert.equal(response.status, 200);
+    assert.equal(requestedUrl, "https://api.github.com/repos/shehrozali6465372-ctrl/Binance-bot");
+    assert.deepEqual(await response.json(), { ok: true, repository_access: true });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("staging repository probe classifies GitHub's permission-denial message without exposing raw upstream text", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "x".repeat(40);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ message: "Resource not accessible by personal access token" }), {
+    status: 403, headers: { "content-type": "application/json", "x-github-request-id": "TEST-REQUEST-ID" },
+  });
+  try {
+    const response = await worker.fetch(new Request("https://staging.example/__staging/github-repo-access", {
+      method: "POST", headers: { "x-staging-probe-key": key },
+    }), { ...env, GITHUB_BACKUP_WORKFLOW_ID: "0", GITHUB_DEFAULT_BRANCH: "staging", STAGING_PROBE_KEY: key, GITHUB_TOKEN: "test-token" });
+    assert.equal(response.status, 502);
+    const body = await response.json();
+    assert.equal(body.reason, "github_token_lacks_repository_permission");
+    assert.equal(body.github_request_id, "TEST-REQUEST-ID");
+    assert.equal("message" in body, false);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("staging GitHub identity probe returns safe upstream diagnostics for 403 responses", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "x".repeat(40);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+    status: 403,
+    headers: {
+      "content-type": "application/json",
+      "x-github-request-id": "AUTH-REQUEST-123",
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": "1797734129",
+      "retry-after": "60",
+      "x-github-sso": "required; url=https://github.com/orgs/example/sso",
+    },
+  });
+  try {
+    const response = await worker.fetch(new Request("https://staging.example/__staging/github-auth", {
+      method: "POST", headers: { "x-staging-probe-key": key },
+    }), {
+      ...env, GITHUB_BACKUP_WORKFLOW_ID: "0", GITHUB_DEFAULT_BRANCH: "staging", STAGING_PROBE_KEY: key,
+      GITHUB_TOKEN: "test-token",
+    });
+    assert.equal(response.status, 502);
+    const body = await response.json();
+    assert.equal(body.reason, "github_rate_limited");
+    assert.equal(body.github_request_id, "AUTH-REQUEST-123");
+    assert.equal(body.rate_limit_remaining, "0");
+    assert.equal(body.rate_limit_reset, "1797734129");
+    assert.equal(body.retry_after, "60");
+    assert.equal(body.sso_authorization_required, true);
+    assert.equal("message" in body, false);
+    assert.equal("sso_url" in body, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("staging repository probe includes safe rate-limit diagnostics for generic 403 responses", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "x".repeat(40);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ message: "Forbidden" }), {
+    status: 403,
+    headers: {
+      "content-type": "application/json",
+      "x-github-request-id": "REPO-REQUEST-456",
+      "x-ratelimit-remaining": "4990",
+      "x-ratelimit-reset": "1797734129",
+      "retry-after": "30",
+    },
+  });
+  try {
+    const response = await worker.fetch(new Request("https://staging.example/__staging/github-repo-access", {
+      method: "POST", headers: { "x-staging-probe-key": key },
+    }), {
+      ...env, GITHUB_BACKUP_WORKFLOW_ID: "0", GITHUB_DEFAULT_BRANCH: "staging", STAGING_PROBE_KEY: key,
+      GITHUB_TOKEN: "test-token",
+    });
+    assert.equal(response.status, 502);
+    const body = await response.json();
+    assert.equal(body.github_request_id, "REPO-REQUEST-456");
+    assert.equal(body.rate_limit_remaining, "4990");
+    assert.equal(body.rate_limit_reset, "1797734129");
+    assert.equal(body.retry_after, "30");
+    assert.equal(body.reason, "github_rate_limited");
+    assert.equal("message" in body, false);
   } finally {
     globalThis.fetch = originalFetch;
   }

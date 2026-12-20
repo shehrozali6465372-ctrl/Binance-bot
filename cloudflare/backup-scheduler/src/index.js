@@ -4,6 +4,33 @@ const EXPECTED_BACKUP_HOUR_UTC = 3;
 const EXPECTED_BACKUP_MINUTE_UTC = 30;
 const MAX_HISTORY_PAGES = 10;
 
+
+function githubFetchFailure(endpoint, error) {
+  const allowedTypes = new Set(["Error", "TypeError", "RangeError", "SyntaxError"]);
+  const failureType = error && allowedTypes.has(error.name) ? error.name : "UnknownError";
+  console.error(JSON.stringify({ event: "github_fetch_failed", endpoint, failure_type: failureType }));
+  return Response.json({ ok: false, ...(endpoint === "identity" ? { authenticated: false } : { repository_access: false }), reason: "github_fetch_failed", failure_type: failureType }, { status: 502 });
+}
+
+function githubFailureDiagnostics(response, upstreamMessage = "") {
+  const remaining = response.headers.get("x-ratelimit-remaining");
+  const reset = response.headers.get("x-ratelimit-reset");
+  const retryAfter = response.headers.get("retry-after");
+  const requestId = response.headers.get("x-github-request-id");
+  const ssoHeader = response.headers.get("x-github-sso") || "";
+  const rateLimited = remaining === "0" || /^\d+$/.test(retryAfter || "") || /rate limit|secondary rate limit|abuse detection/i.test(upstreamMessage);
+  const ssoRequired = /(?:^|[,; ])required(?:$|[,; ])/i.test(ssoHeader);
+  const safe = {};
+  if (requestId && /^[A-Za-z0-9:-]{1,100}$/.test(requestId)) safe.github_request_id = requestId;
+  if (remaining && /^\d{1,10}$/.test(remaining)) safe.rate_limit_remaining = remaining;
+  if (reset && /^\d{1,12}$/.test(reset)) safe.rate_limit_reset = reset;
+  if (retryAfter && /^\d{1,6}$/.test(retryAfter)) safe.retry_after = retryAfter;
+  if (ssoHeader) safe.sso_authorization_required = ssoRequired;
+  if (response.status === 403 && rateLimited) safe.reason = "github_rate_limited";
+  else if (response.status === 403 && ssoRequired) safe.reason = "github_sso_authorization_required";
+  return safe;
+}
+
 function requiredEnv(env, name) {
   const value = env && env[name];
   if (typeof value !== "string" || value.trim() === "") throw new Error(name + " is required");
@@ -327,7 +354,7 @@ export default {
     const suppliedKey = request.headers.get("x-staging-probe-key");
     const pathname = new URL(request.url).pathname;
     if (
-      !["/__staging/lock-contention", "/__staging/github-auth"].includes(pathname) ||
+      !["/__staging/lock-contention", "/__staging/github-auth", "/__staging/github-repo-access"].includes(pathname) ||
       request.method !== "POST" ||
       env?.GITHUB_DEFAULT_BRANCH !== "staging" ||
       env?.GITHUB_BACKUP_WORKFLOW_ID !== "0" ||
@@ -335,6 +362,33 @@ export default {
       !(await constantTimeSecretMatch(expectedKey, suppliedKey))
     ) {
       return new Response("Not found", { status: 404 });
+    }
+
+    if (pathname === "/__staging/github-repo-access") {
+      const token = env?.GITHUB_TOKEN;
+      if (typeof token !== "string" || token.trim() === "") {
+        return Response.json({ ok: false, repository_access: false, reason: "github_token_missing" }, { status: 503 });
+      }
+      try {
+        const response = await fetch("https://api.github.com/repos/shehrozali6465372-ctrl/Binance-bot", {
+          method: "GET",
+          headers: { Accept: "application/vnd.github+json", Authorization: "Bearer " + token.trim(), "User-Agent": "Binance-Square-Backup-Scheduler", "X-GitHub-Api-Version": API_VERSION },
+        });
+        if (!response.ok) {
+          let upstreamMessage = "";
+          try { upstreamMessage = String((await response.clone().json())?.message || ""); } catch {}
+          const diagnostics = githubFailureDiagnostics(response, upstreamMessage);
+          const reason = /resource not accessible by personal access token/i.test(upstreamMessage)
+            ? "github_token_lacks_repository_permission"
+            : diagnostics.reason || (response.status === 401 ? "github_token_invalid_or_expired"
+              : response.status === 403 ? "github_access_forbidden_check_token_policy_or_sso"
+              : response.status === 404 ? "github_repository_not_accessible" : "github_api_unavailable");
+          return Response.json({ ok: false, repository_access: false, reason, upstream_status: response.status, ...diagnostics }, { status: 502 });
+        }
+        return Response.json({ ok: true, repository_access: true });
+      } catch (error) {
+        return githubFetchFailure("repository", error);
+      }
     }
 
     if (pathname === "/__staging/github-auth") {
@@ -348,20 +402,23 @@ export default {
           headers: {
             Accept: "application/vnd.github+json",
             Authorization: "Bearer " + token.trim(),
+            "User-Agent": "Binance-Square-Backup-Scheduler",
             "X-GitHub-Api-Version": API_VERSION,
           },
         });
         if (!response.ok) {
+          let upstreamMessage = "";
+          try { upstreamMessage = String((await response.clone().json())?.message || ""); } catch {}
+          const diagnostics = githubFailureDiagnostics(response, upstreamMessage);
           return Response.json({
-            ok: false,
-            authenticated: false,
-            reason: response.status === 401 || response.status === 403 ? "github_auth_rejected" : "github_api_unavailable",
-            upstream_status: response.status,
+            ok: false, authenticated: false,
+            reason: diagnostics.reason || (response.status === 401 || response.status === 403 ? "github_auth_rejected" : "github_api_unavailable"),
+            upstream_status: response.status, ...diagnostics,
           }, { status: 502 });
         }
         return Response.json({ ok: true, authenticated: true });
-      } catch {
-        return Response.json({ ok: false, authenticated: false, reason: "github_api_unavailable" }, { status: 502 });
+      } catch (error) {
+        return githubFetchFailure("identity", error);
       }
     }
 
