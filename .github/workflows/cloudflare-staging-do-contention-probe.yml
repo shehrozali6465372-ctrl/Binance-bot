@@ -39,7 +39,7 @@ jobs:
           printf 'x-staging-probe-key: %s\n' "$STAGING_PROBE_KEY" > "$RUNNER_TEMP/staging-probe-header"
           unset STAGING_PROBE_KEY
           trap 'rm -f "$RUNNER_TEMP/staging-probe-header" "$RUNNER_TEMP/staging-probe-response.json"' EXIT
-          http_status="$(curl --silent --show-error --max-time 30 --request POST \
+          http_status="$(curl --silent --show-error --max-time 30 --user-agent 'Binance-Square-Staging-Probe/1.0' --request POST \
             --header "@$RUNNER_TEMP/staging-probe-header" \
             --output "$RUNNER_TEMP/staging-probe-response.json" \
             --write-out '%{http_code}' \
@@ -48,3 +48,29 @@ jobs:
           jq -e '.ok == true and (.claim_statuses | sort) == [204, 409] and .released == true' \
             "$RUNNER_TEMP/staging-probe-response.json" >/dev/null
           test "$http_status" = "200"
+
+      - name: Verify staging GitHub token authentication and repository access
+        env:
+          STAGING_PROBE_KEY: ${{ secrets.STAGING_PROBE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${STAGING_PROBE_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::STAGING_PROBE_KEY must be a configured 256-bit hexadecimal secret"
+            exit 1
+          fi
+          umask 077
+          printf 'x-staging-probe-key: %s\n' "$STAGING_PROBE_KEY" > "$RUNNER_TEMP/staging-probe-header"
+          unset STAGING_PROBE_KEY
+          trap 'rm -f "$RUNNER_TEMP/staging-probe-header" "$RUNNER_TEMP/github-auth.json" "$RUNNER_TEMP/github-repo-access.json"' EXIT
+          base='https://binance-backup-fallback-scheduler-staging.shehrozjavedjaved542.workers.dev'
+          for endpoint in github-auth github-repo-access; do
+            status="$(curl --silent --show-error --max-time 30 \
+              --user-agent 'Binance-Square-Staging-Probe/1.0' \
+              --request POST --header "@$RUNNER_TEMP/staging-probe-header" \
+              --output "$RUNNER_TEMP/$endpoint.json" --write-out '%{http_code}' \
+              "$base/__staging/$endpoint")"
+            echo "$endpoint HTTP_STATUS=$status"
+            test "$status" = "200"
+          done
+          jq -e '.ok == true and .authenticated == true' "$RUNNER_TEMP/github-auth.json" >/dev/null
+          jq -e '.ok == true and .repository_access == true' "$RUNNER_TEMP/github-repo-access.json" >/dev/null
