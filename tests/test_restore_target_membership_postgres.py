@@ -74,6 +74,14 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
 
     def test_database_owner_implicit_membership_is_allowed_but_unexpected_membership_is_rejected(self):
         owner_membership = self.probe()
+        if owner_membership[2] != "0":
+            with self.psycopg.connect(self.target_dsn) as admin:
+                relations = admin.execute(
+                    "SELECT n.nspname, c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                    "WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%' ORDER BY 1,2"
+                ).fetchall()
+                extensions = admin.execute("SELECT extname FROM pg_extension ORDER BY extname").fetchall()
+                print(f"RESTORE_TARGET_DIAGNOSTIC relations={relations!r} extensions={extensions!r}")
         self.assertEqual(owner_membership[0], self.database)
         self.assertEqual(owner_membership[1], self.owner_role)
         self.assertEqual(owner_membership[2], "0")
