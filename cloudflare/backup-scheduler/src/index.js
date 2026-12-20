@@ -39,12 +39,33 @@ async function githubRequest(url, token, fetchImpl, init = {}) {
   return response;
 }
 
-function hasRunForExpectedWindow(runs, branch, window, now) {
-  return runs.some((run) => {
-    if (run?.head_branch !== branch || typeof run?.created_at !== "string") return false;
-    const created = Date.parse(run.created_at);
-    return Number.isFinite(created) && created >= window.start.getTime() && created <= now;
-  });
+async function backupRunCoverage(run, branch, window, now, base, token, fetchImpl) {
+  if (
+    run?.head_branch !== branch ||
+    !["schedule", "workflow_dispatch"].includes(run?.event) ||
+    typeof run?.created_at !== "string"
+  ) return "not_covered";
+  const created = Date.parse(run.created_at);
+  if (!Number.isFinite(created) || created < window.start.getTime() || created > now) return "not_covered";
+  if (["queued", "in_progress", "requested", "waiting", "pending"].includes(run.status)) {
+    return "in_flight";
+  }
+  if (run.status !== "completed" || run.conclusion !== "success") return "not_covered";
+  if (!Number.isSafeInteger(run.id) || run.id <= 0) {
+    throw new Error("GitHub workflow run ID is invalid for backup job verification");
+  }
+  const jobsUrl = base + "/actions/runs/" + encodeURIComponent(String(run.id)) + "/jobs?per_page=100";
+  const jobsResponse = await githubRequest(jobsUrl, token, fetchImpl);
+  const jobsPayload = await jobsResponse.json();
+  if (!Array.isArray(jobsPayload?.jobs)) {
+    throw new Error("GitHub backup job verification response is invalid");
+  }
+  const backupJobs = jobsPayload.jobs.filter((job) =>
+    job && job.name === "Read-only encrypted off-site backup"
+  );
+  return backupJobs.length === 1 && backupJobs[0].conclusion === "success"
+    ? "covered"
+    : "not_covered";
 }
 
 function nextHistoryPage(response, expectedUrl, branch, createdRange) {
@@ -130,6 +151,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
 
   let pageUrl = runsUrl;
   let observedRunCount = 0;
+  let inFlightBackupObserved = false;
   const observedRunIds = new Set();
   for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
     const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
@@ -164,16 +186,20 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
     if (observedRunCount > history.total_count) {
       throw new Error("GitHub workflow run history response is inconsistent");
     }
-    if (hasRunForExpectedWindow(history.workflow_runs, branch, window, currentTime)) {
-      const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
-      await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
-      const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ slot: window.start.toISOString() }),
-      }));
-      if (!completed.ok) throw new Error("Could not complete durable backup slot");
-      return { action: "already_started", expected_backup_at: window.start.toISOString() };
+    for (const run of history.workflow_runs) {
+      const coverage = await backupRunCoverage(run, branch, window, currentTime, base, token, fetchImpl);
+      if (coverage === "covered") {
+        const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
+        await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
+        const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ slot: window.start.toISOString() }),
+        }));
+        if (!completed.ok) throw new Error("Could not complete durable backup slot");
+        return { action: "already_started", expected_backup_at: window.start.toISOString() };
+      }
+      if (coverage === "in_flight") inFlightBackupObserved = true;
     }
     const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
     if (!next) {
@@ -187,6 +213,10 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
     }
     if (page === MAX_HISTORY_PAGES) throw new Error("GitHub workflow run history exceeded the safe pagination limit");
     pageUrl = next;
+  }
+
+  if (inFlightBackupObserved) {
+    return { action: "run_pending", expected_backup_at: window.start.toISOString() };
   }
 
   const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
