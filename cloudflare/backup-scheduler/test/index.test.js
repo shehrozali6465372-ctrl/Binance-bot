@@ -775,3 +775,68 @@ test("repository ignores Wrangler local secret files", () => {
   const ignore = readFileSync(new URL("../../../.gitignore", import.meta.url), "utf8");
   assert.match(ignore, /^\.dev\.vars\*?$/m);
 });
+
+
+test("staging GitHub identity probe verifies the configured token using a read-only identity request", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "x".repeat(40);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    assert.equal(String(url), "https://api.github.com/user");
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers.Authorization, "Bearer test-token");
+    return Response.json({ login: "test" });
+  };
+  try {
+    const response = await worker.fetch(new Request("https://staging.example/__staging/github-auth", {
+      method: "POST", headers: { "x-staging-probe-key": key },
+    }), {
+      ...env,
+      GITHUB_BACKUP_WORKFLOW_ID: "0",
+      GITHUB_DEFAULT_BRANCH: "staging",
+      STAGING_PROBE_KEY: key,
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, authenticated: true });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("staging GitHub identity probe rejects invalid probe keys and sanitizes upstream auth failures", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "x".repeat(40);
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  const base = {
+    ...env,
+    GITHUB_BACKUP_WORKFLOW_ID: "0",
+    GITHUB_DEFAULT_BRANCH: "staging",
+    STAGING_PROBE_KEY: key,
+  };
+  try {
+    globalThis.fetch = async () => {
+      calls += 1;
+      return new Response("upstream response must not be exposed", { status: 401 });
+    };
+    const denied = await worker.fetch(new Request("https://staging.example/__staging/github-auth", {
+      method: "POST", headers: { "x-staging-probe-key": "wrong" },
+    }), base);
+    assert.equal(denied.status, 404);
+    assert.equal(calls, 0);
+
+    const rejected = await worker.fetch(new Request("https://staging.example/__staging/github-auth", {
+      method: "POST", headers: { "x-staging-probe-key": key },
+    }), base);
+    assert.equal(rejected.status, 502);
+    assert.deepEqual(await rejected.json(), {
+      ok: false,
+      authenticated: false,
+      reason: "github_auth_rejected",
+      upstream_status: 401,
+    });
+    assert.equal(calls, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

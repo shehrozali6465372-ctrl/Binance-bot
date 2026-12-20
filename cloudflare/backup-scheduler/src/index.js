@@ -327,7 +327,7 @@ export default {
     const suppliedKey = request.headers.get("x-staging-probe-key");
     const pathname = new URL(request.url).pathname;
     if (
-      pathname !== "/__staging/lock-contention" ||
+      !["/__staging/lock-contention", "/__staging/github-auth"].includes(pathname) ||
       request.method !== "POST" ||
       env?.GITHUB_DEFAULT_BRANCH !== "staging" ||
       env?.GITHUB_BACKUP_WORKFLOW_ID !== "0" ||
@@ -335,6 +335,34 @@ export default {
       !(await constantTimeSecretMatch(expectedKey, suppliedKey))
     ) {
       return new Response("Not found", { status: 404 });
+    }
+
+    if (pathname === "/__staging/github-auth") {
+      const token = env?.GITHUB_TOKEN;
+      if (typeof token !== "string" || token.trim() === "") {
+        return Response.json({ ok: false, authenticated: false, reason: "github_token_missing" }, { status: 503 });
+      }
+      try {
+        const response = await fetch("https://api.github.com/user", {
+          method: "GET",
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: "Bearer " + token.trim(),
+            "X-GitHub-Api-Version": API_VERSION,
+          },
+        });
+        if (!response.ok) {
+          return Response.json({
+            ok: false,
+            authenticated: false,
+            reason: response.status === 401 || response.status === 403 ? "github_auth_rejected" : "github_api_unavailable",
+            upstream_status: response.status,
+          }, { status: 502 });
+        }
+        return Response.json({ ok: true, authenticated: true });
+      } catch {
+        return Response.json({ ok: false, authenticated: false, reason: "github_api_unavailable" }, { status: 502 });
+      }
     }
 
     const namespace = env.BACKUP_DISPATCH_LOCK;
