@@ -268,9 +268,6 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
         self.assertEqual(calls[0][1], "lsf")
 
 
-if __name__ == '__main__':
-    unittest.main()
-
 class BackupPrefixAndSubprocessIsolationRegressionTests(unittest.TestCase):
     def test_rejects_bucket_root_and_noncanonical_prefixes(self):
         from dataclasses import replace
@@ -386,3 +383,7 @@ class LiveBackupRolePreflightRegressionTests(unittest.TestCase):
         with patch("scripts.backup_postgres_to_b2.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(row))):
             with self.assertRaisesRegex(ValueError, "live database role is not an approved read-only backup identity"):
                 _validate_live_backup_role(cfg, {"PATH": "/usr/bin"})
+
+
+if __name__ == "__main__":
+    unittest.main()

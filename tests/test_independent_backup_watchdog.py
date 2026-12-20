@@ -145,9 +145,6 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
         self.assertTrue(all(not item["healthy"] for item in results))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class IndependentHourlyBackupSlotCoverageTests(unittest.TestCase):
     def test_missing_half_hour_backup_slot_is_detected_even_when_latest_run_is_fresh(self):
@@ -798,3 +795,7 @@ class WatchdogHttpDiagnosticTests(unittest.TestCase):
         self.assertIn("http_status=403", output.getvalue())
         self.assertNotIn("secret", output.getvalue())
         self.assertNotIn("api.github.com", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

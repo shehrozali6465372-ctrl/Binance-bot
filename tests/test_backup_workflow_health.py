@@ -718,9 +718,6 @@ class BackupWorkflowMainTests(unittest.TestCase):
                 main()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
 
@@ -1444,3 +1441,7 @@ class DailyBackupInFlightHealthRegressionTests(unittest.TestCase):
         daily = next(item for item in results if item["workflow"] == "daily-database-backup.yml")
         self.assertTrue(daily["healthy"])
         self.assertIn("in-flight", daily["reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()
