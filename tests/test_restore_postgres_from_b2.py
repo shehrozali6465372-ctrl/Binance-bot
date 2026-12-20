@@ -85,6 +85,8 @@ class RestoreConfigTests(unittest.TestCase):
         self.assertIn("s.subdbid = (SELECT oid FROM pg_database WHERE datname=current_database())", query)
         self.assertIn("s.setdatabase = 0", query)
         self.assertIn("s.setrole = (SELECT oid FROM pg_roles WHERE rolname=current_user)", query)
+        self.assertIn("n.nspname NOT LIKE 'pg_temp%'", query)
+        self.assertIn("n.nspname NOT LIKE 'pg_toast%'", query)
 
 
 class RestoreWorkflowSafetyTests(unittest.TestCase):

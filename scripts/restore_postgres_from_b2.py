@@ -105,7 +105,8 @@ def restore_target_check_sql() -> str:
     return (
         "SELECT current_database() || E'\\t' || current_user || E'\\t' || "
         "(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-        "WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%') || E'\\t' || "
+        "WHERE n.nspname NOT IN ('pg_catalog','information_schema') "
+        "AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%') || E'\\t' || "
         "r.rolsuper::text || E'\\t' || r.rolcreatedb::text || E'\\t' || r.rolcreaterole::text || E'\\t' || "
         "r.rolreplication::text || E'\\t' || r.rolbypassrls::text || E'\\t' || "
         "(NOT EXISTS (SELECT 1 FROM pg_roles member_role "
