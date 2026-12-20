@@ -112,7 +112,25 @@ def restore_target_check_sql() -> str:
         "WHERE member_role.rolname <> current_user "
         "AND member_role.rolname <> 'pg_database_owner' "
         "AND pg_has_role(current_user, member_role.rolname, 'MEMBER')))::text || E'\\t' || "
-        "has_schema_privilege(current_user, 'public', 'CREATE')::text "
+        "has_schema_privilege(current_user, 'public', 'CREATE')::text || E'\\t' || "
+        "((NOT EXISTS (SELECT 1 FROM pg_namespace n "
+        "WHERE n.nspname NOT IN ('pg_catalog','information_schema','public') "
+        "AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%')) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace "
+        "WHERE n.nspname='public' AND t.typtype <> 'p' AND t.typcategory <> 'A') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_collation c JOIN pg_namespace n ON n.oid=c.collnamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_operator o JOIN pg_namespace n ON n.oid=o.oprnamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_opclass c JOIN pg_namespace n ON n.oid=c.opcnamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_opfamily f JOIN pg_namespace n ON n.oid=f.opfnamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_conversion c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_extension e WHERE e.extname <> 'plpgsql') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_event_trigger) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_publication) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_subscription) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_foreign_server) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_largeobject_metadata) "
+        "AND NOT EXISTS (SELECT 1 FROM pg_db_role_setting s JOIN pg_database d ON d.oid=s.setdatabase WHERE d.datname=current_database()))::text "
         "FROM pg_roles r WHERE r.rolname=current_user;"
     )
 
@@ -186,13 +204,15 @@ def run_restore(cfg: RestoreConfig) -> str:
                 f"disposable restore target preflight query failed (psql exit {exc.returncode}): {detail}"
             ) from None
         fields = probe.stdout.strip().split("\t")
-        if (len(fields) != 10 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
+        if (len(fields) != 11 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
                 or fields[2] != "0" or fields[3:8] != ["false"] * 5 or fields[8] != "true"):
             raise ValueError("restore target identity, least-privilege role, or empty-database check failed; refusing restore")
         if fields[9] != "true":
             raise ValueError(
                 "restore role lacks CREATE privilege on schema public; provision the disposable target schema for binance_backup_restore before retrying"
             )
+        if fields[10] != "true":
+            raise ValueError("restore target contains non-relation user objects or database settings; refusing restore")
         subprocess.run(["pg_restore", "--dbname", cfg.expected_database, "--no-owner", "--no-acl", "--exit-on-error", "--single-transaction", str(archive)], check=True, env=pg_env)
         pgpass.unlink(missing_ok=True)
     return cfg.filename
