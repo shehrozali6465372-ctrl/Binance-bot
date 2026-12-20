@@ -89,7 +89,7 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
         baseline = self.probe()
         self.assertEqual(baseline[2], "0")
         self.assertEqual(baseline[10], "true")
-        with self.psycopg.connect(self.dsn, autocommit=True) as admin:
+        with self.psycopg.connect(self.target_dsn, autocommit=True) as admin:
             admin.execute(self.sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT ON TABLES TO {}").format(
                 self.sql.Identifier(self.owner_role), self.sql.Identifier(self.unexpected_role)
             ))
@@ -98,7 +98,7 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
             self.assertEqual(result[2], "0")
             self.assertEqual(result[10], "false")
         finally:
-            with self.psycopg.connect(self.dsn, autocommit=True) as admin:
+            with self.psycopg.connect(self.target_dsn, autocommit=True) as admin:
                 admin.execute(self.sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public REVOKE SELECT ON TABLES FROM {}").format(
                     self.sql.Identifier(self.owner_role), self.sql.Identifier(self.unexpected_role)
                 ))
