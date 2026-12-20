@@ -266,7 +266,7 @@ class BackupWorkflowScheduleCoverageTests(unittest.TestCase):
         ]
         responses = {
             "workflows": {"workflows": workflows},
-            "441503108": {"workflow_runs": [self_run("2026-12-07T14:04:05Z")]},
+            "441503108": {"workflow_runs": [{**self_run("2026-12-07T14:04:05Z"), "jobs_url": "https://api.github.com/repos/owner/repo/actions/runs/21/jobs"}]},
             "444000001": {"workflow_runs": [self_run("2026-12-07T21:10:00Z")]},
             "442927671": {"workflow_runs": [self_run("2026-12-07T21:20:00Z")]},
             "443455756": {"workflow_runs": []},
@@ -275,6 +275,8 @@ class BackupWorkflowScheduleCoverageTests(unittest.TestCase):
         def fake_get(url, token):
             if "/actions/workflows?" in url:
                 return responses["workflows"]
+            if url == "https://api.github.com/repos/owner/repo/actions/runs/21/jobs":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
             for workflow_id, payload in responses.items():
                 if workflow_id != "workflows" and f"/{workflow_id}/runs" in url:
                     return payload
@@ -524,9 +526,11 @@ class BackupMissedDailyRecoveryTests(unittest.TestCase):
             if "/actions/workflows?" in url:
                 return {"workflows": [{"id": 441503108, "path": ".github/workflows/daily-database-backup.yml", "state": "active"}]}
             if "event=schedule" in url:
-                return {"workflow_runs": [{"created_at": "2026-12-15T04:15:00Z", "status": "completed", "conclusion": "success"}]}
+                return {"workflow_runs": [{"created_at": "2026-12-15T04:15:00Z", "status": "completed", "conclusion": "success", "jobs_url": "https://api.github.com/repos/owner/repo/actions/runs/11/jobs"}]}
             if "event=workflow_dispatch" in url:
                 return {"workflow_runs": []}
+            if url == "https://api.github.com/repos/owner/repo/actions/runs/11/jobs":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
             raise AssertionError(url)
         with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), \
              patch("scripts.check_backup_workflow_health._github_post") as post:
@@ -541,9 +545,11 @@ class BackupMissedDailyRecoveryTests(unittest.TestCase):
             if "/actions/workflows?" in url:
                 return {"workflows": [{"id": 441503108, "path": ".github/workflows/daily-database-backup.yml", "state": "active"}]}
             if "event=schedule" in url:
-                return {"workflow_runs": [{"created_at": "2026-12-15T19:55:44Z", "status": "completed", "conclusion": "success"}]}
+                return {"workflow_runs": [{"created_at": "2026-12-15T19:55:44Z", "status": "completed", "conclusion": "success", "jobs_url": "https://api.github.com/repos/owner/repo/actions/runs/12/jobs"}]}
             if "event=workflow_dispatch" in url:
                 return {"workflow_runs": []}
+            if url == "https://api.github.com/repos/owner/repo/actions/runs/12/jobs":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
             raise AssertionError(url)
         with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), \
              patch("scripts.check_backup_workflow_health._github_post") as post:
@@ -731,9 +737,10 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
         ]
         def record(created_at):
             return {"created_at": created_at, "status": "completed", "conclusion": "success", "html_url": "https://example.test/run"}
+        daily_record = {**record("2026-12-08T14:45:00Z"), "jobs_url": "https://api.github.com/repos/owner/repo/actions/runs/31/jobs"}
         responses = {
             "workflows": {"workflows": workflows},
-            "1": {"workflow_runs": [record("2026-12-08T14:45:00Z")]},
+            "1": {"workflow_runs": [daily_record]},
             "4": {"workflow_runs": [{**record("2026-12-09T11:45:00Z"), "event": "workflow_dispatch"}]},
             "2": {"workflow_runs": [{**record("2026-12-09T11:45:00Z"), "event": "workflow_dispatch"}]},
             "3": {"workflow_runs": [record("2026-12-09T10:50:00Z")]},
@@ -741,6 +748,8 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
         def fake_get(url, token):
             if "/actions/workflows?" in url:
                 return responses["workflows"]
+            if url == daily_record["jobs_url"]:
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
             for workflow_id in ("1", "2", "3", "4"):
                 if f"/{workflow_id}/runs?branch=main&per_page=100" in url:
                     return responses[workflow_id]
@@ -1314,3 +1323,124 @@ class RenderWatchdogLatestStateRegressionTests(unittest.TestCase):
 
         self.assertFalse(result["healthy"])
         self.assertEqual(result["status"], "INCOMPLETE")
+
+class DailyBackupJobEvidenceRegressionTests(unittest.TestCase):
+    def test_daily_scheduled_workflow_success_with_skipped_backup_job_does_not_suppress_recovery(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_daily_backup
+        calls = []
+        scheduled = {
+            "created_at": "2026-12-15T04:00:00Z",
+            "status": "completed",
+            "conclusion": "success",
+            "jobs_url": "https://api.github.com/repos/owner/repo/actions/runs/1/jobs",
+        }
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [{"id": 441503108, "path": ".github/workflows/daily-database-backup.yml", "state": "active"}]}
+            if "event=schedule" in url:
+                return {"workflow_runs": [scheduled]}
+            if "event=workflow_dispatch" in url:
+                return {"workflow_runs": []}
+            if url == scheduled["jobs_url"]:
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "skipped"}]}
+            raise AssertionError(url)
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), \
+             patch("scripts.check_backup_workflow_health._github_post", side_effect=lambda u, t, p: calls.append(p)):
+            result = recover_missed_daily_backup("owner/repo", "token", "https://api.github.com", now=datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc), enabled=True)
+        self.assertEqual(result["state"], "dispatched")
+        self.assertEqual(len(calls), 1)
+
+    def test_daily_recovery_workflow_success_with_skipped_backup_job_is_not_recovered(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_daily_backup
+        recovery = {
+            "display_title": "Encrypted PostgreSQL backup recovery [2026-12-15T03:30:00Z]",
+            "created_at": "2026-12-15T05:40:00Z",
+            "status": "completed",
+            "conclusion": "success",
+            "jobs_url": "https://api.github.com/repos/owner/repo/actions/runs/2/jobs",
+        }
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [{"id": 441503108, "path": ".github/workflows/daily-database-backup.yml", "state": "active"}]}
+            if "event=schedule" in url:
+                return {"workflow_runs": []}
+            if "event=workflow_dispatch" in url:
+                return {"workflow_runs": [recovery]}
+            if url == recovery["jobs_url"]:
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "skipped"}]}
+            raise AssertionError(url)
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get):
+            result = recover_missed_daily_backup("owner/repo", "token", "https://api.github.com", now=datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc), enabled=True)
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("backup job", result["reason"])
+
+    def test_collect_health_rejects_successful_daily_workflow_when_backup_job_was_skipped(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_health
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+        run = {
+            "created_at": "2026-12-15T03:45:00Z",
+            "status": "completed",
+            "conclusion": "success",
+            "jobs_url": "https://api.github.com/repos/owner/repo/actions/runs/1/jobs",
+            "html_url": "https://github.com/owner/repo/actions/runs/1",
+        }
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [{"id": 441503108, "path": ".github/workflows/daily-database-backup.yml", "state": "active"}]}
+            if "/441503108/runs" in url:
+                return {"workflow_runs": [run]}
+            if url == run["jobs_url"]:
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "skipped"}]}
+            raise AssertionError(url)
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get):
+            results = collect_health("owner/repo", "token", "https://api.github.com", now=now)
+        daily = next(item for item in results if item["workflow"] == "daily-database-backup.yml")
+        self.assertFalse(daily["healthy"])
+        self.assertIn("encrypted backup job", daily["reason"])
+
+class DailyBackupWorkflowInputSafetyRegressionTests(unittest.TestCase):
+    def test_recovery_inputs_are_passed_through_environment_not_shell_interpolation(self):
+        workflow = Path(".github/workflows/daily-database-backup.yml").read_text()
+        self.assertIn("RECOVERY_RUN: ${{ inputs.recovery_run }}", workflow)
+        self.assertIn("RECOVERY_SLOT_UTC: ${{ inputs.recovery_slot_utc }}", workflow)
+        self.assertIn('if [ "$RECOVERY_RUN" = "true" ]; then', workflow)
+        self.assertIn('[[ "$RECOVERY_SLOT_UTC" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T03:30:00Z$ ]]', workflow)
+        self.assertNotIn('${{ inputs.recovery_slot_utc }}" =~', workflow)
+        self.assertNotIn('[ "${{ inputs.recovery_run }}" = "true" ]', workflow)
+
+class DailyBackupInFlightHealthRegressionTests(unittest.TestCase):
+    def test_in_flight_daily_backup_is_not_overridden_by_an_older_skipped_job(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_health
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+        runs = [
+            {
+                "created_at": "2026-12-15T11:55:00Z",
+                "status": "in_progress",
+                "conclusion": None,
+                "html_url": "https://github.com/owner/repo/actions/runs/2",
+            },
+            {
+                "created_at": "2026-12-15T03:45:00Z",
+                "status": "completed",
+                "conclusion": "success",
+                "jobs_url": "https://api.github.com/repos/owner/repo/actions/runs/1/jobs",
+                "html_url": "https://github.com/owner/repo/actions/runs/1",
+            },
+        ]
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [{"id": 441503108, "path": ".github/workflows/daily-database-backup.yml", "state": "active"}]}
+            if "/441503108/runs" in url:
+                return {"workflow_runs": runs}
+            if url == "https://api.github.com/repos/owner/repo/actions/runs/1/jobs":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "skipped"}]}
+            raise AssertionError(url)
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get):
+            results = collect_health("owner/repo", "token", "https://api.github.com", now=now)
+        daily = next(item for item in results if item["workflow"] == "daily-database-backup.yml")
+        self.assertTrue(daily["healthy"])
+        self.assertIn("in-flight", daily["reason"])

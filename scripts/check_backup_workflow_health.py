@@ -635,8 +635,10 @@ def recover_missed_daily_backup(
         latest_scheduled = max(matching_scheduled, key=lambda item: _timestamp(item["created_at"]))
         status = latest_scheduled.get("status")
         conclusion = latest_scheduled.get("conclusion")
-        if status != "completed" or conclusion == "success":
-            return {"state": "scheduled_run_observed", "slot": slot_text, "reason": f"a scheduled encrypted backup run already started after this slot ({status}/{conclusion or 'in-flight'})", "url": str(latest_scheduled.get("html_url") or "")}
+        if status != "completed":
+            return {"state": "scheduled_run_observed", "slot": slot_text, "reason": f"a scheduled encrypted backup run is still active ({status}/{conclusion or 'in-flight'})", "url": str(latest_scheduled.get("html_url") or "")}
+        if conclusion == "success" and _hourly_backup_job_succeeded(latest_scheduled, token):
+            return {"state": "scheduled_run_observed", "slot": slot_text, "reason": "the scheduled encrypted backup job completed successfully", "url": str(latest_scheduled.get("html_url") or "")}
 
     recovery_runs = runs_for_event("workflow_dispatch")
     recovery_title = f"Encrypted PostgreSQL backup recovery [{slot_text}]"
@@ -650,12 +652,16 @@ def recover_missed_daily_backup(
         status = existing.get("status")
         conclusion = existing.get("conclusion")
         if status == "completed" and conclusion == "success":
-            state = "recovered"
+            job_succeeded = _hourly_backup_job_succeeded(existing, token)
+            state = "recovered" if job_succeeded else "failed"
+            reason = "encrypted backup recovery job completed successfully" if job_succeeded else "workflow succeeded but the encrypted backup job did not succeed"
         elif status in {"queued", "in_progress", "requested", "waiting", "pending"}:
             state = "pending"
+            reason = f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}"
         else:
             state = "failed"
-        return {"state": state, "slot": slot_text, "reason": f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}", "url": str(existing.get("html_url") or "")}
+            reason = f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}"
+        return {"state": state, "slot": slot_text, "reason": reason, "url": str(existing.get("html_url") or "")}
 
     dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
     payload = {"ref": "main", "inputs": {"recovery_run": True, "recovery_slot_utc": slot_text}}
@@ -704,6 +710,19 @@ def collect_health(
                 token,
             ).get("workflow_runs", [])
             health = evaluate_latest_run(runs, now=current, max_age_hours=max_age)
+            if filename == "daily-database-backup.yml" and health.get("healthy"):
+                latest = max(runs, key=lambda run: _timestamp(run["created_at"])) if runs else None
+                if (
+                    latest is not None
+                    and latest.get("status") == "completed"
+                    and latest.get("conclusion") == "success"
+                    and not _hourly_backup_job_succeeded(latest, token)
+                ):
+                    health = {
+                        "healthy": False,
+                        "reason": "workflow completed successfully but the encrypted backup job did not succeed",
+                        "url": str((latest or {}).get("html_url") or ""),
+                    }
         results.append({"workflow": filename, **health})
     return results
 

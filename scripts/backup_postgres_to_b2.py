@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -63,8 +64,11 @@ def validate_config(cfg: BackupConfig) -> None:
         raise ValueError("BACKUP_POSTGRES_DSN must enforce sslmode=verify-full")
     if query.get("channel_binding", [""])[0] != "require":
         raise ValueError("BACKUP_POSTGRES_DSN must enforce channel_binding=require")
-    if not cfg.bucket or not cfg.prefix or ".." in cfg.prefix.split("/"):
-        raise ValueError("B2 bucket and safe prefix are required")
+    if not cfg.bucket or not isinstance(cfg.prefix, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)*",
+        cfg.prefix,
+    ):
+        raise ValueError("B2 bucket and safe relative prefix are required")
     if not cfg.age_recipient.startswith("age1") or len(cfg.age_recipient) < 20:
         raise ValueError("BACKUP_AGE_RECIPIENT must be an age public recipient")
     if not cfg.b2_account or not cfg.b2_key:
@@ -101,6 +105,13 @@ def _write_pgpass(cfg: BackupConfig, path: Path) -> dict[str, str]:
     }
 
 
+
+def _base_command_env() -> dict[str, str]:
+    """Pass only non-secret runtime variables to backup child processes."""
+    allowed = ("PATH", "HOME", "TMPDIR", "TEMP", "LANG", "LC_ALL", "TZ")
+    return {key: os.environ[key] for key in allowed if key in os.environ}
+
+
 def build_backup_filename(now: datetime | None = None) -> str:
     timestamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return f"binance_publisher_production-{timestamp}.dump.age"
@@ -112,8 +123,8 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
     slot_date = current.strftime("%Y%m%d")
     marker_name = f"backup-complete-{slot_date}.txt"
     recovery_dispatch = os.environ.get("BACKUP_RECOVERY_DISPATCH", "false").strip().lower() == "true"
-    env = os.environ.copy()
-    env.update({
+    rclone_env = _base_command_env()
+    rclone_env.update({
         "RCLONE_CONFIG_B2_TYPE": "b2",
         "RCLONE_CONFIG_B2_ACCOUNT": cfg.b2_account,
         "RCLONE_CONFIG_B2_KEY": cfg.b2_key,
@@ -125,18 +136,18 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
     marker_remote = f"{remote_dir}/{marker_name}"
     marker_listing = subprocess.run(
         ["rclone", "lsf", remote_dir, "--files-only", "--include", marker_name],
-        check=True, env=env, capture_output=True, text=True,
+        check=True, env=rclone_env, capture_output=True, text=True,
     ).stdout.splitlines()
     if marker_name in {line.strip() for line in marker_listing} and not recovery_dispatch:
         existing_filename = subprocess.run(
-            ["rclone", "cat", marker_remote], check=True, env=env,
+            ["rclone", "cat", marker_remote], check=True, env=rclone_env,
             capture_output=True, text=True,
         ).stdout.strip()
         if not existing_filename or not existing_filename.startswith(f"binance_publisher_production-{slot_date}T") or not existing_filename.endswith(".dump.age"):
             raise ValueError("verified backup slot marker contains an invalid filename")
         existing_objects = subprocess.run(
             ["rclone", "lsf", remote_dir, "--files-only", "--include", existing_filename],
-            check=True, env=env, capture_output=True, text=True,
+            check=True, env=rclone_env, capture_output=True, text=True,
         ).stdout.splitlines()
         if existing_filename not in {line.strip() for line in existing_objects}:
             raise ValueError("verified backup slot marker references a missing B2 object")
@@ -149,26 +160,27 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         dump_path = tmp_path / "database.dump"
         encrypted_path = tmp_path / filename
         pgpass_path = tmp_path / "pgpass"
-        env.update(_write_pgpass(cfg, pgpass_path))
+        pg_env = _base_command_env()
+        pg_env.update(_write_pgpass(cfg, pgpass_path))
         subprocess.run([
             "pg_dump", "--format=custom", "--no-owner", "--no-acl",
             "--file", str(dump_path),
-        ], check=True, env=env)
+        ], check=True, env=pg_env)
         subprocess.run([
             "age", "--recipient", cfg.age_recipient,
             "--output", str(encrypted_path), str(dump_path),
-        ], check=True, env=env)
+        ], check=True, env=_base_command_env())
         dump_path.unlink(missing_ok=True)
         pgpass_path.unlink(missing_ok=True)
-        subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=env)
-        subprocess.run(["rclone", "check", str(tmp_path), remote_dir, "--include", filename, "--one-way"], check=True, env=env)
+        subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=rclone_env)
+        subprocess.run(["rclone", "check", str(tmp_path), remote_dir, "--include", filename, "--one-way"], check=True, env=rclone_env)
         marker_path = tmp_path / marker_name
         marker_path.write_text(filename + "\n", encoding="utf-8")
-        subprocess.run(["rclone", "copyto", str(marker_path), marker_remote], check=True, env=env)
+        subprocess.run(["rclone", "copyto", str(marker_path), marker_remote], check=True, env=rclone_env)
         subprocess.run([
             "rclone", "delete", remote_dir,
             "--min-age", "14d",
-        ], check=True, env=env)
+        ], check=True, env=rclone_env)
     return BackupRunResult(filename=filename, slot_date=slot_date, uploaded=True)
 
 
