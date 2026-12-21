@@ -27,6 +27,26 @@ def valid_live_backup_role_json(**overrides):
     return json.dumps(row) + "\n"
 
 
+class BackupScriptEntrypointTests(unittest.TestCase):
+    def test_backup_script_direct_execution_imports_manifest_module(self):
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        env = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": os.environ.get("HOME", "/tmp"), "PYTHONPATH": ""}
+        result = subprocess.run([sys.executable, "scripts/backup_postgres_to_b2.py"], cwd=root, env=env, capture_output=True, text=True)
+        self.assertNotIn("ModuleNotFoundError", result.stderr)
+        self.assertIn("BACKUP_POSTGRES_DSN", result.stderr)
+
+    def test_freshness_script_direct_execution_imports_manifest_module(self):
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        env = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": os.environ.get("HOME", "/tmp"), "PYTHONPATH": ""}
+        result = subprocess.run([sys.executable, "scripts/check_backup_freshness.py"], cwd=root, env=env, capture_output=True, text=True)
+        self.assertNotIn("ModuleNotFoundError", result.stderr)
+        self.assertIn("B2 credentials", result.stderr)
+
+
 class BackupConfigTests(unittest.TestCase):
     def test_accepts_only_pinned_readonly_database_target(self):
         cfg = BackupConfig(

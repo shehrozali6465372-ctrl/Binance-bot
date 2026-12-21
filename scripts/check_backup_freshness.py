@@ -9,12 +9,16 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from scripts.backup_manifest import (
-    MANIFEST_INDEX_NAME,
-    parse_manifest_hmac_key,
-    verify_backup_manifest_index,
-    verify_backup_record_against_b2,
-)
+if __package__:
+    from .backup_manifest import (
+        MANIFEST_INDEX_NAME, parse_manifest_hmac_key,
+        verify_backup_manifest_index, verify_backup_record_against_b2,
+    )
+else:
+    from backup_manifest import (
+        MANIFEST_INDEX_NAME, parse_manifest_hmac_key,
+        verify_backup_manifest_index, verify_backup_record_against_b2,
+    )
 
 _BACKUP_NAME = re.compile(
     r"^binance_publisher_production-(?P<timestamp>\d{8}T\d{6}Z)\.dump\.age$"

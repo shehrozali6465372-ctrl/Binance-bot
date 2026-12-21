@@ -13,10 +13,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse, parse_qs
 
-from scripts.backup_manifest import (
-    MANIFEST_INDEX_NAME, append_backup_manifest_index, parse_manifest_hmac_key,
-    verify_backup_manifest_index, verify_backup_record_against_b2,
-)
+if __package__:
+    from .backup_manifest import (
+        MANIFEST_INDEX_NAME, append_backup_manifest_index, parse_manifest_hmac_key,
+        verify_backup_manifest_index, verify_backup_record_against_b2,
+    )
+else:
+    from backup_manifest import (
+        MANIFEST_INDEX_NAME, append_backup_manifest_index, parse_manifest_hmac_key,
+        verify_backup_manifest_index, verify_backup_record_against_b2,
+    )
 
 
 @dataclass(frozen=True)
