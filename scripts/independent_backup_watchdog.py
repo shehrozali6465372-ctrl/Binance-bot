@@ -366,10 +366,13 @@ def main() -> int:
             f"BACKUP_DAILY_RECOVERY={daily_state.upper()} "
             f"slot={daily_recovery.get('slot', '')} reason={daily_recovery.get('reason', '')}"
         )
-        if daily_state == "recovered":
-            daily_result = next((item for item in results if item["workflow"] == "daily-database-backup.yml"), None)
-            if daily_result:
-                daily_result.update(healthy=True, reason=daily_recovery.get("reason", "daily backup recovered"))
+        daily_result = next((item for item in results if item["workflow"] == "daily-database-backup.yml"), None)
+        if daily_result and daily_state == "recovered":
+            daily_result.update(healthy=True, reason=daily_recovery.get("reason", "daily backup recovered"))
+        elif daily_result and daily_state in {"dispatched", "pending", "scheduled_run_observed"}:
+            daily_result.update(healthy=False, reason="daily encrypted backup recovery is pending; completion remains unverified")
+        elif daily_result and daily_state != "not_due":
+            daily_result.update(healthy=False, reason=daily_recovery.get("reason", "daily backup recovery is not verified"))
     else:
         print("BACKUP_DAILY_RECOVERY=DISABLED reason=dedicated_owner_flag_not_enabled")
 
@@ -385,13 +388,22 @@ def main() -> int:
             f"BACKUP_FRESHNESS_RECOVERY={freshness_state.upper()} "
             f"slot={freshness_recovery.get('slot', '')} reason={freshness_recovery.get('reason', '')}"
         )
-        if freshness_state == "recovered":
-            freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
-            if freshness_result and freshness_result.get("latest_run_healthy", False):
+        freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
+        if freshness_result and freshness_state == "recovered":
+            if freshness_result.get("latest_run_healthy", False):
                 # A recovery for an older slot cannot override a stale latest
                 # monitor run; only clear slot-coverage alerts when the latest
                 # monitor execution itself remains inside its freshness SLO.
                 freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "freshness slot recovered"))
+            else:
+                freshness_result.update(
+                    healthy=False,
+                    reason=freshness_result.get("reason", "freshness slot recovered but latest monitor execution is unhealthy"),
+                )
+        elif freshness_result and freshness_state in {"dispatched", "pending", "scheduled_run_observed"}:
+            freshness_result.update(healthy=False, reason="backup freshness recovery is pending; completion remains unverified")
+        elif freshness_result and freshness_state != "not_due":
+            freshness_result.update(healthy=False, reason=freshness_recovery.get("reason", "backup freshness recovery is not verified"))
 
     unhealthy = []
     for result in results:

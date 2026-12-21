@@ -12,6 +12,38 @@ import sys
 
 
 REPOSITORY = "shehrozali6465372-ctrl/Binance-bot"
+MEDIA_MONITOR_TIMEOUT_SECONDS = 90
+BACKUP_WATCHDOG_TIMEOUT_SECONDS = 240
+BASE_CHILD_ENV_KEYS = ("PATH", "PYTHONPATH", "TMPDIR", "LANG", "LC_ALL", "TZ")
+MEDIA_CHILD_ENV_KEYS = (
+    "POSTGRES_DSN", "POSTGRES_ALLOWED_HOST", "POSTGRES_ALLOWED_DATABASE",
+    "MEDIA_RECOVERY_ENABLED", "SQUARE_API_KEY",
+)
+BACKUP_CHILD_ENV_KEYS = (
+    "GITHUB_TOKEN", "GITHUB_REPOSITORY", "GITHUB_API_URL",
+    "BACKUP_AUTO_RECOVERY_ENABLED", "DAILY_BACKUP_AUTO_RECOVERY_ENABLED",
+    "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED",
+)
+
+
+def _child_environment(allowed_keys: tuple[str, ...], defaults: dict[str, str] | None = None) -> dict[str, str]:
+    keys = (*BASE_CHILD_ENV_KEYS, *allowed_keys)
+    environment = {key: os.environ[key] for key in keys if os.environ.get(key) is not None}
+    if defaults:
+        for key, value in defaults.items():
+            environment.setdefault(key, value)
+    return environment
+
+
+def _run_child(command: list[str], *, environment: dict[str, str], timeout: int, label: str) -> int:
+    try:
+        return subprocess.run(command, check=False, env=environment, timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        print(f"RENDER_BACKUP_MONITOR=TIMEOUT child={label} timeout_seconds={timeout}")
+        return 124
+    except OSError as exc:
+        print(f"RENDER_BACKUP_MONITOR=ERROR child={label} error_type={type(exc).__name__}")
+        return 127
 
 
 def main() -> int:
@@ -30,16 +62,27 @@ def main() -> int:
         print("RENDER_BACKUP_MONITOR=CONFIG_ERROR media_monitor_missing=" + ",".join(media_missing))
     else:
         media_command = [sys.executable, "scripts/recover_media_upload_tickets.py", "--limit", "5"]
-        media_status = subprocess.run(media_command, check=False).returncode
+        media_status = _run_child(
+            media_command,
+            environment=_child_environment(MEDIA_CHILD_ENV_KEYS),
+            timeout=MEDIA_MONITOR_TIMEOUT_SECONDS,
+            label="media_monitor",
+        )
 
     backup_status = 2
     if not os.environ.get("GITHUB_TOKEN", "").strip():
         print("RENDER_BACKUP_MONITOR=CONFIG_ERROR backup_watchdog_missing=GITHUB_TOKEN")
     else:
-        os.environ.setdefault("GITHUB_REPOSITORY", REPOSITORY)
-        os.environ.setdefault("GITHUB_API_URL", "https://api.github.com")
         backup_command = [sys.executable, "scripts/independent_backup_watchdog.py"]
-        backup_status = subprocess.run(backup_command, check=False).returncode
+        backup_status = _run_child(
+            backup_command,
+            environment=_child_environment(
+                BACKUP_CHILD_ENV_KEYS,
+                {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_API_URL": "https://api.github.com"},
+            ),
+            timeout=BACKUP_WATCHDOG_TIMEOUT_SECONDS,
+            label="backup_watchdog",
+        )
 
     if media_status != 0 or backup_status != 0:
         print("RENDER_BACKUP_MONITOR=FAILED media_monitor=" + str(media_status) + " backup_watchdog=" + str(backup_status))

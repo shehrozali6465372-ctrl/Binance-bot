@@ -276,7 +276,7 @@ class IndependentBackupRecoveryCoverageTests(unittest.TestCase):
         healthy = [
             {"workflow": "daily-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 1},
             {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 48},
-            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "reason": "recent", "checked_slots": 3},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "latest_run_healthy": True, "reason": "recent", "checked_slots": 3},
             {"workflow": "backup-workflow-health-alert.yml", "healthy": True, "reason": "recent", "checked_slots": 3},
         ]
         with patch.dict("os.environ", {
@@ -812,6 +812,41 @@ class PendingRecoveryMustNotPassTests(unittest.TestCase):
             return_value={"state": "pending", "slot": "2026-12-19T14:07:00Z", "reason": "recovery is still running"},
         ), patch(
             "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
+        ):
+            self.assertEqual(main(), 1)
+
+
+class PendingDailyAndFreshnessRecoveryMustNotPassTests(unittest.TestCase):
+    def test_pending_daily_recovery_does_not_leave_recent_success_as_healthy(self):
+        import os
+        from scripts.independent_backup_watchdog import main
+        healthy = [{"workflow": "daily-database-backup.yml", "healthy": True, "reason": "latest workflow success", "checked_slots": 1}]
+        with patch.dict(os.environ, {
+            "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "false",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "true",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_daily_backup",
+            return_value={"state": "pending", "slot": "2026-12-20T03:30:00Z", "reason": "daily recovery still running"},
+        ):
+            self.assertEqual(main(), 1)
+
+    def test_pending_freshness_recovery_does_not_leave_recent_success_as_healthy(self):
+        import os
+        from scripts.independent_backup_watchdog import main
+        healthy = [
+            {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "latest workflow success", "checked_slots": 1},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "latest_run_healthy": True, "reason": "latest workflow success", "checked_slots": 1},
+        ]
+        with patch.dict(os.environ, {
+            "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due"}
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot",
+            return_value={"state": "pending", "slot": "2026-12-20T06:07:00Z", "reason": "freshness recovery still running"},
         ):
             self.assertEqual(main(), 1)
 
