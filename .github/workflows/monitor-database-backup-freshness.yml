@@ -58,7 +58,7 @@ jobs:
           BACKUP_AUTO_RECOVERY_ENABLED: ${{ vars.BACKUP_AUTO_RECOVERY_ENABLED }}
         run: python scripts/recover_hourly_backup_if_stale.py
 
-      - name: Fail if latest encrypted production backup is older than the 1-hour RPO target
+      - name: Fail if encrypted backups exceed the 1-hour RPO target over the rolling 24-hour window
         env:
           B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
           B2_PREFIX: postgres/daily

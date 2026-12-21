@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from unittest.mock import Mock
 
-from scripts.check_backup_freshness import evaluate_inventory, evaluate_inventory_with_retry
+from scripts.check_backup_freshness import evaluate_inventory, evaluate_inventory_with_retry, evaluate_rpo_coverage
 
 
 class BackupFreshnessTests(unittest.TestCase):
@@ -29,6 +29,64 @@ class BackupFreshnessTests(unittest.TestCase):
         self.assertEqual(evaluate_inventory(fresh, now=self.now)["age_seconds"], 59 * 60)
         with self.assertRaisesRegex(ValueError, "stale"):
             evaluate_inventory(stale, now=self.now)
+
+
+    def test_rpo_coverage_accepts_continuous_half_hour_backups_across_full_window(self):
+        items = []
+        for step in range(51):
+            snapshot = self.now - timedelta(hours=25) + timedelta(minutes=30 * step)
+            name = "binance_publisher_production-" + snapshot.strftime("%Y%m%dT%H%M%SZ") + ".dump.age"
+            items.append(self.item(name, snapshot + timedelta(seconds=20)))
+        result = evaluate_rpo_coverage(items, now=self.now)
+        self.assertLessEqual(result["max_gap_seconds"], 1800)
+        self.assertGreaterEqual(result["checked_backups"], 49)
+
+    def test_rpo_coverage_rejects_historical_gap_even_when_latest_backup_is_fresh(self):
+        items = []
+        snapshot = self.now - timedelta(hours=25)
+        while snapshot <= self.now - timedelta(hours=2):
+            name = "binance_publisher_production-" + snapshot.strftime("%Y%m%dT%H%M%SZ") + ".dump.age"
+            items.append(self.item(name, snapshot + timedelta(seconds=20)))
+            snapshot += timedelta(minutes=30)
+        for snapshot in (self.now - timedelta(minutes=30), self.now):
+            name = "binance_publisher_production-" + snapshot.strftime("%Y%m%dT%H%M%SZ") + ".dump.age"
+            items.append(self.item(name, snapshot + timedelta(seconds=20)))
+        with self.assertRaisesRegex(ValueError, "RPO gap exceeded.*5400s"):
+            evaluate_rpo_coverage(items, now=self.now)
+
+    def test_inventory_retry_fails_closed_without_retrying_historical_rpo_gap(self):
+        items = []
+        snapshot = self.now - timedelta(hours=25)
+        while snapshot <= self.now - timedelta(hours=2):
+            name = "binance_publisher_production-" + snapshot.strftime("%Y%m%dT%H%M%SZ") + ".dump.age"
+            items.append(self.item(name, snapshot + timedelta(seconds=20)))
+            snapshot += timedelta(minutes=30)
+        for snapshot in (self.now - timedelta(minutes=30), self.now):
+            name = "binance_publisher_production-" + snapshot.strftime("%Y%m%dT%H%M%SZ") + ".dump.age"
+            items.append(self.item(name, snapshot + timedelta(seconds=20)))
+        fetch = Mock(return_value=items)
+        pause = Mock()
+        with self.assertRaisesRegex(ValueError, "RPO gap exceeded.*5400s"):
+            evaluate_inventory_with_retry(
+                fetch, now=self.now, attempts=5, sleep=pause, max_gap_hours=1, rpo_window_hours=24
+            )
+        fetch.assert_called_once_with()
+        pause.assert_not_called()
+
+    def test_rpo_coverage_requires_a_backup_anchor_at_the_start_of_the_window(self):
+        items = [
+            self.item("binance_publisher_production-20261205T130000Z.dump.age", self.now - timedelta(hours=23)),
+            self.item("binance_publisher_production-20261206T120000Z.dump.age", self.now),
+        ]
+        with self.assertRaisesRegex(ValueError, "cannot prove full RPO window"):
+            evaluate_rpo_coverage(items, now=self.now)
+
+    def test_rpo_coverage_rejects_future_backup_snapshot_time(self):
+        future = self.now + timedelta(minutes=6)
+        name = "binance_publisher_production-" + future.strftime("%Y%m%dT%H%M%SZ") + ".dump.age"
+        items = [self.item(name, future)]
+        with self.assertRaisesRegex(ValueError, "future"):
+            evaluate_rpo_coverage(items, now=self.now)
 
     def test_retries_stale_inventory_during_concurrent_backup_then_passes(self):
         stale = [self.item("binance_publisher_production-20261206T105900Z.dump.age", self.now - timedelta(minutes=61))]
@@ -104,6 +162,10 @@ class BackupFreshnessWorkflowTests(unittest.TestCase):
         self.assertIn("B2_APPLICATION_KEY:", workflow)
         self.assertIn("python scripts/check_backup_freshness.py", workflow)
         self.assertIn("1-hour RPO target", workflow)
+        self.assertIn("rolling 24-hour window", workflow)
+        script = Path("scripts/check_backup_freshness.py").read_text()
+        self.assertIn("max_gap_hours=1, rpo_window_hours=24", script)
+        self.assertIn("BACKUP_RPO=PASS", script)
         self.assertNotIn("BACKUP_POSTGRES_DSN:", workflow)
 
 
