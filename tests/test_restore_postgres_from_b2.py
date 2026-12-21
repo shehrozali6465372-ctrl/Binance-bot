@@ -125,6 +125,53 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                 self.assertIn('prevent_self_review == true', workflow)
                 self.assertNotIn('prevent_self_review == false', workflow)
 
+    def test_restore_and_age_verification_reject_additional_approvers(self):
+        import json
+        import subprocess
+
+        for path in (
+            '.github/workflows/manual-disposable-database-restore.yml',
+            '.github/workflows/manual-verify-age-identity.yml',
+        ):
+            with self.subTest(path=path):
+                workflow = Path(path).read_text()
+                prefix = 'jq -e --arg owner "$EXPECTED_REVIEWER" \''
+                self.assertIn(prefix, workflow)
+                predicate = workflow.split(prefix, 1)[1].split("' <<<", 1)[0]
+                self.assertIn('(.reviewers | length) == 1', predicate)
+                self.assertIn('.reviewers[0].reviewer.login == $owner', predicate)
+                self.assertNotIn('any(', predicate)
+
+                environment = {
+                    'can_admins_bypass': False,
+                    'protection_rules': [{
+                        'type': 'required_reviewers',
+                        'prevent_self_review': True,
+                        'reviewers': [{'reviewer': {'login': 'binance-bot-owner'}}],
+                    }],
+                    'deployment_branch_policy': {
+                        'custom_branch_policies': True,
+                        'protected_branches': False,
+                    },
+                }
+                def evaluate(payload):
+                    return subprocess.run(
+                        ['jq', '-e', '--arg', 'owner', 'binance-bot-owner', predicate],
+                        input=json.dumps(payload), text=True, capture_output=True,
+                    )
+
+                self.assertEqual(evaluate(environment).returncode, 0)
+                with_extra = json.loads(json.dumps(environment))
+                with_extra['protection_rules'][0]['reviewers'].append(
+                    {'reviewer': {'login': 'unintended-approver'}}
+                )
+                self.assertNotEqual(evaluate(with_extra).returncode, 0)
+                owner_missing = json.loads(json.dumps(environment))
+                owner_missing['protection_rules'][0]['reviewers'] = [
+                    {'reviewer': {'login': 'unintended-approver'}}
+                ]
+                self.assertNotEqual(evaluate(owner_missing).returncode, 0)
+
     def test_scheduled_backup_never_receives_private_age_identity(self):
         workflow = Path('.github/workflows/daily-database-backup.yml').read_text()
         self.assertNotIn('BACKUP_AGE_IDENTITY', workflow)
