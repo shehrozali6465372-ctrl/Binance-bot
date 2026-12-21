@@ -41,6 +41,30 @@ class BackupFreshnessTests(unittest.TestCase):
         self.assertLessEqual(result["max_gap_seconds"], 1800)
         self.assertGreaterEqual(result["checked_backups"], 49)
 
+    def test_rpo_coverage_rejects_stale_latest_snapshot_even_when_b2_modtime_is_fresh(self):
+        items = []
+        snapshot = self.now - timedelta(hours=25)
+        while snapshot <= self.now - timedelta(hours=2):
+            name = "binance_publisher_production-" + snapshot.strftime("%Y%m%dT%H%M%SZ") + ".dump.age"
+            modified = self.now if snapshot == self.now - timedelta(hours=2) else snapshot + timedelta(seconds=20)
+            items.append(self.item(name, modified))
+            snapshot += timedelta(minutes=30)
+        with self.assertRaisesRegex(ValueError, "RPO trailing gap exceeded.*7200s"):
+            evaluate_inventory(items, now=self.now, max_gap_hours=1, rpo_window_hours=24)
+
+    def test_rpo_coverage_does_not_count_future_within_skew_as_current_snapshot(self):
+        items = []
+        snapshot = self.now - timedelta(hours=25)
+        while snapshot <= self.now - timedelta(hours=2):
+            name = "binance_publisher_production-" + snapshot.strftime("%Y%m%dT%H%M%SZ") + ".dump.age"
+            items.append(self.item(name, snapshot + timedelta(seconds=20)))
+            snapshot += timedelta(minutes=30)
+        future = self.now + timedelta(minutes=2)
+        future_name = "binance_publisher_production-" + future.strftime("%Y%m%dT%H%M%SZ") + ".dump.age"
+        items.append(self.item(future_name, future))
+        with self.assertRaisesRegex(ValueError, "RPO trailing gap exceeded.*7200s"):
+            evaluate_inventory(items, now=self.now, max_gap_hours=1, rpo_window_hours=24)
+
     def test_rpo_coverage_rejects_historical_gap_even_when_latest_backup_is_fresh(self):
         items = []
         snapshot = self.now - timedelta(hours=25)

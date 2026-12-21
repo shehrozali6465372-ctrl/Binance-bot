@@ -88,6 +88,14 @@ def evaluate_rpo_coverage(
             )
     else:
         largest_gap = 0
+
+    trailing_gap = int((current - coverage[-1][0]).total_seconds())
+    if trailing_gap > max_gap_seconds:
+        raise ValueError(
+            f"backup RPO trailing gap exceeded ({trailing_gap}s > {max_gap_seconds}s) "
+            f"since {coverage[-1][1]}"
+        )
+    largest_gap = max(largest_gap, trailing_gap)
     return {
         "window_hours": window_hours,
         "max_gap_seconds": largest_gap,
