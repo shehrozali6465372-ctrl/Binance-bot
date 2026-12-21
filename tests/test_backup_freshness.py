@@ -13,7 +13,7 @@ class BackupFreshnessTests(unittest.TestCase):
         self.now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
 
     def item(self, name, modified):
-        return {"Name": name, "ModTime": modified.isoformat().replace("+00:00", "Z"), "IsDir": False, "Size": 123, "Hashes": {"SHA-1": hashlib.sha1(name.encode("utf-8")).hexdigest()}}
+        return {"Name": name, "ModTime": modified.isoformat().replace("+00:00", "Z"), "IsDir": False, "Size": 123, "ID": "b2-file-id-" + hashlib.sha1(name.encode("utf-8")).hexdigest(), "Hashes": {"SHA-1": hashlib.sha1(name.encode("utf-8")).hexdigest()}}
 
     def manifest_index_json(self, items):
         records = []
@@ -23,7 +23,7 @@ class BackupFreshnessTests(unittest.TestCase):
                 continue
             stamp = name.split("-", 1)[1].removesuffix(".dump.age")
             snapshot = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
-            records.append({"archive_name": name, "snapshot_at": snapshot.isoformat().replace("+00:00", "Z"), "archive_sha1": item["Hashes"]["SHA-1"], "archive_size_bytes": item["Size"]})
+            records.append({"archive_name": name, "snapshot_at": snapshot.isoformat().replace("+00:00", "Z"), "archive_sha1": item["Hashes"]["SHA-1"], "archive_size_bytes": item["Size"], "archive_file_id": item["ID"]})
         return create_backup_manifest_index(backups=records, updated_at=self.now, database="binance_publisher_production", host="db.example.neon.tech", hmac_key="ab" * 32)
 
     def rpo_kwargs(self, items):
@@ -85,6 +85,13 @@ class BackupFreshnessTests(unittest.TestCase):
         signed_index = self.manifest_index_json(items)
         items[-1] = dict(items[-1], Name="binance_publisher_production-20261206T120100Z.dump.age")
         with self.assertRaisesRegex(ValueError, "references a missing B2 archive"):
+            evaluate_rpo_coverage(items, now=self.now, manifest_index_json=signed_index, manifest_hmac_key="ab" * 32, expected_database="binance_publisher_production", expected_host="db.example.neon.tech")
+
+    def test_rpo_coverage_rejects_reuploaded_large_file_with_forged_matching_sha1_metadata(self):
+        items = self._continuous_items()
+        signed_index = self.manifest_index_json(items)
+        items[-1] = dict(items[-1], ID="attacker-new-file-version-id")
+        with self.assertRaisesRegex(ValueError, "B2 file ID does not match authenticated backup index"):
             evaluate_rpo_coverage(items, now=self.now, manifest_index_json=signed_index, manifest_hmac_key="ab" * 32, expected_database="binance_publisher_production", expected_host="db.example.neon.tech")
 
     def test_rpo_coverage_rejects_candidate_archive_missing_from_signed_index(self):

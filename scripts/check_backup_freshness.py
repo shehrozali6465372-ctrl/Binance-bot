@@ -107,7 +107,9 @@ def evaluate_rpo_coverage(
         archive_sha1 = hashes.get("SHA-1") if isinstance(hashes, dict) else None
         size = item.get("Size")
         if not isinstance(archive_sha1, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", archive_sha1):
-            raise ValueError(f"B2 archive SHA-1 is unavailable for {name}")
+            raise ValueError(f"B2 archive SHA-1 metadata is unavailable for {name}")
+        if not isinstance(item.get("ID"), str) or not item["ID"].strip():
+            raise ValueError(f"B2 immutable file ID is unavailable for {name}")
         if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
             raise ValueError(f"B2 archive size is invalid for {name}")
         verified_snapshot = verify_backup_record_against_b2(
@@ -115,6 +117,7 @@ def evaluate_rpo_coverage(
             archive_name=name,
             archive_sha1=archive_sha1,
             archive_size_bytes=size,
+            archive_file_id=item.get("ID", ""),
         )
         candidates.append({"snapshot": verified_snapshot, "name": name, "modified_at": item.get("ModTime")})
 

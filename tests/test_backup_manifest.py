@@ -21,6 +21,7 @@ class BackupManifestIndexTests(unittest.TestCase):
             "snapshot_at": "2026-12-21T12:00:00Z",
             "archive_sha1": "0123456789abcdef0123456789abcdef01234567",
             "archive_size_bytes": 123456,
+            "archive_file_id": "4_zb2f6f21365e1d29f6c580f18_f10904e5ca06493a1_d20180914_m223119_c002_v0001094_t0002",
         }
 
     def create(self, records=None):
@@ -46,6 +47,7 @@ class BackupManifestIndexTests(unittest.TestCase):
         payload = self.verify()
         self.assertEqual(payload["backups"], [self.record])
         self.assertEqual(payload["database"], self.database)
+        self.assertEqual(payload["schema_version"], 2)
 
     def test_rejects_wrong_hmac_key_and_tampered_timestamp(self):
         with self.assertRaisesRegex(ValueError, "HMAC verification failed"):
@@ -75,6 +77,7 @@ class BackupManifestIndexTests(unittest.TestCase):
                 archive_name="binance_publisher_production-20261221T120100Z.dump.age",
                 archive_sha1=self.record["archive_sha1"],
                 archive_size_bytes=self.record["archive_size_bytes"],
+                archive_file_id="4_zb2f6f21365e1d29f6c580f18_f10904e5ca06493a1_d20180914_m223119_c002_v0001094_t0002",
             )
 
     def test_rejects_changed_b2_object_hash_or_size(self):
@@ -82,11 +85,28 @@ class BackupManifestIndexTests(unittest.TestCase):
             verify_backup_record_against_b2(
                 record=self.record, archive_name=self.record["archive_name"],
                 archive_sha1="f" * 40, archive_size_bytes=self.record["archive_size_bytes"],
+                archive_file_id=self.record["archive_file_id"],
             )
         with self.assertRaisesRegex(ValueError, "archive size does not match"):
             verify_backup_record_against_b2(
                 record=self.record, archive_name=self.record["archive_name"],
                 archive_sha1=self.record["archive_sha1"], archive_size_bytes=1,
+                archive_file_id=self.record["archive_file_id"],
+            )
+
+    def test_rejects_manifest_record_without_b2_immutable_file_id(self):
+        invalid = dict(self.record)
+        invalid.pop("archive_file_id")
+        with self.assertRaisesRegex(ValueError, "invalid shape"):
+            self.create([invalid])
+
+    def test_rejects_reuploaded_large_file_with_forged_matching_sha1_metadata(self):
+        with self.assertRaisesRegex(ValueError, "B2 file ID does not match"):
+            verify_backup_record_against_b2(
+                record=self.record, archive_name=self.record["archive_name"],
+                archive_sha1=self.record["archive_sha1"],
+                archive_size_bytes=self.record["archive_size_bytes"],
+                archive_file_id="4_attacker_uploaded_new_version_with_same_name_and_size",
             )
 
     def test_append_verifies_old_index_and_prunes_expired_history(self):

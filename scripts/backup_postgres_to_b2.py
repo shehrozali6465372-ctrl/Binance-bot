@@ -253,6 +253,24 @@ def _read_manifest_index(remote_dir: str, rclone_env: dict[str, str]) -> str | N
     ).stdout
 
 
+def _read_b2_archive_version(remote_dir: str, filename: str, rclone_env: dict[str, str]) -> dict:
+    """Read the exact current B2 object and its immutable per-version file ID."""
+    result = subprocess.run(
+        ["rclone", "lsjson", remote_dir, "--files-only", "--no-modtime", "--no-mimetype", "--include", filename],
+        check=True, env=rclone_env, capture_output=True, text=True,
+    )
+    try:
+        items = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError("B2 archive listing returned invalid JSON") from exc
+    matches = [item for item in items if isinstance(item, dict) and item.get("Name") == filename]
+    if len(matches) != 1 or not isinstance(matches[0].get("ID"), str) or not matches[0]["ID"].strip():
+        raise ValueError("uploaded B2 archive immutable file ID could not be established")
+    if not isinstance(matches[0].get("Size"), int) or isinstance(matches[0].get("Size"), bool):
+        raise ValueError("uploaded B2 archive size is unavailable")
+    return matches[0]
+
+
 def _b2_archive_metadata(remote_dir: str, filename: str, rclone_env: dict[str, str]) -> dict | None:
     result = subprocess.run(
         ["rclone", "lsjson", remote_dir, "--files-only", "--hash", "--hash-type", "SHA-1", "--include", filename],
@@ -324,6 +342,7 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
                         archive_name=existing_filename,
                         archive_sha1=hashes.get("SHA-1", ""),
                         archive_size_bytes=existing_item.get("Size"),
+                        archive_file_id=existing_item.get("ID", ""),
                     )
                     return BackupRunResult(filename=existing_filename, slot_date=slot_date, uploaded=False)
         # A legacy marker or archive absent from the signed index must never
@@ -353,11 +372,31 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         archive_sha1 = _sha1_file(encrypted_path)
         archive_size = encrypted_path.stat().st_size
         existing_index = _read_manifest_index(remote_dir, rclone_env)
+        subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=rclone_env)
+        # B2 large-file SHA-1 is uploader-supplied metadata, not a server-verified
+        # whole-object digest. Download this newly uploaded object once and hash
+        # the returned bytes. Bind the signed receipt to the immutable B2 version
+        # ID, checking that the version did not change during the read-back.
+        before = _read_b2_archive_version(remote_dir, filename, rclone_env)
+        if before["Size"] != archive_size:
+            raise ValueError("uploaded B2 archive size does not match local encrypted artifact")
+        verified_download_path = tmp_path / (filename + ".b2-readback")
+        subprocess.run(["rclone", "copyto", remote, str(verified_download_path)], check=True, env=rclone_env)
+        downloaded_sha1 = _sha1_file(verified_download_path)
+        downloaded_size = verified_download_path.stat().st_size
+        verified_download_path.unlink(missing_ok=True)
+        if downloaded_sha1 != archive_sha1 or downloaded_size != archive_size:
+            raise ValueError("downloaded B2 archive bytes do not match the locally encrypted artifact")
+        after = _read_b2_archive_version(remote_dir, filename, rclone_env)
+        if after["ID"] != before["ID"] or after["Size"] != archive_size:
+            raise ValueError("B2 archive version changed during independent read-back verification")
+        archive_file_id = before["ID"]
         new_record = {
             "archive_name": filename,
             "snapshot_at": current.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
             "archive_sha1": archive_sha1,
             "archive_size_bytes": archive_size,
+            "archive_file_id": archive_file_id,
         }
         index_contents = append_backup_manifest_index(
             existing_manifest_json=existing_index,
@@ -370,7 +409,6 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         )
         index_path = tmp_path / MANIFEST_INDEX_NAME
         index_path.write_text(index_contents, encoding="utf-8")
-        subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=rclone_env)
         subprocess.run(["rclone", "copyto", str(index_path), f"{remote_dir}/{MANIFEST_INDEX_NAME}"], check=True, env=rclone_env)
         subprocess.run([
             "rclone", "check", str(tmp_path), remote_dir,

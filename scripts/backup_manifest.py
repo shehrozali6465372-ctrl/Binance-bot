@@ -13,7 +13,7 @@ _ARCHIVE_NAME = re.compile(
 )
 _SHA1 = re.compile(r"^[0-9a-f]{40}$")
 _INDEX_KEYS = {"schema_version", "database", "host", "updated_at", "backups"}
-_RECORD_KEYS = {"archive_name", "snapshot_at", "archive_sha1", "archive_size_bytes"}
+_RECORD_KEYS = {"archive_name", "snapshot_at", "archive_sha1", "archive_size_bytes", "archive_file_id"}
 MANIFEST_INDEX_NAME = "backup-rpo-manifest.json"
 
 
@@ -55,6 +55,9 @@ def _validate_record(record: dict[str, Any]) -> datetime:
     size = record.get("archive_size_bytes")
     if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
         raise ValueError("backup archive size must be a positive integer")
+    file_id = record.get("archive_file_id")
+    if not isinstance(file_id, str) or not file_id.strip() or len(file_id) > 200:
+        raise ValueError("backup archive B2 file ID is invalid")
     return snapshot
 
 
@@ -84,7 +87,7 @@ def create_backup_manifest_index(
         seen_names.add(record["archive_name"])
         seen_snapshots.add(snapshot)
     payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "database": database,
         "host": host.lower(),
         "updated_at": updated_at.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -118,7 +121,7 @@ def verify_backup_manifest_index(
     expected = hmac.new(key, _canonical_json(payload), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(signature, expected):
         raise ValueError("backup manifest index HMAC verification failed")
-    if payload.get("schema_version") != 1:
+    if payload.get("schema_version") != 2:
         raise ValueError("backup manifest index schema version is unsupported")
     if payload.get("database") != expected_database:
         raise ValueError("database does not match signed backup manifest index")
@@ -197,11 +200,14 @@ def verify_backup_record_against_b2(
     archive_name: str,
     archive_sha1: str,
     archive_size_bytes: int,
+    archive_file_id: str,
 ) -> datetime:
-    """Bind a signed index record to the actual B2-reported object checksum and size."""
+    """Bind a signed index record to one immutable B2 file version and its metadata."""
     snapshot = _validate_record(record)
     if record.get("archive_name") != archive_name:
         raise ValueError("archive name does not match authenticated backup index")
+    if record.get("archive_file_id") != archive_file_id:
+        raise ValueError("B2 file ID does not match authenticated backup index")
     if record.get("archive_sha1") != archive_sha1.lower():
         raise ValueError("archive SHA-1 does not match authenticated backup index")
     if record.get("archive_size_bytes") != archive_size_bytes:
