@@ -422,7 +422,7 @@ class BackupFreshnessRecoveryTests(unittest.TestCase):
              patch("scripts.check_backup_workflow_health._github_post") as post:
             result = recover_missed_freshness_slot("owner/repo", "token", "https://api.github.com", now=datetime(2026, 12, 13, 8, 10, tzinfo=timezone.utc))
 
-        self.assertEqual(result["state"], "scheduled_run_observed")
+        self.assertEqual(result["state"], "scheduled_run_verified")
         post.assert_not_called()
 
     def test_failed_recovery_run_is_reported_and_not_retried_automatically(self):
@@ -475,7 +475,7 @@ class BackupFreshnessRecoveryTests(unittest.TestCase):
         with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), \
              patch("scripts.check_backup_workflow_health._github_post", side_effect=lambda u,t,p: calls.append(p)):
             result = recover_missed_freshness_slot("owner/repo", "token", "https://api.github.com", now=datetime(2026, 12, 13, 15, 0, tzinfo=timezone.utc))
-        self.assertEqual(result["state"], "scheduled_run_observed")
+        self.assertEqual(result["state"], "scheduled_run_verified")
         self.assertEqual(calls, [])
 
     def test_previous_slot_manual_success_does_not_satisfy_newer_missed_slot(self):
@@ -535,7 +535,7 @@ class BackupMissedDailyRecoveryTests(unittest.TestCase):
         with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), \
              patch("scripts.check_backup_workflow_health._github_post") as post:
             result = recover_missed_daily_backup("owner/repo", "token", "https://api.github.com", now=datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc), enabled=True)
-        self.assertEqual(result["state"], "scheduled_run_observed")
+        self.assertEqual(result["state"], "scheduled_run_verified")
         post.assert_not_called()
 
     def test_late_successful_scheduled_run_prevents_duplicate_recovery_dispatch(self):
@@ -554,7 +554,7 @@ class BackupMissedDailyRecoveryTests(unittest.TestCase):
         with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), \
              patch("scripts.check_backup_workflow_health._github_post") as post:
             result = recover_missed_daily_backup("owner/repo", "token", "https://api.github.com", now=datetime(2026, 12, 15, 21, 0, tzinfo=timezone.utc), enabled=True)
-        self.assertEqual(result["state"], "scheduled_run_observed")
+        self.assertEqual(result["state"], "scheduled_run_verified")
         post.assert_not_called()
 
     def test_existing_tagged_recovery_is_not_dispatched_twice(self):

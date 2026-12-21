@@ -369,6 +369,8 @@ def main() -> int:
         daily_result = next((item for item in results if item["workflow"] == "daily-database-backup.yml"), None)
         if daily_result and daily_state == "recovered":
             daily_result.update(healthy=True, reason=daily_recovery.get("reason", "daily backup recovered"))
+        elif daily_result and daily_state == "scheduled_run_verified":
+            daily_result.update(healthy=True, reason=daily_recovery.get("reason", "scheduled daily backup verified"))
         elif daily_result and daily_state in {"dispatched", "pending", "scheduled_run_observed"}:
             daily_result.update(healthy=False, reason="daily encrypted backup recovery is pending; completion remains unverified")
         elif daily_result and daily_state != "not_due":
@@ -400,6 +402,11 @@ def main() -> int:
                     healthy=False,
                     reason=freshness_result.get("reason", "freshness slot recovered but latest monitor execution is unhealthy"),
                 )
+        elif freshness_result and freshness_state == "scheduled_run_verified":
+            if freshness_result.get("latest_run_healthy", False):
+                freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "scheduled freshness run verified"))
+            else:
+                freshness_result.update(healthy=False, reason=freshness_result.get("reason", "scheduled freshness run verified but latest monitor execution is unhealthy"))
         elif freshness_result and freshness_state in {"dispatched", "pending", "scheduled_run_observed"}:
             freshness_result.update(healthy=False, reason="backup freshness recovery is pending; completion remains unverified")
         elif freshness_result and freshness_state != "not_due":
@@ -432,9 +439,9 @@ def main() -> int:
         item["workflow"] == "hourly-database-backup.yml" for item in results
     ):
         unhealthy.append({"workflow": "hourly-backup-recovery", "reason": "latest encrypted backup could not be verified"})
-    if daily_recovery_enabled and daily_state not in {"not_due", "recovered", "dispatched", "pending"}:
+    if daily_recovery_enabled and daily_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_verified"}:
         unhealthy.append({"workflow": "daily-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
-    if recovery_enabled and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed"}:
+    if recovery_enabled and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed", "scheduled_run_verified"}:
         unhealthy.append({"workflow": "freshness-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
     alert_fallback_enabled = os.environ.get(
         "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED", "false"

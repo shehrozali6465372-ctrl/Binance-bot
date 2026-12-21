@@ -313,7 +313,7 @@ def recover_missed_freshness_slot(
             and latest.get("conclusion") == "success"
             and latest_age <= max_age
         ):
-            state = "recovered" if latest in recovery_runs or latest.get("event") == "workflow_dispatch" else "scheduled_run_observed"
+            state = "recovered" if latest in recovery_runs or latest.get("event") == "workflow_dispatch" else "scheduled_run_verified"
             return {
                 "state": state,
                 "slot": slot_text,
@@ -638,7 +638,7 @@ def recover_missed_daily_backup(
         if status != "completed":
             return {"state": "scheduled_run_observed", "slot": slot_text, "reason": f"a scheduled encrypted backup run is still active ({status}/{conclusion or 'in-flight'})", "url": str(latest_scheduled.get("html_url") or "")}
         if conclusion == "success" and _hourly_backup_job_succeeded(latest_scheduled, token):
-            return {"state": "scheduled_run_observed", "slot": slot_text, "reason": "the scheduled encrypted backup job completed successfully", "url": str(latest_scheduled.get("html_url") or "")}
+            return {"state": "scheduled_run_verified", "slot": slot_text, "reason": "the scheduled encrypted backup job completed successfully", "url": str(latest_scheduled.get("html_url") or "")}
 
     recovery_runs = runs_for_event("workflow_dispatch")
     recovery_title = f"Encrypted PostgreSQL backup recovery [{slot_text}]"

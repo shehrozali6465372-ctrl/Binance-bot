@@ -269,6 +269,23 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
             self.assertEqual(main(), 1)
 
 
+class VerifiedScheduledRecoveryMustRemainHealthyTests(unittest.TestCase):
+    def test_verified_scheduled_daily_backup_preserves_healthy_result(self):
+        from scripts.independent_backup_watchdog import main
+        healthy = [{"workflow": "daily-database-backup.yml", "healthy": True, "reason": "scheduled backup success", "checked_slots": 1}]
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token", "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "false", "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "true"}, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch("scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due"}), patch("scripts.independent_backup_watchdog.recover_missed_daily_backup", return_value={"state": "scheduled_run_verified", "reason": "the scheduled encrypted backup job completed successfully"}):
+            self.assertEqual(main(), 0)
+
+    def test_verified_scheduled_freshness_run_preserves_healthy_result(self):
+        from scripts.independent_backup_watchdog import main
+        healthy = [
+            {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 1},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "latest_run_healthy": True, "reason": "scheduled monitor success", "checked_slots": 1},
+        ]
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token", "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "true", "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false"}, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch("scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due"}), patch("scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "scheduled_run_verified", "reason": "the latest freshness monitor run completed successfully"}):
+            self.assertEqual(main(), 0)
+
+
 class IndependentBackupRecoveryCoverageTests(unittest.TestCase):
     def test_render_watchdog_runs_daily_and_freshness_recovery_when_owner_enabled(self):
         from scripts.independent_backup_watchdog import main
