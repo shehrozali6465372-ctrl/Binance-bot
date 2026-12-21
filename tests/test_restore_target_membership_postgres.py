@@ -89,7 +89,7 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
         baseline = self.probe()
         self.assertEqual(baseline[2], "0")
         self.assertEqual(baseline[10], "true")
-        with self.psycopg.connect(self.dsn, autocommit=True) as admin:
+        with self.psycopg.connect(self.target_dsn, autocommit=True) as admin:
             admin.execute(self.sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public GRANT SELECT ON TABLES TO {}").format(
                 self.sql.Identifier(self.owner_role), self.sql.Identifier(self.unexpected_role)
             ))
@@ -98,7 +98,7 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
             self.assertEqual(result[2], "0")
             self.assertEqual(result[10], "false")
         finally:
-            with self.psycopg.connect(self.dsn, autocommit=True) as admin:
+            with self.psycopg.connect(self.target_dsn, autocommit=True) as admin:
                 admin.execute(self.sql.SQL("ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA public REVOKE SELECT ON TABLES FROM {}").format(
                     self.sql.Identifier(self.owner_role), self.sql.Identifier(self.unexpected_role)
                 ))
@@ -129,6 +129,26 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
             self.assertTrue(large_object_write["data_write"])
         with self.psycopg.connect(self.backup_target_dsn, autocommit=True) as admin:
             admin.execute("SELECT lo_unlink(%s)", (lo_oid,))
+
+    def test_all_role_database_settings_make_restore_target_nonempty(self):
+        with self.psycopg.connect(self.target_dsn, autocommit=True) as admin:
+            admin.execute("ALTER ROLE ALL SET work_mem = '16MB'")
+        try:
+            result = self.probe()
+            self.assertEqual(result[10], "false")
+        finally:
+            with self.psycopg.connect(self.target_dsn, autocommit=True) as admin:
+                admin.execute("ALTER ROLE ALL RESET work_mem")
+
+    def test_text_search_configuration_makes_restore_target_nonempty(self):
+        with self.psycopg.connect(self.target_dsn, autocommit=True) as admin:
+            admin.execute("CREATE TEXT SEARCH CONFIGURATION public.restore_probe_cfg (PARSER = pg_catalog.default)")
+        try:
+            result = self.probe()
+            self.assertEqual(result[10], "false")
+        finally:
+            with self.psycopg.connect(self.target_dsn, autocommit=True) as admin:
+                admin.execute("DROP TEXT SEARCH CONFIGURATION IF EXISTS public.restore_probe_cfg")
 
 
 if __name__ == "__main__":

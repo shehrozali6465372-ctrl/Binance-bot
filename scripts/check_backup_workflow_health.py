@@ -186,12 +186,30 @@ def evaluate_expected_slots(
     return {"healthy": True, "reason": "all due freshness-monitor slots have successful runs", "url": "", "checked_slots": checked}
 
 
+
+def _normalize_github_token(token: str) -> str:
+    """Accept either a raw GitHub token or a value prefixed with Bearer.
+
+    Render secrets are commonly stored as the raw token. Some operators paste
+    the complete Authorization value instead; blindly adding another Bearer
+    prefix makes a valid token fail authentication with HTTP 401.
+    """
+    normalized = token.strip()
+    if normalized[:7].lower() == "bearer ":
+        normalized = normalized[7:].strip()
+    if len(normalized) >= 2 and normalized[0] == normalized[-1] and normalized[0] in {"\'", '"'}:
+        normalized = normalized[1:-1].strip()
+    if not normalized or any(character.isspace() for character in normalized):
+        raise ValueError("GitHub token is empty or contains internal whitespace")
+    return normalized
+
+
 def _github_get(url: str, token: str) -> dict[str, Any]:
     request = urllib.request.Request(
         url,
         headers={
             "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
+            "Authorization": f"Bearer {_normalize_github_token(token)}",
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
@@ -208,7 +226,7 @@ def _github_post(url: str, token: str, payload: dict[str, Any]) -> None:
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
+            "Authorization": f"Bearer {_normalize_github_token(token)}",
             "X-GitHub-Api-Version": "2022-11-28",
             "Content-Type": "application/json",
         },
@@ -313,7 +331,7 @@ def recover_missed_freshness_slot(
             and latest.get("conclusion") == "success"
             and latest_age <= max_age
         ):
-            state = "recovered" if latest in recovery_runs or latest.get("event") == "workflow_dispatch" else "scheduled_run_observed"
+            state = "recovered" if latest in recovery_runs or latest.get("event") == "workflow_dispatch" else "scheduled_run_verified"
             return {
                 "state": state,
                 "slot": slot_text,
@@ -540,6 +558,15 @@ def recover_missed_hourly_backup(
         }
 
     if current >= next_slot:
+        next_slot_grace_deadline = next_slot + grace
+        if current < next_slot_grace_deadline:
+            return {
+                "state": "pending",
+                "slot": slot.isoformat(),
+                "next_slot": next_slot.isoformat(),
+                "retry_after": next_slot_grace_deadline.isoformat(),
+                "reason": "previous hourly slot is closed; waiting for the current slot grace deadline before deciding recovery",
+            }
         return {
             "state": "failed",
             "slot": slot.isoformat(),
@@ -596,8 +623,6 @@ def recover_missed_daily_backup(
     slot = max(due_slots)
 
     slot_text = slot.isoformat().replace("+00:00", "Z")
-    if not enabled:
-        return {"state": "approval_required", "slot": slot_text, "reason": "automatic production backup recovery is disabled pending explicit owner authorization"}
     root = api_url.rstrip("/")
     workflows_payload = _github_get(
         f"{root}/repos/{repository}/actions/workflows?per_page=100", token
@@ -638,7 +663,7 @@ def recover_missed_daily_backup(
         if status != "completed":
             return {"state": "scheduled_run_observed", "slot": slot_text, "reason": f"a scheduled encrypted backup run is still active ({status}/{conclusion or 'in-flight'})", "url": str(latest_scheduled.get("html_url") or "")}
         if conclusion == "success" and _hourly_backup_job_succeeded(latest_scheduled, token):
-            return {"state": "scheduled_run_observed", "slot": slot_text, "reason": "the scheduled encrypted backup job completed successfully", "url": str(latest_scheduled.get("html_url") or "")}
+            return {"state": "scheduled_run_verified", "slot": slot_text, "reason": "the scheduled encrypted backup job completed successfully", "url": str(latest_scheduled.get("html_url") or "")}
 
     recovery_runs = runs_for_event("workflow_dispatch")
     recovery_title = f"Encrypted PostgreSQL backup recovery [{slot_text}]"
@@ -662,6 +687,9 @@ def recover_missed_daily_backup(
             state = "failed"
             reason = f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}"
         return {"state": state, "slot": slot_text, "reason": reason, "url": str(existing.get("html_url") or "")}
+
+    if not enabled:
+        return {"state": "approval_required", "slot": slot_text, "reason": "automatic production backup recovery is disabled pending explicit owner authorization"}
 
     dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
     payload = {"ref": "main", "inputs": {"recovery_run": True, "recovery_slot_utc": slot_text}}
@@ -1023,9 +1051,16 @@ def collect_render_media_health(
         events.extend(_unwrap_render_items(event_payload, "events"))
         if len(page_items) < 100:
             break
-        # Render's list-events API returns the continuation cursor on the
-        # response envelope, not on the individual event records.
+        # Render's documented List Events response is an array of wrappers:
+        # {"event": {...}, "cursor": "..."}. _render_get normalizes a raw
+        # array into `items`, so the continuation cursor belongs to the last
+        # item rather than the response envelope. Keep envelope support for
+        # older adapters/tests, but prefer the API's per-item cursor.
         cursor = event_payload.get("cursor")
+        if page_items and isinstance(page_items[-1], dict):
+            item_cursor = page_items[-1].get("cursor")
+            if isinstance(item_cursor, str) and item_cursor.strip():
+                cursor = item_cursor
         if not isinstance(cursor, str) or not cursor.strip() or cursor in seen_event_cursors:
             raise ValueError("Render Cron event pagination cursor is missing or repeated")
         seen_event_cursors.add(cursor)

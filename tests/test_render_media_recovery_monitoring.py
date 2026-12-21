@@ -150,6 +150,45 @@ class RenderCronEventPaginationTests(unittest.TestCase):
         self.assertFalse(result["healthy"])
 
 
+    def test_render_health_collection_uses_cursor_from_last_event_wrapper(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        calls = []
+        first_page = [
+            {
+                "event": {"timestamp": f"2026-12-09T15:{index % 60:02d}:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}},
+                "cursor": f"cursor-{index}",
+            }
+            for index in range(100)
+        ]
+        second_page = [{
+            "event": {"timestamp": "2026-12-09T15:59:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}},
+            "cursor": "cursor-100",
+        }]
+
+        def fake_get(url, token):
+            calls.append(url)
+            if "/events?" in url:
+                if "cursor=cursor-99" in url:
+                    return {"items": second_page}
+                return {"items": first_page}
+            if "/logs?" in url:
+                return {"logs": []}
+            raise AssertionError(f"unexpected Render URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
+            result = collect_render_media_health(
+                "crn-example", "render-token", "https://api.render.com/v1", owner_id="tea-example",
+                now=datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc), window_hours=24,
+            )
+
+        event_calls = [url for url in calls if "/events?" in url]
+        self.assertEqual(len(event_calls), 2)
+        self.assertIn("cursor=cursor-99", event_calls[1])
+        self.assertEqual(result["event_summary"]["completed_count"], 101)
+        self.assertTrue(result["event_summary"]["healthy"])
+
     def test_full_render_event_page_without_cursor_fails_closed(self):
         from unittest.mock import patch
         from scripts.check_backup_workflow_health import collect_render_media_health

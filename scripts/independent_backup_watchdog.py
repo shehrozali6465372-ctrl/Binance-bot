@@ -7,7 +7,9 @@ connection used by the backup workflow remains read-only.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -53,6 +55,38 @@ def _safe_http_status(exc: Exception) -> int | None:
     """Expose only a bounded HTTP status for diagnosis; never log request URLs."""
     status = getattr(exc, "code", None)
     return status if isinstance(status, int) and 100 <= status <= 599 else None
+
+
+def _safe_http_error_diagnostics(exc: Exception) -> dict[str, str | None]:
+    """Extract only GitHub's bounded error message and request ID.
+
+    Never log the response body, URL, authorization header, or arbitrary
+    response fields. This gives operators actionable 401/403 diagnostics
+    without disclosing credentials or endpoint details.
+    """
+    message: str | None = None
+    request_id: str | None = None
+    headers = getattr(exc, "headers", None)
+    if headers is not None:
+        candidate_id = headers.get("X-GitHub-Request-Id")
+        if isinstance(candidate_id, str):
+            request_id = candidate_id[:80]
+    try:
+        raw_body = exc.read(4096)
+        payload = json.loads(raw_body.decode("utf-8", errors="replace"))
+        candidate = payload.get("message") if isinstance(payload, dict) else None
+        if isinstance(candidate, str):
+            candidate = re.sub(r"[\x00-\x1f\x7f]+", " ", candidate)
+            candidate = re.sub(
+                r"(?:github_pat_[A-Za-z0-9_]{10,}|gh[pousr]_[A-Za-z0-9_]{10,})",
+                "[REDACTED]",
+                candidate,
+            )
+            message = candidate[:160].strip() or None
+    except Exception:
+        pass
+    return {"message": message, "request_id": request_id}
+
 
 
 def collect_watchdog_health(
@@ -153,11 +187,69 @@ def collect_watchdog_health(
                         recent_daily_runs.append(item)
                         if item.get("event") == "schedule":
                             recent_scheduled_daily_runs.append(item)
+            # Hourly and daily workflows upload the same verified encrypted
+            # PostgreSQL archive format to the same private B2 prefix. A
+            # successful hourly backup after the daily slot therefore covers
+            # the daily data-protection requirement even when GitHub delays or
+            # drops the separate daily schedule. Keep native daily schedule
+            # coverage separate so this never hides a missed daily trigger.
+            hourly_workflow = by_name.get("hourly-database-backup.yml")
+            hourly_runs_seen = 0
+            if hourly_workflow and hourly_workflow.get("state") == "active":
+                hourly_workflow_id = hourly_workflow.get("id")
+                if isinstance(hourly_workflow_id, int) and hourly_workflow_id > 0:
+                    hourly_encoded_id = urllib.parse.quote(str(hourly_workflow_id), safe="")
+                    hourly_payload = _github_get(
+                        f"{root}/repos/{repository}/actions/workflows/{hourly_encoded_id}/runs"
+                        "?branch=main&per_page=100",
+                        token,
+                    )
+                    hourly_runs = hourly_payload.get("workflow_runs")
+                    if not isinstance(hourly_runs, list) or any(not isinstance(item, dict) for item in hourly_runs):
+                        raise ValueError("hourly backup workflow returned invalid run history")
+                    hourly_runs_seen = len(hourly_runs)
+                    daily_schedule = SCHEDULES["daily-database-backup.yml"]
+                    daily_hour, daily_minute = daily_schedule["slots"][0]
+                    daily_grace = timedelta(hours=daily_schedule["grace_hours"])
+                    daily_enforcement_start = daily_schedule["enforcement_start_utc"].astimezone(timezone.utc)
+                    for day_offset in (1, 0):
+                        slot_day = (current - timedelta(days=day_offset)).date()
+                        expected_daily_slot = datetime(
+                            slot_day.year, slot_day.month, slot_day.day,
+                            daily_hour, daily_minute, tzinfo=timezone.utc,
+                        )
+                        if (
+                            expected_daily_slot < current - timedelta(hours=24)
+                            or expected_daily_slot < daily_enforcement_start
+                            or current < expected_daily_slot + daily_grace
+                        ):
+                            continue
+                        next_daily_slot = expected_daily_slot + timedelta(days=1)
+                        candidates = [
+                            item for item in hourly_runs
+                            if item.get("event") in {"schedule", "workflow_dispatch"}
+                            and isinstance(item.get("created_at"), str)
+                            and item.get("status") == "completed"
+                            and item.get("conclusion") == "success"
+                            and expected_daily_slot <= _timestamp(item["created_at"]) < next_daily_slot
+                        ]
+                        if not candidates:
+                            continue
+                        latest_candidate = max(candidates, key=lambda item: _timestamp(item["created_at"]))
+                        if _hourly_backup_job_succeeded(latest_candidate, token):
+                            recent_daily_runs.append(latest_candidate)
+                            print(
+                                "DAILY_BACKUP_HOURLY_COVERAGE_CHECK "
+                                f"run_id={latest_candidate.get('id', 'unknown')} "
+                                f"created_at={latest_candidate['created_at']} verified=true"
+                            )
+
             slot_runs = recent_daily_runs
             scheduled_slot_runs = recent_scheduled_daily_runs
             print(
                 "DAILY_BACKUP_SLOT_AUDIT "
-                f"runs_seen={len(runs)} candidates_24h={len(slot_runs)}"
+                f"runs_seen={len(runs)} hourly_runs_seen={hourly_runs_seen} "
+                f"candidates_24h={len(slot_runs)}"
             )
         slot_result = None
         if filename in SCHEDULES:
@@ -313,7 +405,16 @@ def main() -> int:
         results = collect_watchdog_health(repository, token, api_url)
     except Exception as exc:
         status = _safe_http_status(exc)
-        suffix = f" http_status={status}" if status is not None else ""
+        details = _safe_http_error_diagnostics(exc)
+        fields = []
+        if status is not None:
+            fields.append(f"http_status={status}")
+        if details["message"]:
+            safe_message = re.sub(r"[^A-Za-z0-9_.-]+", "_", details["message"]).strip("_")
+            fields.append(f"github_error={safe_message[:160]}")
+        if details["request_id"]:
+            fields.append(f"github_request_id={details['request_id']}")
+        suffix = (" " + " ".join(fields)) if fields else ""
         print(f"INDEPENDENT_BACKUP_WATCHDOG=ERROR error_type={type(exc).__name__}{suffix}")
         return 2
 
@@ -366,10 +467,15 @@ def main() -> int:
             f"BACKUP_DAILY_RECOVERY={daily_state.upper()} "
             f"slot={daily_recovery.get('slot', '')} reason={daily_recovery.get('reason', '')}"
         )
-        if daily_state == "recovered":
-            daily_result = next((item for item in results if item["workflow"] == "daily-database-backup.yml"), None)
-            if daily_result:
-                daily_result.update(healthy=True, reason=daily_recovery.get("reason", "daily backup recovered"))
+        daily_result = next((item for item in results if item["workflow"] == "daily-database-backup.yml"), None)
+        if daily_result and daily_state == "recovered":
+            daily_result.update(healthy=True, reason=daily_recovery.get("reason", "daily backup recovered"))
+        elif daily_result and daily_state == "scheduled_run_verified":
+            daily_result.update(healthy=True, reason=daily_recovery.get("reason", "scheduled daily backup verified"))
+        elif daily_result and daily_state in {"dispatched", "pending", "scheduled_run_observed"}:
+            daily_result.update(healthy=False, reason="daily encrypted backup recovery is pending; completion remains unverified")
+        elif daily_result and daily_state != "not_due":
+            daily_result.update(healthy=False, reason=daily_recovery.get("reason", "daily backup recovery is not verified"))
     else:
         print("BACKUP_DAILY_RECOVERY=DISABLED reason=dedicated_owner_flag_not_enabled")
 
@@ -385,13 +491,27 @@ def main() -> int:
             f"BACKUP_FRESHNESS_RECOVERY={freshness_state.upper()} "
             f"slot={freshness_recovery.get('slot', '')} reason={freshness_recovery.get('reason', '')}"
         )
-        if freshness_state == "recovered":
-            freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
-            if freshness_result and freshness_result.get("latest_run_healthy", False):
+        freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
+        if freshness_result and freshness_state == "recovered":
+            if freshness_result.get("latest_run_healthy", False):
                 # A recovery for an older slot cannot override a stale latest
                 # monitor run; only clear slot-coverage alerts when the latest
                 # monitor execution itself remains inside its freshness SLO.
                 freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "freshness slot recovered"))
+            else:
+                freshness_result.update(
+                    healthy=False,
+                    reason=freshness_result.get("reason", "freshness slot recovered but latest monitor execution is unhealthy"),
+                )
+        elif freshness_result and freshness_state == "scheduled_run_verified":
+            if freshness_result.get("latest_run_healthy", False):
+                freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "scheduled freshness run verified"))
+            else:
+                freshness_result.update(healthy=False, reason=freshness_result.get("reason", "scheduled freshness run verified but latest monitor execution is unhealthy"))
+        elif freshness_result and freshness_state in {"dispatched", "pending", "scheduled_run_observed"}:
+            freshness_result.update(healthy=False, reason="backup freshness recovery is pending; completion remains unverified")
+        elif freshness_result and freshness_state != "not_due":
+            freshness_result.update(healthy=False, reason=freshness_recovery.get("reason", "backup freshness recovery is not verified"))
 
     unhealthy = []
     for result in results:
@@ -420,9 +540,9 @@ def main() -> int:
         item["workflow"] == "hourly-database-backup.yml" for item in results
     ):
         unhealthy.append({"workflow": "hourly-backup-recovery", "reason": "latest encrypted backup could not be verified"})
-    if daily_recovery_enabled and daily_state not in {"not_due", "recovered", "dispatched", "pending"}:
+    if daily_recovery_enabled and daily_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_verified"}:
         unhealthy.append({"workflow": "daily-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
-    if recovery_enabled and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed"}:
+    if recovery_enabled and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed", "scheduled_run_verified"}:
         unhealthy.append({"workflow": "freshness-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
     alert_fallback_enabled = os.environ.get(
         "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED", "false"

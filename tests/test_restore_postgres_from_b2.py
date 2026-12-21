@@ -84,7 +84,10 @@ class RestoreConfigTests(unittest.TestCase):
         query = restore_target_check_sql()
         self.assertIn("s.subdbid = (SELECT oid FROM pg_database WHERE datname=current_database())", query)
         self.assertIn("s.setdatabase = 0", query)
-        self.assertIn("s.setrole = (SELECT oid FROM pg_roles WHERE rolname=current_user)", query)
+        self.assertIn("s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname=current_user))", query)
+        self.assertIn("s.setrole IN (0,", query)
+        for catalog in ("pg_ts_config", "pg_ts_dict", "pg_ts_parser", "pg_ts_template", "pg_statistic_ext"):
+            self.assertIn(catalog, query)
         self.assertIn("n.nspname NOT LIKE 'pg_temp%'", query)
         self.assertIn("n.nspname NOT LIKE 'pg_toast%'", query)
 

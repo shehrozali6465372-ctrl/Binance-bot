@@ -125,6 +125,11 @@ def restore_target_check_sql() -> str:
         "AND NOT EXISTS (SELECT 1 FROM pg_opclass c JOIN pg_namespace n ON n.oid=c.opcnamespace WHERE n.nspname='public') "
         "AND NOT EXISTS (SELECT 1 FROM pg_opfamily f JOIN pg_namespace n ON n.oid=f.opfnamespace WHERE n.nspname='public') "
         "AND NOT EXISTS (SELECT 1 FROM pg_conversion c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_ts_config c JOIN pg_namespace n ON n.oid=c.cfgnamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_ts_dict d JOIN pg_namespace n ON n.oid=d.dictnamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_ts_parser p JOIN pg_namespace n ON n.oid=p.prsnamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_ts_template t JOIN pg_namespace n ON n.oid=t.tmplnamespace WHERE n.nspname='public') "
+        "AND NOT EXISTS (SELECT 1 FROM pg_statistic_ext x JOIN pg_namespace n ON n.oid=x.stxnamespace WHERE n.nspname='public') "
         "AND NOT EXISTS (SELECT 1 FROM pg_extension e WHERE e.extname <> 'plpgsql') "
         "AND NOT EXISTS (SELECT 1 FROM pg_event_trigger) "
         "AND NOT EXISTS (SELECT 1 FROM pg_publication) "
@@ -135,7 +140,7 @@ def restore_target_check_sql() -> str:
         "AND NOT EXISTS (SELECT 1 FROM pg_default_acl) "
         "AND NOT EXISTS (SELECT 1 FROM pg_db_role_setting s "
         "WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname=current_database()) "
-        "OR (s.setdatabase = 0 AND s.setrole = (SELECT oid FROM pg_roles WHERE rolname=current_user))))::text "
+        "OR (s.setdatabase = 0 AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname=current_user)))))::text "
         "FROM pg_roles r WHERE r.rolname=current_user;"
     )
 
