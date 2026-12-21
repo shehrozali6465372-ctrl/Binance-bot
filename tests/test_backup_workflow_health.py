@@ -986,7 +986,7 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
         self.assertEqual(result["state"], "not_due")
         dispatch.assert_not_called()
 
-    def test_hourly_recovery_waits_until_next_slot_grace_expires_before_recovering_old_miss(self):
+    def test_hourly_recovery_waits_pending_until_next_slot_grace_expires(self):
         from datetime import datetime, timezone
         from unittest.mock import patch
         from scripts.check_backup_workflow_health import recover_missed_hourly_backup
@@ -1018,7 +1018,10 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
                 "org/repo", "token", "https://api.github.com", enabled=True, now=now
             )
 
-        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["state"], "pending")
+        self.assertEqual(result["slot"], "2026-12-18T02:07:00+00:00")
+        self.assertEqual(result["next_slot"], "2026-12-18T02:37:00+00:00")
+        self.assertEqual(result["retry_after"], "2026-12-18T02:57:00+00:00")
         dispatch.assert_not_called()
 
     def test_hourly_recovery_dispatches_for_latest_slot_after_its_grace_expires(self):

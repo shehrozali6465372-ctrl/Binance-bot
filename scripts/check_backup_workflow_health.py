@@ -540,6 +540,15 @@ def recover_missed_hourly_backup(
         }
 
     if current >= next_slot:
+        next_slot_grace_deadline = next_slot + grace
+        if current < next_slot_grace_deadline:
+            return {
+                "state": "pending",
+                "slot": slot.isoformat(),
+                "next_slot": next_slot.isoformat(),
+                "retry_after": next_slot_grace_deadline.isoformat(),
+                "reason": "previous hourly slot is closed; waiting for the current slot grace deadline before deciding recovery",
+            }
         return {
             "state": "failed",
             "slot": slot.isoformat(),
