@@ -558,6 +558,15 @@ def recover_missed_hourly_backup(
         }
 
     if current >= next_slot:
+        next_slot_grace_deadline = next_slot + grace
+        if current < next_slot_grace_deadline:
+            return {
+                "state": "pending",
+                "slot": slot.isoformat(),
+                "next_slot": next_slot.isoformat(),
+                "retry_after": next_slot_grace_deadline.isoformat(),
+                "reason": "previous hourly slot is closed; waiting for the current slot grace deadline before deciding recovery",
+            }
         return {
             "state": "failed",
             "slot": slot.isoformat(),
@@ -614,8 +623,6 @@ def recover_missed_daily_backup(
     slot = max(due_slots)
 
     slot_text = slot.isoformat().replace("+00:00", "Z")
-    if not enabled:
-        return {"state": "approval_required", "slot": slot_text, "reason": "automatic production backup recovery is disabled pending explicit owner authorization"}
     root = api_url.rstrip("/")
     workflows_payload = _github_get(
         f"{root}/repos/{repository}/actions/workflows?per_page=100", token
@@ -680,6 +687,9 @@ def recover_missed_daily_backup(
             state = "failed"
             reason = f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}"
         return {"state": state, "slot": slot_text, "reason": reason, "url": str(existing.get("html_url") or "")}
+
+    if not enabled:
+        return {"state": "approval_required", "slot": slot_text, "reason": "automatic production backup recovery is disabled pending explicit owner authorization"}
 
     dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
     payload = {"ref": "main", "inputs": {"recovery_run": True, "recovery_slot_utc": slot_text}}

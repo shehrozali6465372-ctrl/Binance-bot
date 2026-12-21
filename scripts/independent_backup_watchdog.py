@@ -186,11 +186,69 @@ def collect_watchdog_health(
                         recent_daily_runs.append(item)
                         if item.get("event") == "schedule":
                             recent_scheduled_daily_runs.append(item)
+            # Hourly and daily workflows upload the same verified encrypted
+            # PostgreSQL archive format to the same private B2 prefix. A
+            # successful hourly backup after the daily slot therefore covers
+            # the daily data-protection requirement even when GitHub delays or
+            # drops the separate daily schedule. Keep native daily schedule
+            # coverage separate so this never hides a missed daily trigger.
+            hourly_workflow = by_name.get("hourly-database-backup.yml")
+            hourly_runs_seen = 0
+            if hourly_workflow and hourly_workflow.get("state") == "active":
+                hourly_workflow_id = hourly_workflow.get("id")
+                if isinstance(hourly_workflow_id, int) and hourly_workflow_id > 0:
+                    hourly_encoded_id = urllib.parse.quote(str(hourly_workflow_id), safe="")
+                    hourly_payload = _github_get(
+                        f"{root}/repos/{repository}/actions/workflows/{hourly_encoded_id}/runs"
+                        "?branch=main&per_page=100",
+                        token,
+                    )
+                    hourly_runs = hourly_payload.get("workflow_runs")
+                    if not isinstance(hourly_runs, list) or any(not isinstance(item, dict) for item in hourly_runs):
+                        raise ValueError("hourly backup workflow returned invalid run history")
+                    hourly_runs_seen = len(hourly_runs)
+                    daily_schedule = SCHEDULES["daily-database-backup.yml"]
+                    daily_hour, daily_minute = daily_schedule["slots"][0]
+                    daily_grace = timedelta(hours=daily_schedule["grace_hours"])
+                    daily_enforcement_start = daily_schedule["enforcement_start_utc"].astimezone(timezone.utc)
+                    for day_offset in (1, 0):
+                        slot_day = (current - timedelta(days=day_offset)).date()
+                        expected_daily_slot = datetime(
+                            slot_day.year, slot_day.month, slot_day.day,
+                            daily_hour, daily_minute, tzinfo=timezone.utc,
+                        )
+                        if (
+                            expected_daily_slot < current - timedelta(hours=24)
+                            or expected_daily_slot < daily_enforcement_start
+                            or current < expected_daily_slot + daily_grace
+                        ):
+                            continue
+                        next_daily_slot = expected_daily_slot + timedelta(days=1)
+                        candidates = [
+                            item for item in hourly_runs
+                            if item.get("event") in {"schedule", "workflow_dispatch"}
+                            and isinstance(item.get("created_at"), str)
+                            and item.get("status") == "completed"
+                            and item.get("conclusion") == "success"
+                            and expected_daily_slot <= _timestamp(item["created_at"]) < next_daily_slot
+                        ]
+                        if not candidates:
+                            continue
+                        latest_candidate = max(candidates, key=lambda item: _timestamp(item["created_at"]))
+                        if _hourly_backup_job_succeeded(latest_candidate, token):
+                            recent_daily_runs.append(latest_candidate)
+                            print(
+                                "DAILY_BACKUP_HOURLY_COVERAGE_CHECK "
+                                f"run_id={latest_candidate.get('id', 'unknown')} "
+                                f"created_at={latest_candidate['created_at']} verified=true"
+                            )
+
             slot_runs = recent_daily_runs
             scheduled_slot_runs = recent_scheduled_daily_runs
             print(
                 "DAILY_BACKUP_SLOT_AUDIT "
-                f"runs_seen={len(runs)} candidates_24h={len(slot_runs)}"
+                f"runs_seen={len(runs)} hourly_runs_seen={hourly_runs_seen} "
+                f"candidates_24h={len(slot_runs)}"
             )
         slot_result = None
         if filename in SCHEDULES:
