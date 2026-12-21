@@ -12,6 +12,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 EXPECTED_DATABASE = "binance_publisher_production"
 EXPECTED_HOST = "ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech"
+# Only database-owner identities explicitly used by the checked-in Neon
+# bootstrap and production role-handoff paths are trusted. Never trust the
+# database owner merely because pg_database reports it as owner.
+APPROVED_DATABASE_OWNER_ROLES = frozenset({"neondb_owner", "binance_publisher_owner"})
 EXPECTED_ROLE_BY_SECRET = {
     "POSTGRES_DSN": "binance_publisher_app",
     "ANNOUNCEMENT_DATABASE_URL": "binance_announcement_importer_prod",
@@ -490,6 +494,8 @@ def migration_membership_violations(
     if not isinstance(database_owner, str) or not database_owner.strip():
         return ["database owner identity is missing"]
     violations = []
+    if database_owner not in APPROVED_DATABASE_OWNER_ROLES:
+        violations.append("database owner is not approved by the production role allowlist")
     login_rows = []
     owner_rows = []
     for row in rows:

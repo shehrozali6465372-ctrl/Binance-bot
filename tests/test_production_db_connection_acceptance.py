@@ -649,6 +649,30 @@ class MigrationRoleGrantorAuditTests(unittest.TestCase):
         violations = migration_membership_violations(rows, database_owner="binance_publisher_owner")
         self.assertTrue(any("database owner migrator membership unexpectedly inherits" in item for item in violations))
 
+    def test_rejects_unapproved_database_owner_even_with_bootstrap_shaped_memberships(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "attacker_controlled_owner",
+            "grantor": "cloud_admin",
+            "admin_option": True, "inherit_option": False, "set_option": False,
+        }, {
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "attacker_controlled_owner",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }]
+        violations = migration_membership_violations(
+            rows, database_owner="attacker_controlled_owner"
+        )
+        self.assertTrue(any("database owner is not approved" in item for item in violations))
+
+    def test_production_database_owner_allowlist_contains_only_checked_in_owner_identities(self):
+        from scripts.production_db_connection_acceptance import APPROVED_DATABASE_OWNER_ROLES
+        self.assertEqual(
+            APPROVED_DATABASE_OWNER_ROLES,
+            frozenset({"neondb_owner", "binance_publisher_owner"}),
+        )
+
     def test_migration_membership_audit_queries_actual_database_owner(self):
         from scripts.production_db_connection_acceptance import database_owner_query
         query = " ".join(database_owner_query().split())
