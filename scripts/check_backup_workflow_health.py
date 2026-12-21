@@ -605,8 +605,6 @@ def recover_missed_daily_backup(
     slot = max(due_slots)
 
     slot_text = slot.isoformat().replace("+00:00", "Z")
-    if not enabled:
-        return {"state": "approval_required", "slot": slot_text, "reason": "automatic production backup recovery is disabled pending explicit owner authorization"}
     root = api_url.rstrip("/")
     workflows_payload = _github_get(
         f"{root}/repos/{repository}/actions/workflows?per_page=100", token
@@ -671,6 +669,9 @@ def recover_missed_daily_backup(
             state = "failed"
             reason = f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}"
         return {"state": state, "slot": slot_text, "reason": reason, "url": str(existing.get("html_url") or "")}
+
+    if not enabled:
+        return {"state": "approval_required", "slot": slot_text, "reason": "automatic production backup recovery is disabled pending explicit owner authorization"}
 
     dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
     payload = {"ref": "main", "inputs": {"recovery_run": True, "recovery_slot_utc": slot_text}}

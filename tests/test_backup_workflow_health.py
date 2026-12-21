@@ -591,14 +591,45 @@ class BackupMissedDailyRecoveryTests(unittest.TestCase):
         self.assertEqual(result["slot"], "2026-12-15T03:30:00Z")
         self.assertEqual(calls[0]["inputs"]["recovery_run"], True)
 
+    def test_successful_late_scheduled_backup_is_verified_even_when_recovery_is_disabled(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_daily_backup
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [{"id": 441503108, "path": ".github/workflows/daily-database-backup.yml", "state": "active"}]}
+            if "event=schedule" in url:
+                return {"workflow_runs": [{"created_at": "2026-12-15T09:41:18Z", "status": "completed", "conclusion": "success", "jobs_url": "https://api.github.com/repos/owner/repo/actions/runs/13/jobs"}]}
+            if url == "https://api.github.com/repos/owner/repo/actions/runs/13/jobs":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
+            raise AssertionError(url)
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), \
+             patch("scripts.check_backup_workflow_health._github_post") as post:
+            result = recover_missed_daily_backup(
+                "owner/repo", "token", "https://api.github.com",
+                now=datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc), enabled=False,
+            )
+
+        self.assertEqual(result["state"], "scheduled_run_verified")
+        post.assert_not_called()
+
     def test_due_daily_backup_does_not_dispatch_without_owner_enable_flag(self):
         from unittest.mock import patch
         from scripts.check_backup_workflow_health import recover_missed_daily_backup
-        with patch("scripts.check_backup_workflow_health._github_get") as get, \
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return {"workflows": [{"id": 441503108, "path": ".github/workflows/daily-database-backup.yml", "state": "active"}]}
+            if "event=schedule" in url or "event=workflow_dispatch" in url:
+                return {"workflow_runs": []}
+            raise AssertionError(url)
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get) as get, \
              patch("scripts.check_backup_workflow_health._github_post") as post:
             result = recover_missed_daily_backup("owner/repo", "token", "https://api.github.com", now=datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc))
         self.assertEqual(result["state"], "approval_required")
-        get.assert_not_called()
+        self.assertEqual(get.call_count, 3)
         post.assert_not_called()
 
     def test_daily_backup_recovery_does_not_dispatch_before_grace_expires(self):
