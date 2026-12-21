@@ -48,12 +48,6 @@ class RestoreTargetMembershipPostgresTests(unittest.TestCase):
             admin.execute("CREATE TABLE backup_probe.data (id integer, sensitive text)")
             admin.execute(sql.SQL("GRANT USAGE ON SCHEMA backup_probe TO {}").format(sql.Identifier(cls.backup_reader_role)))
             admin.execute(sql.SQL("GRANT SELECT ON backup_probe.data TO {}").format(sql.Identifier(cls.backup_reader_role)))
-        with psycopg.connect(cls.target_dsn, autocommit=True) as admin:
-            admin.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
-            admin.execute("CREATE SCHEMA backup_probe")
-            admin.execute("CREATE TABLE backup_probe.data (id integer, sensitive text)")
-            admin.execute(sql.SQL("GRANT USAGE ON SCHEMA backup_probe TO {}").format(sql.Identifier(cls.backup_reader_role)))
-            admin.execute(sql.SQL("GRANT SELECT ON backup_probe.data TO {}").format(sql.Identifier(cls.backup_reader_role)))
 
     @classmethod
     def tearDownClass(cls):
