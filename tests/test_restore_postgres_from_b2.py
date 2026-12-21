@@ -77,6 +77,19 @@ class RestoreConfigTests(unittest.TestCase):
         self.assertNotIn("member_role.oid", query)
         self.assertNotIn("sensitive.rolname IN", query)
         self.assertIn("has_schema_privilege(current_user, 'public', 'CREATE')", query)
+        for catalog in ("pg_proc", "pg_type", "pg_collation", "pg_operator", "pg_opclass", "pg_opfamily", "pg_conversion", "pg_extension", "pg_event_trigger", "pg_publication", "pg_subscription", "pg_foreign_server", "pg_largeobject_metadata", "pg_db_role_setting", "pg_default_acl"):
+            self.assertIn(catalog, query)
+
+    def test_restore_target_subscription_check_is_scoped_to_current_database(self):
+        query = restore_target_check_sql()
+        self.assertIn("s.subdbid = (SELECT oid FROM pg_database WHERE datname=current_database())", query)
+        self.assertIn("s.setdatabase = 0", query)
+        self.assertIn("s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname=current_user))", query)
+        self.assertIn("s.setrole IN (0,", query)
+        for catalog in ("pg_ts_config", "pg_ts_dict", "pg_ts_parser", "pg_ts_template", "pg_statistic_ext"):
+            self.assertIn(catalog, query)
+        self.assertIn("n.nspname NOT LIKE 'pg_temp%'", query)
+        self.assertIn("n.nspname NOT LIKE 'pg_toast%'", query)
 
 
 class RestoreWorkflowSafetyTests(unittest.TestCase):
@@ -157,7 +170,7 @@ class RestoreRunTests(unittest.TestCase):
             if command[0] == 'age':
                 Path(command[command.index('--output') + 1]).write_bytes(b'archive')
             if command[0] == 'psql':
-                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\tfalse\n')
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\tfalse\ttrue\n')
             return SimpleNamespace(stdout='')
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'CREATE privilege on schema public'):
@@ -183,12 +196,38 @@ class RestoreRunTests(unittest.TestCase):
             if command[0] == 'age':
                 Path(command[command.index('--output') + 1]).write_bytes(b'archive')
             if command[0] == 'psql':
-                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t1\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\n')
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t1\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\ttrue\n')
             return SimpleNamespace(stdout='')
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'empty-database'):
                 run_restore(cfg)
         self.assertEqual([command[0] for command in calls], ['age-keygen', 'rclone', 'age', 'pg_restore', 'psql'])
+
+    def test_refuses_nonrelation_user_objects_before_pg_restore(self):
+        from types import SimpleNamespace
+        from scripts.restore_postgres_from_b2 import run_restore
+        cfg = RestoreConfig(
+            dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_database='restore_lab', expected_host='restore-db.example.neon.tech',
+            expected_role='binance_backup_restore', production_database='binance_publisher_production',
+            production_host='prod-db.example.neon.tech', bucket='backup-bucket',
+            filename='binance_publisher_production-20261212T172059Z.dump.age',
+            b2_account='read-account', b2_key='read-key', age_identity='unit-test', age_recipient='age1' + 'a' * 58,
+        )
+        calls = []
+        def fake_run(command, check, env, **kwargs):
+            calls.append(command)
+            if command[0] == 'age-keygen':
+                return SimpleNamespace(stdout='age1' + 'a' * 58 + '\n')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'archive')
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\tfalse\n')
+            return SimpleNamespace(stdout='')
+        with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, 'non-relation user objects or database settings'):
+                run_restore(cfg)
+        self.assertFalse(any(command[0] == 'pg_restore' and '--dbname' in command for command in calls))
 
     def test_success_path_scopes_credentials_and_restores_without_dsn_arguments(self):
         from types import SimpleNamespace
@@ -215,7 +254,7 @@ class RestoreRunTests(unittest.TestCase):
             if command[0] == 'age':
                 Path(command[command.index('--output') + 1]).write_bytes(b'archive')
             if command[0] == 'psql':
-                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\n')
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\ttrue\n')
             return SimpleNamespace(stdout='')
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             self.assertEqual(run_restore(cfg), cfg.filename)
@@ -239,7 +278,7 @@ class RestoreRunTests(unittest.TestCase):
             if command[0] == 'age-keygen': return SimpleNamespace(stdout='age1' + 'a' * 58 + '\n')
             if command[0] == 'age': Path(command[command.index('--output') + 1]).write_bytes(b'archive')
             if command[0] == 'psql':
-                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\ttrue\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\n')
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\ttrue\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\ttrue\n')
             return SimpleNamespace(stdout='')
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'least-privilege'):
@@ -264,7 +303,7 @@ class RestoreRunTests(unittest.TestCase):
             if command[0] == 'age-keygen': return SimpleNamespace(stdout='age1' + 'a' * 58 + '\n')
             if command[0] == 'age': Path(command[command.index('--output') + 1]).write_bytes(b'archive')
             if command[0] == 'psql':
-                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\n')
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\ttrue\n')
             return SimpleNamespace(stdout='')
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             self.assertEqual(run_restore(cfg), cfg.filename)
@@ -287,7 +326,7 @@ class RestoreRunTests(unittest.TestCase):
             if command[0] == 'age-keygen': return SimpleNamespace(stdout='age1' + 'a' * 58 + '\n')
             if command[0] == 'age': Path(command[command.index('--output') + 1]).write_bytes(b'archive')
             if command[0] == 'psql':
-                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\n')
+                return SimpleNamespace(stdout='restore_lab\tbinance_backup_restore\t0\tfalse\tfalse\tfalse\tfalse\tfalse\tfalse\ttrue\ttrue\n')
             return SimpleNamespace(stdout='')
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'least-privilege'):
@@ -313,5 +352,21 @@ class RestoreRunTests(unittest.TestCase):
         self.assertEqual([command[0] for command in calls], ['age-keygen'])
 
 
-if __name__ == '__main__':
+class RestoreCompletionClaimRegressionTests(unittest.TestCase):
+    def test_disposable_restore_does_not_claim_full_verification(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from scripts.restore_postgres_from_b2 import main
+        output = io.StringIO()
+        with patch("scripts.restore_postgres_from_b2.config_from_env", return_value=object()), \
+             patch("scripts.restore_postgres_from_b2.run_restore", return_value="backup.dump.age"), \
+             redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertIn("Disposable PostgreSQL restore command completed", output.getvalue())
+        self.assertIn("Full application, ownership, and ACL verification is still required", output.getvalue())
+        self.assertNotIn("completed and verified", output.getvalue())
+
+
+if __name__ == "__main__":
     unittest.main()

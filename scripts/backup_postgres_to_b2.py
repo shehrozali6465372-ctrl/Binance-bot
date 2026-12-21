@@ -1,7 +1,9 @@
 """Create an encrypted, target-pinned PostgreSQL logical backup in Backblaze B2."""
 from __future__ import annotations
 
+import json
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -63,8 +65,11 @@ def validate_config(cfg: BackupConfig) -> None:
         raise ValueError("BACKUP_POSTGRES_DSN must enforce sslmode=verify-full")
     if query.get("channel_binding", [""])[0] != "require":
         raise ValueError("BACKUP_POSTGRES_DSN must enforce channel_binding=require")
-    if not cfg.bucket or not cfg.prefix or ".." in cfg.prefix.split("/"):
-        raise ValueError("B2 bucket and safe prefix are required")
+    if not cfg.bucket or not isinstance(cfg.prefix, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)*",
+        cfg.prefix,
+    ):
+        raise ValueError("B2 bucket and safe relative prefix are required")
     if not cfg.age_recipient.startswith("age1") or len(cfg.age_recipient) < 20:
         raise ValueError("BACKUP_AGE_RECIPIENT must be an age public recipient")
     if not cfg.b2_account or not cfg.b2_key:
@@ -101,6 +106,117 @@ def _write_pgpass(cfg: BackupConfig, path: Path) -> dict[str, str]:
     }
 
 
+
+def _base_command_env() -> dict[str, str]:
+    """Pass only non-secret runtime variables to backup child processes."""
+    allowed = ("PATH", "HOME", "TMPDIR", "TEMP", "LANG", "LC_ALL", "TZ")
+    return {key: os.environ[key] for key in allowed if key in os.environ}
+
+
+def backup_role_check_sql() -> str:
+    """Return a server-side proof of the backup role's effective read-only boundary."""
+    return """
+    SELECT json_build_object(
+        'current_user', current_user,
+        'current_database', current_database(),
+        'transaction_read_only', current_setting('transaction_read_only'),
+        'rolcanlogin', role.rolcanlogin,
+        'rolsuper', role.rolsuper,
+        'rolcreatedb', role.rolcreatedb,
+        'rolcreaterole', role.rolcreaterole,
+        'rolreplication', role.rolreplication,
+        'rolbypassrls', role.rolbypassrls,
+        'database_create', has_database_privilege(current_user, current_database(), 'CREATE'),
+        'schema_create', EXISTS (
+            SELECT 1 FROM pg_namespace namespace
+            WHERE namespace.nspname !~ '^pg_'
+              AND namespace.nspname <> 'information_schema'
+              AND has_schema_privilege(current_user, namespace.oid, 'CREATE')
+        ),
+        'data_write', EXISTS (
+            SELECT 1 FROM pg_class relation
+            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+            WHERE namespace.nspname !~ '^pg_'
+              AND namespace.nspname <> 'information_schema'
+              AND relation.relkind IN ('r', 'p', 'v', 'm', 'f')
+              AND (
+                has_any_column_privilege(current_user, relation.oid, 'INSERT') OR
+                has_any_column_privilege(current_user, relation.oid, 'UPDATE') OR
+                has_table_privilege(current_user, relation.oid, 'DELETE') OR
+                has_table_privilege(current_user, relation.oid, 'TRUNCATE') OR
+                has_table_privilege(current_user, relation.oid, 'TRIGGER')
+              )
+        ) OR EXISTS (
+            SELECT 1 FROM pg_class sequence
+            JOIN pg_namespace namespace ON namespace.oid = sequence.relnamespace
+            WHERE sequence.relkind = 'S'
+              AND namespace.nspname !~ '^pg_'
+              AND namespace.nspname <> 'information_schema'
+              AND (
+                has_sequence_privilege(current_user, sequence.oid, 'USAGE') OR
+                has_sequence_privilege(current_user, sequence.oid, 'UPDATE')
+              )
+        ) OR EXISTS (
+            SELECT 1 FROM pg_largeobject_metadata large_object
+            WHERE pg_has_role(current_user, large_object.lomowner, 'USAGE')
+               OR EXISTS (
+                    SELECT 1 FROM aclexplode(large_object.lomacl) acl
+                    WHERE acl.privilege_type = 'UPDATE'
+                      AND CASE
+                          WHEN acl.grantee = 0 THEN true
+                          ELSE pg_has_role(current_user, acl.grantee, 'USAGE')
+                      END
+               )
+        ),
+        'role_memberships', COALESCE((
+            SELECT json_agg(granted.rolname)
+            FROM pg_auth_members membership
+            JOIN pg_roles granted ON granted.oid = membership.roleid
+            WHERE membership.member = role.oid
+        ), '[]'::json)
+    )::text
+    FROM pg_roles role
+    WHERE role.rolname = current_user
+    """
+
+
+def _validate_live_backup_role(cfg: BackupConfig, pg_env: dict[str, str]) -> None:
+    """Prove the connected PostgreSQL identity is the approved read-only role."""
+    query = backup_role_check_sql()
+    result = subprocess.run(
+        ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query],
+        check=True,
+        env=pg_env,
+        capture_output=True,
+        text=True,
+    )
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise ValueError("live database role preflight returned an invalid identity record")
+    try:
+        identity = json.loads(lines[0])
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("live database role preflight returned invalid JSON") from exc
+    memberships = identity.get("role_memberships")
+    allowed_read_only_memberships = {
+        "pg_read_all_data", "pg_read_all_settings", "pg_read_all_stats", "pg_monitor"
+    }
+    safe = (
+        identity.get("current_user") == cfg.expected_role
+        and identity.get("current_database") == cfg.expected_database
+        and identity.get("transaction_read_only") == "on"
+        and identity.get("rolcanlogin") is True
+        and all(identity.get(flag) is False for flag in (
+            "rolsuper", "rolcreatedb", "rolcreaterole", "rolreplication", "rolbypassrls",
+            "database_create", "schema_create", "data_write",
+        ))
+        and isinstance(memberships, list)
+        and all(isinstance(name, str) and name in allowed_read_only_memberships for name in memberships)
+    )
+    if not safe:
+        raise ValueError("live database role is not an approved read-only backup identity")
+
+
 def build_backup_filename(now: datetime | None = None) -> str:
     timestamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return f"binance_publisher_production-{timestamp}.dump.age"
@@ -112,8 +228,8 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
     slot_date = current.strftime("%Y%m%d")
     marker_name = f"backup-complete-{slot_date}.txt"
     recovery_dispatch = os.environ.get("BACKUP_RECOVERY_DISPATCH", "false").strip().lower() == "true"
-    env = os.environ.copy()
-    env.update({
+    rclone_env = _base_command_env()
+    rclone_env.update({
         "RCLONE_CONFIG_B2_TYPE": "b2",
         "RCLONE_CONFIG_B2_ACCOUNT": cfg.b2_account,
         "RCLONE_CONFIG_B2_KEY": cfg.b2_key,
@@ -125,18 +241,18 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
     marker_remote = f"{remote_dir}/{marker_name}"
     marker_listing = subprocess.run(
         ["rclone", "lsf", remote_dir, "--files-only", "--include", marker_name],
-        check=True, env=env, capture_output=True, text=True,
+        check=True, env=rclone_env, capture_output=True, text=True,
     ).stdout.splitlines()
     if marker_name in {line.strip() for line in marker_listing} and not recovery_dispatch:
         existing_filename = subprocess.run(
-            ["rclone", "cat", marker_remote], check=True, env=env,
+            ["rclone", "cat", marker_remote], check=True, env=rclone_env,
             capture_output=True, text=True,
         ).stdout.strip()
         if not existing_filename or not existing_filename.startswith(f"binance_publisher_production-{slot_date}T") or not existing_filename.endswith(".dump.age"):
             raise ValueError("verified backup slot marker contains an invalid filename")
         existing_objects = subprocess.run(
             ["rclone", "lsf", remote_dir, "--files-only", "--include", existing_filename],
-            check=True, env=env, capture_output=True, text=True,
+            check=True, env=rclone_env, capture_output=True, text=True,
         ).stdout.splitlines()
         if existing_filename not in {line.strip() for line in existing_objects}:
             raise ValueError("verified backup slot marker references a missing B2 object")
@@ -149,26 +265,29 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         dump_path = tmp_path / "database.dump"
         encrypted_path = tmp_path / filename
         pgpass_path = tmp_path / "pgpass"
-        env.update(_write_pgpass(cfg, pgpass_path))
+        pg_env = _base_command_env()
+        pg_env.update(_write_pgpass(cfg, pgpass_path))
+        pg_env["PGOPTIONS"] = "-c default_transaction_read_only=on"
+        _validate_live_backup_role(cfg, pg_env)
         subprocess.run([
             "pg_dump", "--format=custom", "--no-owner", "--no-acl",
             "--file", str(dump_path),
-        ], check=True, env=env)
+        ], check=True, env=pg_env)
         subprocess.run([
             "age", "--recipient", cfg.age_recipient,
             "--output", str(encrypted_path), str(dump_path),
-        ], check=True, env=env)
+        ], check=True, env=_base_command_env())
         dump_path.unlink(missing_ok=True)
         pgpass_path.unlink(missing_ok=True)
-        subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=env)
-        subprocess.run(["rclone", "check", str(tmp_path), remote_dir, "--include", filename, "--one-way"], check=True, env=env)
+        subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=rclone_env)
+        subprocess.run(["rclone", "check", str(tmp_path), remote_dir, "--include", filename, "--one-way"], check=True, env=rclone_env)
         marker_path = tmp_path / marker_name
         marker_path.write_text(filename + "\n", encoding="utf-8")
-        subprocess.run(["rclone", "copyto", str(marker_path), marker_remote], check=True, env=env)
+        subprocess.run(["rclone", "copyto", str(marker_path), marker_remote], check=True, env=rclone_env)
         subprocess.run([
             "rclone", "delete", remote_dir,
             "--min-age", "14d",
-        ], check=True, env=env)
+        ], check=True, env=rclone_env)
     return BackupRunResult(filename=filename, slot_date=slot_date, uploaded=True)
 
 

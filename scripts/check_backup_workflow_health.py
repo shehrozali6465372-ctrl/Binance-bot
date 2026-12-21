@@ -313,7 +313,7 @@ def recover_missed_freshness_slot(
             and latest.get("conclusion") == "success"
             and latest_age <= max_age
         ):
-            state = "recovered" if latest in recovery_runs or latest.get("event") == "workflow_dispatch" else "scheduled_run_observed"
+            state = "recovered" if latest in recovery_runs or latest.get("event") == "workflow_dispatch" else "scheduled_run_verified"
             return {
                 "state": state,
                 "slot": slot_text,
@@ -635,8 +635,10 @@ def recover_missed_daily_backup(
         latest_scheduled = max(matching_scheduled, key=lambda item: _timestamp(item["created_at"]))
         status = latest_scheduled.get("status")
         conclusion = latest_scheduled.get("conclusion")
-        if status != "completed" or conclusion == "success":
-            return {"state": "scheduled_run_observed", "slot": slot_text, "reason": f"a scheduled encrypted backup run already started after this slot ({status}/{conclusion or 'in-flight'})", "url": str(latest_scheduled.get("html_url") or "")}
+        if status != "completed":
+            return {"state": "scheduled_run_observed", "slot": slot_text, "reason": f"a scheduled encrypted backup run is still active ({status}/{conclusion or 'in-flight'})", "url": str(latest_scheduled.get("html_url") or "")}
+        if conclusion == "success" and _hourly_backup_job_succeeded(latest_scheduled, token):
+            return {"state": "scheduled_run_verified", "slot": slot_text, "reason": "the scheduled encrypted backup job completed successfully", "url": str(latest_scheduled.get("html_url") or "")}
 
     recovery_runs = runs_for_event("workflow_dispatch")
     recovery_title = f"Encrypted PostgreSQL backup recovery [{slot_text}]"
@@ -650,12 +652,16 @@ def recover_missed_daily_backup(
         status = existing.get("status")
         conclusion = existing.get("conclusion")
         if status == "completed" and conclusion == "success":
-            state = "recovered"
+            job_succeeded = _hourly_backup_job_succeeded(existing, token)
+            state = "recovered" if job_succeeded else "failed"
+            reason = "encrypted backup recovery job completed successfully" if job_succeeded else "workflow succeeded but the encrypted backup job did not succeed"
         elif status in {"queued", "in_progress", "requested", "waiting", "pending"}:
             state = "pending"
+            reason = f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}"
         else:
             state = "failed"
-        return {"state": state, "slot": slot_text, "reason": f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}", "url": str(existing.get("html_url") or "")}
+            reason = f"encrypted backup recovery run {status}/{conclusion or 'in-flight'}"
+        return {"state": state, "slot": slot_text, "reason": reason, "url": str(existing.get("html_url") or "")}
 
     dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
     payload = {"ref": "main", "inputs": {"recovery_run": True, "recovery_slot_utc": slot_text}}
@@ -704,6 +710,19 @@ def collect_health(
                 token,
             ).get("workflow_runs", [])
             health = evaluate_latest_run(runs, now=current, max_age_hours=max_age)
+            if filename == "daily-database-backup.yml" and health.get("healthy"):
+                latest = max(runs, key=lambda run: _timestamp(run["created_at"])) if runs else None
+                if (
+                    latest is not None
+                    and latest.get("status") == "completed"
+                    and latest.get("conclusion") == "success"
+                    and not _hourly_backup_job_succeeded(latest, token)
+                ):
+                    health = {
+                        "healthy": False,
+                        "reason": "workflow completed successfully but the encrypted backup job did not succeed",
+                        "url": str((latest or {}).get("html_url") or ""),
+                    }
         results.append({"workflow": filename, **health})
     return results
 
@@ -1004,9 +1023,16 @@ def collect_render_media_health(
         events.extend(_unwrap_render_items(event_payload, "events"))
         if len(page_items) < 100:
             break
-        # Render's list-events API returns the continuation cursor on the
-        # response envelope, not on the individual event records.
+        # Render's documented List Events response is an array of wrappers:
+        # {"event": {...}, "cursor": "..."}. _render_get normalizes a raw
+        # array into `items`, so the continuation cursor belongs to the last
+        # item rather than the response envelope. Keep envelope support for
+        # older adapters/tests, but prefer the API's per-item cursor.
         cursor = event_payload.get("cursor")
+        if page_items and isinstance(page_items[-1], dict):
+            item_cursor = page_items[-1].get("cursor")
+            if isinstance(item_cursor, str) and item_cursor.strip():
+                cursor = item_cursor
         if not isinstance(cursor, str) or not cursor.strip() or cursor in seen_event_cursors:
             raise ValueError("Render Cron event pagination cursor is missing or repeated")
         seen_event_cursors.add(cursor)

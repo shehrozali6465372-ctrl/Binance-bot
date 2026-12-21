@@ -49,6 +49,12 @@ except ModuleNotFoundError:
 WATCHDOG_ENFORCEMENT_START_UTC = datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)
 
 
+def _safe_http_status(exc: Exception) -> int | None:
+    """Expose only a bounded HTTP status for diagnosis; never log request URLs."""
+    status = getattr(exc, "code", None)
+    return status if isinstance(status, int) and 100 <= status <= 599 else None
+
+
 def collect_watchdog_health(
     repository: str,
     token: str,
@@ -306,7 +312,9 @@ def main() -> int:
     try:
         results = collect_watchdog_health(repository, token, api_url)
     except Exception as exc:
-        print(f"INDEPENDENT_BACKUP_WATCHDOG=ERROR error_type={type(exc).__name__}")
+        status = _safe_http_status(exc)
+        suffix = f" http_status={status}" if status is not None else ""
+        print(f"INDEPENDENT_BACKUP_WATCHDOG=ERROR error_type={type(exc).__name__}{suffix}")
         return 2
 
     recovery_enabled = os.environ.get("BACKUP_AUTO_RECOVERY_ENABLED", "false").strip().lower() == "true"
@@ -331,15 +339,11 @@ def main() -> int:
             reason=recovery.get("reason", "verified encrypted backup covers the latest due hourly slot"),
         )
     elif recovery_state in {"dispatched", "pending"} and hourly_result:
-        # A successfully dispatched recovery is an in-flight operation, not a
-        # failed Render monitor execution. Preserve the uncovered-slot warning;
-        # the next watchdog poll must verify the encrypted backup job before
-        # treating the slot as recovered, and will alert if it fails.
-        if not hourly_result.get("healthy", False):
-            hourly_result["schedule_warning"] = hourly_result.get("reason", "hourly backup recovery is in flight")
+        # A dispatch is not backup evidence. Keep the slot unhealthy until the
+        # exact encrypted backup job and resulting B2 artifact are verified.
         hourly_result.update(
-            healthy=True,
-            reason="hourly encrypted backup recovery is in flight; completion remains unverified",
+            healthy=False,
+            reason="hourly encrypted backup recovery is pending; completion remains unverified",
         )
     elif recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and hourly_result:
         hourly_result.update(
@@ -362,10 +366,15 @@ def main() -> int:
             f"BACKUP_DAILY_RECOVERY={daily_state.upper()} "
             f"slot={daily_recovery.get('slot', '')} reason={daily_recovery.get('reason', '')}"
         )
-        if daily_state == "recovered":
-            daily_result = next((item for item in results if item["workflow"] == "daily-database-backup.yml"), None)
-            if daily_result:
-                daily_result.update(healthy=True, reason=daily_recovery.get("reason", "daily backup recovered"))
+        daily_result = next((item for item in results if item["workflow"] == "daily-database-backup.yml"), None)
+        if daily_result and daily_state == "recovered":
+            daily_result.update(healthy=True, reason=daily_recovery.get("reason", "daily backup recovered"))
+        elif daily_result and daily_state == "scheduled_run_verified":
+            daily_result.update(healthy=True, reason=daily_recovery.get("reason", "scheduled daily backup verified"))
+        elif daily_result and daily_state in {"dispatched", "pending", "scheduled_run_observed"}:
+            daily_result.update(healthy=False, reason="daily encrypted backup recovery is pending; completion remains unverified")
+        elif daily_result and daily_state != "not_due":
+            daily_result.update(healthy=False, reason=daily_recovery.get("reason", "daily backup recovery is not verified"))
     else:
         print("BACKUP_DAILY_RECOVERY=DISABLED reason=dedicated_owner_flag_not_enabled")
 
@@ -381,13 +390,27 @@ def main() -> int:
             f"BACKUP_FRESHNESS_RECOVERY={freshness_state.upper()} "
             f"slot={freshness_recovery.get('slot', '')} reason={freshness_recovery.get('reason', '')}"
         )
-        if freshness_state == "recovered":
-            freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
-            if freshness_result and freshness_result.get("latest_run_healthy", False):
+        freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
+        if freshness_result and freshness_state == "recovered":
+            if freshness_result.get("latest_run_healthy", False):
                 # A recovery for an older slot cannot override a stale latest
                 # monitor run; only clear slot-coverage alerts when the latest
                 # monitor execution itself remains inside its freshness SLO.
                 freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "freshness slot recovered"))
+            else:
+                freshness_result.update(
+                    healthy=False,
+                    reason=freshness_result.get("reason", "freshness slot recovered but latest monitor execution is unhealthy"),
+                )
+        elif freshness_result and freshness_state == "scheduled_run_verified":
+            if freshness_result.get("latest_run_healthy", False):
+                freshness_result.update(healthy=True, reason=freshness_recovery.get("reason", "scheduled freshness run verified"))
+            else:
+                freshness_result.update(healthy=False, reason=freshness_result.get("reason", "scheduled freshness run verified but latest monitor execution is unhealthy"))
+        elif freshness_result and freshness_state in {"dispatched", "pending", "scheduled_run_observed"}:
+            freshness_result.update(healthy=False, reason="backup freshness recovery is pending; completion remains unverified")
+        elif freshness_result and freshness_state != "not_due":
+            freshness_result.update(healthy=False, reason=freshness_recovery.get("reason", "backup freshness recovery is not verified"))
 
     unhealthy = []
     for result in results:
@@ -416,9 +439,9 @@ def main() -> int:
         item["workflow"] == "hourly-database-backup.yml" for item in results
     ):
         unhealthy.append({"workflow": "hourly-backup-recovery", "reason": "latest encrypted backup could not be verified"})
-    if daily_recovery_enabled and daily_state not in {"not_due", "recovered", "dispatched", "pending"}:
+    if daily_recovery_enabled and daily_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_verified"}:
         unhealthy.append({"workflow": "daily-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
-    if recovery_enabled and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed"}:
+    if recovery_enabled and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed", "scheduled_run_verified"}:
         unhealthy.append({"workflow": "freshness-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
     alert_fallback_enabled = os.environ.get(
         "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED", "false"

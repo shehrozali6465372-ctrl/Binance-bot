@@ -17,19 +17,21 @@ class RenderIndependentBackupMonitorTests(unittest.TestCase):
             "MEDIA_RECOVERY_ENABLED": "false",
         }
 
-    def test_fails_closed_when_required_read_only_monitoring_config_is_missing(self):
-        with patch.dict(os.environ, {"MEDIA_RECOVERY_ENABLED": "false"}, clear=True):
-            with patch("scripts.run_render_backup_monitor.subprocess.run") as run:
-                self.assertEqual(main(), 2)
-                run.assert_not_called()
+    def test_backup_watchdog_still_runs_when_media_database_config_is_missing(self):
+        with patch.dict(os.environ, {"MEDIA_RECOVERY_ENABLED": "false", "GITHUB_TOKEN": "test-token"}, clear=True):
+            with patch("scripts.run_render_backup_monitor.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run:
+                self.assertEqual(main(), 1)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("independent_backup_watchdog.py", run.call_args.args[0][1])
 
-    def test_refuses_to_run_if_media_recovery_is_enabled(self):
+    def test_backup_watchdog_still_runs_if_media_recovery_flag_is_not_false(self):
         env = self.valid_env()
         env["MEDIA_RECOVERY_ENABLED"] = "true"
         with patch.dict(os.environ, env, clear=True):
-            with patch("scripts.run_render_backup_monitor.subprocess.run") as run:
-                self.assertEqual(main(), 2)
-                run.assert_not_called()
+            with patch("scripts.run_render_backup_monitor.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run:
+                self.assertEqual(main(), 1)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("independent_backup_watchdog.py", run.call_args.args[0][1])
 
     def test_runs_media_monitor_and_independent_backup_watchdog(self):
         env = self.valid_env()
@@ -51,6 +53,52 @@ class RenderIndependentBackupMonitorTests(unittest.TestCase):
                 side_effect=[SimpleNamespace(returncode=0), SimpleNamespace(returncode=1)],
             ):
                 self.assertEqual(main(), 1)
+
+    def test_media_monitor_can_run_when_github_backup_watchdog_token_is_missing(self):
+        env = self.valid_env()
+        env.pop("GITHUB_TOKEN")
+        with patch.dict(os.environ, env, clear=True):
+            with patch("scripts.run_render_backup_monitor.subprocess.run", return_value=SimpleNamespace(returncode=0)) as run:
+                self.assertEqual(main(), 1)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("recover_media_upload_tickets.py", run.call_args.args[0][1])
+
+    def test_child_processes_receive_only_their_own_credentials_and_bounded_timeouts(self):
+        env = self.valid_env()
+        env["SQUARE_API_KEY"] = "square-secret"
+        calls = []
+        def fake_run(command, check, env, timeout):
+            calls.append((command, env, timeout))
+            return SimpleNamespace(returncode=0)
+        with patch.dict(os.environ, env, clear=True):
+            with patch("scripts.run_render_backup_monitor.subprocess.run", side_effect=fake_run):
+                self.assertEqual(main(), 0)
+        self.assertEqual(len(calls), 2)
+        media_env = calls[0][1]
+        backup_env = calls[1][1]
+        self.assertIn("POSTGRES_DSN", media_env)
+        self.assertIn("SQUARE_API_KEY", media_env)
+        self.assertNotIn("GITHUB_TOKEN", media_env)
+        self.assertIn("GITHUB_TOKEN", backup_env)
+        self.assertNotIn("POSTGRES_DSN", backup_env)
+        self.assertNotIn("SQUARE_API_KEY", backup_env)
+        self.assertEqual(calls[0][2], 90)
+        self.assertEqual(calls[1][2], 240)
+
+    def test_media_timeout_does_not_prevent_backup_watchdog_execution(self):
+        import subprocess as subprocess_module
+        env = self.valid_env()
+        calls = []
+        def fake_run(command, check, env, timeout):
+            calls.append(command)
+            if "recover_media_upload_tickets.py" in command[1]:
+                raise subprocess_module.TimeoutExpired(command, timeout)
+            return SimpleNamespace(returncode=0)
+        with patch.dict(os.environ, env, clear=True):
+            with patch("scripts.run_render_backup_monitor.subprocess.run", side_effect=fake_run):
+                self.assertEqual(main(), 1)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("independent_backup_watchdog.py", calls[1][1])
 
 
 if __name__ == "__main__":

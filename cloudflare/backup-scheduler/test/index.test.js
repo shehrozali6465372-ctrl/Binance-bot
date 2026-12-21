@@ -282,18 +282,21 @@ test("does not dispatch when the scheduled workflow already started", async () =
     },
   });
 
-  assert.equal(result.action, "already_started");
+  assert.equal(result.action, "run_pending");
   assert.equal(dispatches, 0);
 });
 
-test("does not automatically retry a backup that started but failed", async () => {
+test("dispatches recovery when the scheduled workflow failed", async () => {
   let dispatches = 0;
   const result = await runBackupFallback({
     env,
     scheduledTime,
     now: Date.parse("2026-12-08T22:00:00.000Z"),
     fetchImpl: async (_url, init = {}) => {
-      if (init.method === "POST") dispatches += 1;
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
       return jsonResponse({
         workflow_runs: [{
           event: "schedule",
@@ -306,8 +309,67 @@ test("does not automatically retry a backup that started but failed", async () =
     },
   });
 
+  assert.equal(result.action, "dispatched");
+  assert.equal(dispatches, 1);
+});
+
+test("counts a completed run only after its encrypted backup job is verified", async () => {
+  let jobChecks = 0;
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      if (String(url).includes("/actions/runs/7001/jobs")) {
+        jobChecks += 1;
+        return jsonResponse({ jobs: [{ name: "Read-only encrypted off-site backup", conclusion: "success" }] });
+      }
+      return jsonResponse({ workflow_runs: [{
+        id: 7001,
+        event: "schedule",
+        head_branch: "main",
+        created_at: "2026-12-08T03:31:00Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    },
+  });
   assert.equal(result.action, "already_started");
+  assert.equal(jobChecks, 1);
   assert.equal(dispatches, 0);
+});
+
+test("dispatches recovery when workflow succeeded but encrypted backup job was skipped", async () => {
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (url, init = {}) => {
+      if (init.method === "POST") {
+        dispatches += 1;
+        return new Response(null, { status: 204 });
+      }
+      if (String(url).includes("/actions/runs/7002/jobs")) {
+        return jsonResponse({ jobs: [{ name: "Read-only encrypted off-site backup", conclusion: "skipped" }] });
+      }
+      return jsonResponse({ workflow_runs: [{
+        id: 7002,
+        event: "schedule",
+        head_branch: "main",
+        created_at: "2026-12-08T03:31:00Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    },
+  });
+  assert.equal(result.action, "dispatched");
+  assert.equal(dispatches, 1);
 });
 
 test("ignores runs from another branch and older runs before dispatching", async () => {
@@ -506,10 +568,13 @@ test("rejects missing scheduler credentials without making network calls", async
 test("checks every paginated run-history page before dispatching", async () => {
   let dispatches = 0;
   let historyPages = 0;
-  const fetchImpl = async (_url, init = {}) => {
+  const fetchImpl = async (url, init = {}) => {
     if (init.method === "POST") {
       dispatches += 1;
       return new Response(null, { status: 204 });
+    }
+    if (String(url).includes("/actions/runs/8001/jobs")) {
+      return jsonResponse({ jobs: [{ name: "Read-only encrypted off-site backup", conclusion: "success" }] });
     }
     historyPages += 1;
     if (historyPages === 1) {
@@ -517,7 +582,14 @@ test("checks every paginated run-history page before dispatching", async () => {
         link: '<https://api.github.com/repos/owner/repo/actions/workflows/441503108/runs?branch=main&created=2026-12-08T03%3A30%3A00.000Z..2026-12-08T22%3A00%3A00.000Z&per_page=100&page=2>; rel="next"',
       });
     }
-    return jsonResponse({ workflow_runs: [{ head_branch: "main", created_at: "2026-12-08T03:30:10Z" }] });
+    return jsonResponse({ workflow_runs: [{
+      id: 8001,
+      event: "schedule",
+      head_branch: "main",
+      created_at: "2026-12-08T03:30:10Z",
+      status: "completed",
+      conclusion: "success",
+    }] });
   };
   const result = await runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl });
   assert.equal(result.action, "already_started");
