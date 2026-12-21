@@ -115,6 +115,16 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
         self.assertIn('B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8', workflow)
         self.assertIn('/usr/lib/postgresql/18/bin', workflow)
 
+    def test_restore_and_age_verification_require_prevent_self_review(self):
+        for path in (
+            '.github/workflows/manual-disposable-database-restore.yml',
+            '.github/workflows/manual-verify-age-identity.yml',
+        ):
+            with self.subTest(path=path):
+                workflow = Path(path).read_text()
+                self.assertIn('prevent_self_review == true', workflow)
+                self.assertNotIn('prevent_self_review == false', workflow)
+
     def test_scheduled_backup_never_receives_private_age_identity(self):
         workflow = Path('.github/workflows/daily-database-backup.yml').read_text()
         self.assertNotIn('BACKUP_AGE_IDENTITY', workflow)
