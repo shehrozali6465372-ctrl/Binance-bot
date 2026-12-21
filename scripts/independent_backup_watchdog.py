@@ -7,7 +7,9 @@ connection used by the backup workflow remains read-only.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -53,6 +55,37 @@ def _safe_http_status(exc: Exception) -> int | None:
     """Expose only a bounded HTTP status for diagnosis; never log request URLs."""
     status = getattr(exc, "code", None)
     return status if isinstance(status, int) and 100 <= status <= 599 else None
+
+
+def _safe_http_error_diagnostics(exc: Exception) -> dict[str, str | None]:
+    """Extract only GitHub's bounded error message and request ID.
+
+    Never log the response body, URL, authorization header, or arbitrary
+    response fields. This gives operators actionable 401/403 diagnostics
+    without disclosing credentials or endpoint details.
+    """
+    message: str | None = None
+    request_id: str | None = None
+    headers = getattr(exc, "headers", None)
+    if headers is not None:
+        candidate_id = headers.get("X-GitHub-Request-Id")
+        if isinstance(candidate_id, str):
+            request_id = candidate_id[:80]
+    try:
+        raw_body = exc.read(4096)
+        payload = json.loads(raw_body.decode("utf-8", errors="replace"))
+        candidate = payload.get("message") if isinstance(payload, dict) else None
+        if isinstance(candidate, str):
+            candidate = re.sub(r"[\x00-\x1f\x7f]+", " ", candidate)
+            candidate = re.sub(
+                r"(?:github_pat_[A-Za-z0-9_]{10,}|gh[pousr]_[A-Za-z0-9_]{10,})",
+                "[REDACTED]",
+                candidate,
+            )
+            message = candidate[:160].strip() or None
+    except Exception:
+        pass
+    return {"message": message, "request_id": request_id}
 
 
 def collect_watchdog_health(
@@ -313,7 +346,16 @@ def main() -> int:
         results = collect_watchdog_health(repository, token, api_url)
     except Exception as exc:
         status = _safe_http_status(exc)
-        suffix = f" http_status={status}" if status is not None else ""
+        details = _safe_http_error_diagnostics(exc)
+        fields = []
+        if status is not None:
+            fields.append(f"http_status={status}")
+        if details["message"]:
+            safe_message = re.sub(r"[^A-Za-z0-9_.-]+", "_", details["message"]).strip("_")
+            fields.append(f"github_error={safe_message[:160]}")
+        if details["request_id"]:
+            fields.append(f"github_request_id={details['request_id']}")
+        suffix = (" " + " ".join(fields)) if fields else ""
         print(f"INDEPENDENT_BACKUP_WATCHDOG=ERROR error_type={type(exc).__name__}{suffix}")
         return 2
 
