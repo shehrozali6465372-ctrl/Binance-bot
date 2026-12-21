@@ -519,9 +519,11 @@ class AuditConnectionInventoryTests(unittest.TestCase):
         self.assertLess(collection, validation)
         self.assertLess(collection, reporting)
         migration_collection = source.index("connection.execute(migration_membership_query()).fetchall()")
-        migration_validation = source.index("migration_membership_violations(migration_membership_rows)")
+        owner_collection = source.index("connection.execute(database_owner_query()).fetchone()")
+        migration_validation = source.index("database_owner=database_owner")
         migration_reporting = source.index('"migration_role_memberships": migration_membership_rows')
         self.assertLess(migration_collection, migration_validation)
+        self.assertLess(owner_collection, migration_validation)
         self.assertLess(migration_collection, migration_reporting)
 
 
@@ -613,6 +615,44 @@ class MigrationRoleGrantorAuditTests(unittest.TestCase):
             "admin_option", "inherit_option", "set_option",
             "binance_publisher_migrator",
         ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, query)
+
+    def test_accepts_bootstrap_membership_for_actual_custom_database_owner(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_owner",
+            "grantor": "cloud_admin",
+            "admin_option": True, "inherit_option": False, "set_option": False,
+        }, {
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "binance_publisher_owner",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }]
+        self.assertEqual(
+            migration_membership_violations(rows, database_owner="binance_publisher_owner"), []
+        )
+
+    def test_rejects_custom_owner_bootstrap_membership_when_it_can_set_or_inherit(self):
+        rows = [{
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_owner",
+            "grantor": "cloud_admin",
+            "admin_option": True, "inherit_option": True, "set_option": False,
+        }, {
+            "role": "binance_publisher_migrator",
+            "member": "binance_publisher_migration_login",
+            "grantor": "binance_publisher_owner",
+            "admin_option": False, "inherit_option": False, "set_option": True,
+        }]
+        violations = migration_membership_violations(rows, database_owner="binance_publisher_owner")
+        self.assertTrue(any("database owner migrator membership unexpectedly inherits" in item for item in violations))
+
+    def test_migration_membership_audit_queries_actual_database_owner(self):
+        from scripts.production_db_connection_acceptance import database_owner_query
+        query = " ".join(database_owner_query().split())
+        for fragment in ("pg_database", "datdba", "current_database()", "pg_get_userbyid"):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, query)
 

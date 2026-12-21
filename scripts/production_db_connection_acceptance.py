@@ -471,22 +471,31 @@ def migration_membership_query() -> str:
        ORDER BY member.rolname, grantor.rolname"""
 
 
-def migration_membership_violations(rows: list[dict]) -> list[str]:
-    """Require a set-only migration login; allow only Neon's bootstrap ADMIN-only owner edge.
+def database_owner_query() -> str:
+    """Resolve the owner of the database being audited instead of assuming Neon’s default role name."""
+    return "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()"
+
+
+def migration_membership_violations(
+    rows: list[dict], *, database_owner: str = "neondb_owner"
+) -> list[str]:
+    """Require a set-only migration login; allow only the actual database owner's bootstrap ADMIN-only edge.
 
     PostgreSQL 16+ automatically grants a role created by a non-superuser CREATEROLE
     role back to its creator with ADMIN=true, INHERIT=false, SET=false. Neon records
     the bootstrap grantor as cloud_admin. This ADMIN option lets the trusted database
     owner administer membership (including granting SET/INHERIT to another role),
-    so it is explicitly accepted only for neondb_owner and never for runtime roles.
+    so it is accepted only for the actual database owner and never for runtime roles.
     """
+    if not isinstance(database_owner, str) or not database_owner.strip():
+        return ["database owner identity is missing"]
     violations = []
     login_rows = []
     owner_rows = []
     for row in rows:
         member = row.get("member")
         grantor = row.get("grantor")
-        if member == "neondb_owner":
+        if member == database_owner:
             owner_rows.append(row)
             if grantor != "cloud_admin":
                 violations.append("database owner migrator membership has unexpected grantor")
@@ -498,7 +507,7 @@ def migration_membership_violations(rows: list[dict]) -> list[str]:
                 violations.append("database owner can SET ROLE to the migrator")
         elif member == "binance_publisher_migration_login":
             login_rows.append(row)
-            if grantor != "neondb_owner":
+            if grantor != database_owner:
                 violations.append("migration login migrator membership has unexpected grantor")
             if row.get("admin_option") is not False:
                 violations.append("migration login migrator membership has admin option")
@@ -709,6 +718,14 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         if not client_tls_verified:
             violations.append("verified client TLS with required channel binding is not active")
         violations.extend(role_security_violations(role_snapshot))
+        database_owner_row = connection.execute(database_owner_query()).fetchone()
+        if (
+            database_owner_row is None
+            or not isinstance(database_owner_row[0], str)
+            or not database_owner_row[0].strip()
+        ):
+            raise RuntimeError("database owner identity query returned no role")
+        database_owner = database_owner_row[0]
         migration_membership_rows = [
             {
                 "role": row[0], "member": row[1], "grantor": row[2],
@@ -717,7 +734,11 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             }
             for row in migration_memberships
         ]
-        violations.extend(migration_membership_violations(migration_membership_rows))
+        violations.extend(
+            migration_membership_violations(
+                migration_membership_rows, database_owner=database_owner
+            )
+        )
         migration_role_attribute_rows = [
             {
                 "role": row[0], "can_login": bool(row[1]),
@@ -754,6 +775,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             "connection_address_family": "IPv4",
             "ipv4_candidate_count": len(ipv4_addresses),
             "role_security": role_snapshot,
+            "database_owner": database_owner,
             "migration_role_memberships": migration_membership_rows,
             "migration_role_attributes": migration_role_attribute_rows,
             "table_count_with_grants": len(relation_snapshot.get("tables", {})),
