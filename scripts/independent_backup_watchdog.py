@@ -174,16 +174,40 @@ def collect_watchdog_health(
                     if not isinstance(hourly_runs, list) or any(not isinstance(item, dict) for item in hourly_runs):
                         raise ValueError("hourly backup workflow returned invalid run history")
                     hourly_runs_seen = len(hourly_runs)
-                    for item in hourly_runs:
-                        created_at = item.get("created_at")
-                        if item.get("event") not in {"schedule", "workflow_dispatch"} or not isinstance(created_at, str):
+                    daily_schedule = SCHEDULES["daily-database-backup.yml"]
+                    daily_hour, daily_minute = daily_schedule["slots"][0]
+                    daily_grace = timedelta(hours=daily_schedule["grace_hours"])
+                    daily_enforcement_start = daily_schedule["enforcement_start_utc"].astimezone(timezone.utc)
+                    for day_offset in (1, 0):
+                        slot_day = (current - timedelta(days=day_offset)).date()
+                        expected_daily_slot = datetime(
+                            slot_day.year, slot_day.month, slot_day.day,
+                            daily_hour, daily_minute, tzinfo=timezone.utc,
+                        )
+                        if (
+                            expected_daily_slot < current - timedelta(hours=24)
+                            or expected_daily_slot < daily_enforcement_start
+                            or current < expected_daily_slot + daily_grace
+                        ):
                             continue
-                        created = _timestamp(created_at)
-                        if current - timedelta(hours=24) <= created <= current and _hourly_backup_job_succeeded(item, token):
-                            recent_daily_runs.append(item)
+                        next_daily_slot = expected_daily_slot + timedelta(days=1)
+                        candidates = [
+                            item for item in hourly_runs
+                            if item.get("event") in {"schedule", "workflow_dispatch"}
+                            and isinstance(item.get("created_at"), str)
+                            and item.get("status") == "completed"
+                            and item.get("conclusion") == "success"
+                            and expected_daily_slot <= _timestamp(item["created_at"]) < next_daily_slot
+                        ]
+                        if not candidates:
+                            continue
+                        latest_candidate = max(candidates, key=lambda item: _timestamp(item["created_at"]))
+                        if _hourly_backup_job_succeeded(latest_candidate, token):
+                            recent_daily_runs.append(latest_candidate)
                             print(
                                 "DAILY_BACKUP_HOURLY_COVERAGE_CHECK "
-                                f"run_id={item.get('id', 'unknown')} created_at={created_at} verified=true"
+                                f"run_id={latest_candidate.get('id', 'unknown')} "
+                                f"created_at={latest_candidate['created_at']} verified=true"
                             )
 
             slot_runs = recent_daily_runs

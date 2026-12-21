@@ -94,7 +94,10 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
         ]
         runs = {
             1: [{"created_at": "2026-12-20T09:41:18Z", "status": "completed", "conclusion": "success", "event": "schedule", "jobs_url": "https://api.github.com/jobs/daily"}],
-            4: [{"created_at": "2026-12-21T08:30:19Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch", "jobs_url": "https://api.github.com/jobs/hourly"}],
+            4: [
+                {"created_at": "2026-12-21T08:00:19Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch", "jobs_url": "https://api.github.com/jobs/hourly-older"},
+                {"created_at": "2026-12-21T08:30:19Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch", "jobs_url": "https://api.github.com/jobs/hourly"},
+            ],
             2: [{"created_at": "2026-12-21T08:30:22Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch"}],
             3: [{"created_at": "2026-12-21T08:40:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}],
         }
@@ -106,6 +109,8 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
                 return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
             if url == "https://api.github.com/jobs/hourly":
                 return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
+            if url == "https://api.github.com/jobs/hourly-older":
+                raise AssertionError("older hourly run should not be inspected once the newest run is verified")
             workflow_id = int(url.split("/workflows/")[1].split("/")[0])
             return {"workflow_runs": runs[workflow_id]}
 
