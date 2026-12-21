@@ -1023,9 +1023,16 @@ def collect_render_media_health(
         events.extend(_unwrap_render_items(event_payload, "events"))
         if len(page_items) < 100:
             break
-        # Render's list-events API returns the continuation cursor on the
-        # response envelope, not on the individual event records.
+        # Render's documented List Events response is an array of wrappers:
+        # {"event": {...}, "cursor": "..."}. _render_get normalizes a raw
+        # array into `items`, so the continuation cursor belongs to the last
+        # item rather than the response envelope. Keep envelope support for
+        # older adapters/tests, but prefer the API's per-item cursor.
         cursor = event_payload.get("cursor")
+        if page_items and isinstance(page_items[-1], dict):
+            item_cursor = page_items[-1].get("cursor")
+            if isinstance(item_cursor, str) and item_cursor.strip():
+                cursor = item_cursor
         if not isinstance(cursor, str) or not cursor.strip() or cursor in seen_event_cursors:
             raise ValueError("Render Cron event pagination cursor is missing or repeated")
         seen_event_cursors.add(cursor)
