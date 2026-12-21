@@ -908,5 +908,57 @@ class PendingDailyAndFreshnessRecoveryMustNotPassTests(unittest.TestCase):
             self.assertEqual(main(), 1)
 
 
+
+
+class GitHubAuthenticationInputTests(unittest.TestCase):
+    def test_bearer_prefixed_secret_is_normalized_before_authorization_header(self):
+        from scripts.check_backup_workflow_health import _normalize_github_token
+
+        self.assertEqual(_normalize_github_token("Bearer ghp_example-token"), "ghp_example-token")
+        self.assertEqual(_normalize_github_token("bearer github_pat_example"), "github_pat_example")
+
+    def test_raw_github_token_is_preserved(self):
+        from scripts.check_backup_workflow_health import _normalize_github_token
+
+        self.assertEqual(_normalize_github_token("ghp_example-token"), "ghp_example-token")
+
+    def test_github_http_error_diagnostic_extracts_only_message_and_request_id(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        from scripts.independent_backup_watchdog import _safe_http_error_diagnostics
+
+        error = HTTPError(
+            "https://api.github.com/private/path",
+            401,
+            "Unauthorized",
+            {"X-GitHub-Request-Id": "ABC123:DEF456:789"},
+            BytesIO(b'{"message":"Bad credentials","documentation_url":"https://docs.github.com/"}'),
+        )
+        self.assertEqual(
+            _safe_http_error_diagnostics(error),
+            {"message": "Bad credentials", "request_id": "ABC123:DEF456:789"},
+        )
+
+
+    def test_get_and_post_do_not_double_prefix_bearer_tokens(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import _github_get, _github_post
+
+        class Response:
+            status = 204
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return b"{}"
+
+        with patch("scripts.check_backup_workflow_health.urllib.request.urlopen", return_value=Response()) as request:
+            _github_get("https://api.github.com/repos/owner/repo", "Bearer ghp_example-token")
+            self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
+            _github_post("https://api.github.com/repos/owner/repo/actions/workflows/1/dispatches", "Bearer ghp_example-token", {"ref": "main"})
+            self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -186,12 +186,30 @@ def evaluate_expected_slots(
     return {"healthy": True, "reason": "all due freshness-monitor slots have successful runs", "url": "", "checked_slots": checked}
 
 
+
+def _normalize_github_token(token: str) -> str:
+    """Accept either a raw GitHub token or a value prefixed with Bearer.
+
+    Render secrets are commonly stored as the raw token. Some operators paste
+    the complete Authorization value instead; blindly adding another Bearer
+    prefix makes a valid token fail authentication with HTTP 401.
+    """
+    normalized = token.strip()
+    if normalized[:7].lower() == "bearer ":
+        normalized = normalized[7:].strip()
+    if len(normalized) >= 2 and normalized[0] == normalized[-1] and normalized[0] in {"\'", '"'}:
+        normalized = normalized[1:-1].strip()
+    if not normalized or any(character.isspace() for character in normalized):
+        raise ValueError("GitHub token is empty or contains internal whitespace")
+    return normalized
+
+
 def _github_get(url: str, token: str) -> dict[str, Any]:
     request = urllib.request.Request(
         url,
         headers={
             "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
+            "Authorization": f"Bearer {_normalize_github_token(token)}",
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
@@ -208,7 +226,7 @@ def _github_post(url: str, token: str, payload: dict[str, Any]) -> None:
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
+            "Authorization": f"Bearer {_normalize_github_token(token)}",
             "X-GitHub-Api-Version": "2022-11-28",
             "Content-Type": "application/json",
         },
