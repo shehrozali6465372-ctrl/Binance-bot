@@ -54,6 +54,7 @@ jobs:
           B2_PREFIX: postgres/daily
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          BACKUP_MANIFEST_HMAC_KEY: ${{ secrets.BACKUP_MANIFEST_HMAC_KEY }}
           # This cadence intentionally bypasses the daily completion marker;
           # every execution writes a unique timestamped encrypted archive.
           BACKUP_RECOVERY_DISPATCH: "true"

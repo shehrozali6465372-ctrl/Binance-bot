@@ -1,6 +1,7 @@
 """Create an encrypted, target-pinned PostgreSQL logical backup in Backblaze B2."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -11,6 +12,11 @@ from datetime import timedelta
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse, parse_qs
+
+from scripts.backup_manifest import (
+    MANIFEST_INDEX_NAME, append_backup_manifest_index, parse_manifest_hmac_key,
+    verify_backup_manifest_index, verify_backup_record_against_b2,
+)
 
 
 @dataclass(frozen=True)
@@ -24,6 +30,7 @@ class BackupConfig:
     age_recipient: str
     b2_account: str
     b2_key: str
+    manifest_hmac_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -45,6 +52,7 @@ def config_from_env(env: dict[str, str] | None = None) -> BackupConfig:
         age_recipient=source.get("BACKUP_AGE_RECIPIENT", ""),
         b2_account=source.get("B2_APPLICATION_KEY_ID", ""),
         b2_key=source.get("B2_APPLICATION_KEY", ""),
+        manifest_hmac_key=source.get("BACKUP_MANIFEST_HMAC_KEY", ""),
     )
 
 
@@ -74,6 +82,7 @@ def validate_config(cfg: BackupConfig) -> None:
         raise ValueError("BACKUP_AGE_RECIPIENT must be an age public recipient")
     if not cfg.b2_account or not cfg.b2_key:
         raise ValueError("bucket-scoped B2 application credentials are required")
+    parse_manifest_hmac_key(cfg.manifest_hmac_key)
 
 
 def _pgpass_escape(value: str) -> str:
@@ -217,6 +226,44 @@ def _validate_live_backup_role(cfg: BackupConfig, pg_env: dict[str, str]) -> Non
         raise ValueError("live database role is not an approved read-only backup identity")
 
 
+def _sha1_file(path: Path) -> str:
+    digest = hashlib.sha1()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_manifest_index(remote_dir: str, rclone_env: dict[str, str]) -> str | None:
+    listing = subprocess.run(
+        ["rclone", "lsf", remote_dir, "--files-only", "--include", MANIFEST_INDEX_NAME],
+        check=True, env=rclone_env, capture_output=True, text=True,
+    ).stdout.splitlines()
+    if MANIFEST_INDEX_NAME not in {line.strip() for line in listing}:
+        return None
+    return subprocess.run(
+        ["rclone", "cat", f"{remote_dir}/{MANIFEST_INDEX_NAME}"],
+        check=True, env=rclone_env, capture_output=True, text=True,
+    ).stdout
+
+
+def _b2_archive_metadata(remote_dir: str, filename: str, rclone_env: dict[str, str]) -> dict | None:
+    result = subprocess.run(
+        ["rclone", "lsjson", remote_dir, "--files-only", "--hash", "--hash-type", "SHA-1", "--include", filename],
+        check=True, env=rclone_env, capture_output=True, text=True,
+    )
+    try:
+        items = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError("B2 archive metadata returned invalid JSON") from exc
+    if not isinstance(items, list):
+        raise ValueError("B2 archive metadata must be a JSON array")
+    matches = [item for item in items if isinstance(item, dict) and item.get("Name") == filename]
+    if len(matches) > 1:
+        raise ValueError("B2 archive metadata returned duplicate archive names")
+    return matches[0] if matches else None
+
+
 def build_backup_filename(now: datetime | None = None) -> str:
     timestamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return f"binance_publisher_production-{timestamp}.dump.age"
@@ -250,13 +297,31 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         ).stdout.strip()
         if not existing_filename or not existing_filename.startswith(f"binance_publisher_production-{slot_date}T") or not existing_filename.endswith(".dump.age"):
             raise ValueError("verified backup slot marker contains an invalid filename")
-        existing_objects = subprocess.run(
-            ["rclone", "lsf", remote_dir, "--files-only", "--include", existing_filename],
-            check=True, env=rclone_env, capture_output=True, text=True,
-        ).stdout.splitlines()
-        if existing_filename not in {line.strip() for line in existing_objects}:
+        existing_item = _b2_archive_metadata(remote_dir, existing_filename, rclone_env)
+        if existing_item is None:
             raise ValueError("verified backup slot marker references a missing B2 object")
-        return BackupRunResult(filename=existing_filename, slot_date=slot_date, uploaded=False)
+        if existing_item is not None:
+            existing_index = _read_manifest_index(remote_dir, rclone_env)
+            if existing_index is not None:
+                payload = verify_backup_manifest_index(
+                    manifest_json=existing_index,
+                    hmac_key=cfg.manifest_hmac_key,
+                    expected_database=cfg.expected_database,
+                    expected_host=cfg.expected_host,
+                )
+                records = {record["archive_name"]: record for record in payload["backups"]}
+                record = records.get(existing_filename)
+                if record is not None:
+                    hashes = existing_item.get("Hashes") if isinstance(existing_item.get("Hashes"), dict) else {}
+                    verify_backup_record_against_b2(
+                        record=record,
+                        archive_name=existing_filename,
+                        archive_sha1=hashes.get("SHA-1", ""),
+                        archive_size_bytes=existing_item.get("Size"),
+                    )
+                    return BackupRunResult(filename=existing_filename, slot_date=slot_date, uploaded=False)
+        # A legacy marker or archive absent from the signed index must never
+        # suppress a fresh encrypted backup after the authenticated-index rollout.
 
     filename = build_backup_filename(current)
     remote = f"{remote_dir}/{filename}"
@@ -279,8 +344,32 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         ], check=True, env=_base_command_env())
         dump_path.unlink(missing_ok=True)
         pgpass_path.unlink(missing_ok=True)
+        archive_sha1 = _sha1_file(encrypted_path)
+        archive_size = encrypted_path.stat().st_size
+        existing_index = _read_manifest_index(remote_dir, rclone_env)
+        new_record = {
+            "archive_name": filename,
+            "snapshot_at": current.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            "archive_sha1": archive_sha1,
+            "archive_size_bytes": archive_size,
+        }
+        index_contents = append_backup_manifest_index(
+            existing_manifest_json=existing_index,
+            new_record=new_record,
+            updated_at=current,
+            database=cfg.expected_database,
+            host=cfg.expected_host,
+            hmac_key=cfg.manifest_hmac_key,
+            retention_days=15,
+        )
+        index_path = tmp_path / MANIFEST_INDEX_NAME
+        index_path.write_text(index_contents, encoding="utf-8")
         subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=rclone_env)
-        subprocess.run(["rclone", "check", str(tmp_path), remote_dir, "--include", filename, "--one-way"], check=True, env=rclone_env)
+        subprocess.run(["rclone", "copyto", str(index_path), f"{remote_dir}/{MANIFEST_INDEX_NAME}"], check=True, env=rclone_env)
+        subprocess.run([
+            "rclone", "check", str(tmp_path), remote_dir,
+            "--include", filename, "--include", MANIFEST_INDEX_NAME, "--one-way",
+        ], check=True, env=rclone_env)
         marker_path = tmp_path / marker_name
         marker_path.write_text(filename + "\n", encoding="utf-8")
         subprocess.run(["rclone", "copyto", str(marker_path), marker_remote], check=True, env=rclone_env)

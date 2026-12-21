@@ -64,6 +64,20 @@ The dashboard option **“Keep prior versions for 14 days”** governs older ver
 
 All four values were checked against expected values without printing the public recipient.
 
+## Authenticated backup manifests — new RPO integrity gate (21 December 2026)
+
+The prefix contains one rolling `backup-rpo-manifest.json` index. Each new encrypted archive adds a record binding its exact filename and UTC snapshot time to the pinned production database/host, encrypted object byte size, and B2 SHA-1. The complete index is authenticated with HMAC-SHA256 using an independent 256-bit key. The freshness monitor requests B2 SHA-1 values (`rclone lsjson --hash --hash-type SHA-1`), downloads and verifies the single signed index, compares every candidate record against the actual B2 archive hash/size/name/target, then calculates the rolling 24-hour RPO from authenticated snapshot times. B2 `ModTime` and unsigned filenames are not accepted as proof of a snapshot. This keeps monitor verification to one B2 inventory read plus one index read rather than one metadata download per archive.
+
+**Required new GitHub Actions repository secret:** `BACKUP_MANIFEST_HMAC_KEY`. Generate a unique 32-byte key in a trusted local terminal (for example, `openssl rand -hex 32`) and store the 64-character hex value directly in repository Settings → Secrets and variables → Actions. Do not paste it into chat, source control, workflow logs, artifacts, or the B2 bucket. It must be independent of the B2 application key and AGE identity. The same secret is injected only into the Python backup and freshness processes; it is explicitly excluded from their `rclone`, `psql`, `pg_dump`, and `age` child-process environments.
+
+The hourly and daily backup workflows upload the encrypted archive, append its signed record to the single index, and remotely compare both objects before writing the completion marker. Both workflows share the same GitHub concurrency group, preventing concurrent index updates from overwriting each other. The freshness workflow verifies the index signature and B2 object SHA-1/size before accepting RPO coverage. A missing, invalid, mismatched, unsigned, renamed, or stale index record fails closed.
+
+**Rollout consequence:** existing archives have no authenticated sidecars. After the new code is enabled, the rolling 24-hour RPO monitor cannot pass until a full authenticated 24-hour history plus a valid pre-window anchor has accumulated. Expect an initial fail-closed warm-up of approximately 25 hours after the first signed backup. Do not waive this warm-up or claim RPO acceptance from legacy filename-only backups.
+
+The HMAC key is long-lived and is not automatically rotated. Do not replace it as an ordinary secret refresh: an existing index signed by the old key will fail verification. Rotation requires a planned index re-signing or controlled index reset, followed by a fresh 25-hour authenticated-history warm-up; neither procedure is automated in this change.
+
+The new secret has not been configured or read back by this review. The PR must remain unmerged until the repository owner creates `BACKUP_MANIFEST_HMAC_KEY` and verifies that the secret is present without revealing its value.
+
 ## Verified GitHub repository secrets
 
 - `BACKUP_POSTGRES_DSN` = present; value intentionally not read

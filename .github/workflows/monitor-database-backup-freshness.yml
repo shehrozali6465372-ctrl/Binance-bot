@@ -58,10 +58,13 @@ jobs:
           BACKUP_AUTO_RECOVERY_ENABLED: ${{ vars.BACKUP_AUTO_RECOVERY_ENABLED }}
         run: python scripts/recover_hourly_backup_if_stale.py
 
-      - name: Fail if encrypted backups exceed the 1-hour RPO target over the rolling 24-hour window
+      - name: Fail if authenticated encrypted backups exceed the 1-hour RPO target over the rolling 24-hour window
         env:
           B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
           B2_PREFIX: postgres/daily
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          BACKUP_MANIFEST_HMAC_KEY: ${{ secrets.BACKUP_MANIFEST_HMAC_KEY }}
+          BACKUP_EXPECTED_DATABASE: ${{ vars.BACKUP_EXPECTED_DATABASE }}
+          BACKUP_EXPECTED_HOST: ${{ vars.BACKUP_EXPECTED_HOST }}
         run: python scripts/check_backup_freshness.py
