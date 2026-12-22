@@ -250,3 +250,29 @@ This entry records the approved governance adjustment. It supersedes the indepen
 #### Safety status
 - No production DB writes/migrations, production restore, B2 object/manifest/retention/Object Lock changes, key rotations, Render configuration/deployment, CMS ingestion, media recovery, or publishing were performed. The only Neon mutation in this section was creation of a new empty database in the isolated PG18 rehearsal project.
 - Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Do not run the restore rehearsal until the owner updates the dedicated target DSN secret and expected database variable and read-only acceptance passes.
+
+### 11.6 Per-archive signed B2 backup receipts — merged and CI-verified (2026-12-22 17:31 UTC)
+
+#### Implementation and merge
+- Implemented the approved Section 9 receipt/reconciliation slice without changing the project architecture or activating publication paths.
+- PR #233, `feat: add independently signed B2 backup receipts`, merged by squash to `main` at commit `0a3798e0c78605b6f846b11456126ef611ae6fdb`. PR head was `7f7b6d45cca53ee3fe73912df06d5c6778972221`; base was `b561d77b7adf1ee35162921514568d7e4a982ee1`.
+- No third-party/Codex reviewer was requested. The PR had no requested reviewers; owner-only/AI-assisted review governance remained in force.
+- Added deterministic, domain-separated HMAC-SHA256 per-archive receipts. Each receipt binds the exact encrypted archive name, UTC snapshot time, pinned database and host, byte size, SHA-256, immutable B2 file/version ID, VERIFIED outcome, verification time, retention days and signing key ID.
+- The archive is independently read back from B2 and checked against local SHA-1, SHA-256 and size; the B2 immutable file ID is checked before/after read-back. The receipt is uploaded before the compatibility manifest and completion marker. Receipt upload failure therefore cannot create a successful completion marker.
+- The existing signed rolling manifest remains for migration compatibility. Its retention declaration is now 14 days to match the existing `rclone delete --min-age 14d` policy. A separate manual-only read-only workflow inventories B2 with `--b2-versions` and reconciles current archive versions with their signed receipts, detecting missing, duplicate/versioned, altered, orphaned, expired and retention-mismatched evidence.
+- Read-only B2 operations have bounded transient retries; B2 mutations disable high-level retries to reduce duplicate-version risk. Reconciliation is read-only and does not change B2 objects, lifecycle, Object Lock or retention.
+
+#### Verification
+- Focused backup/receipt suites: **52 passed, 0 failed**.
+- Full repository suite, using the existing declared-dependency environment `/tmp/binance-w2e-declared-venv`: **2,390 tests, 0 failures, 0 errors, 109 skipped**. An earlier run under bare system Python was invalid because Pillow and psycopg were absent; it is superseded by the successful declared-dependency run.
+- `compileall`, `git diff --check`, and YAML parsing of both backup workflows plus the new manual reconciliation workflow passed.
+- All hosted PR checks passed: pull-request safety, mocked safety, mocked announcement, Module 9 safe validation, PostgreSQL security integration, isolated PostgreSQL 16, isolated PostgreSQL 18, aggregate PostgreSQL integration and Python Layer 1 tests. `run-agent` was intentionally skipped by repository policy.
+- Main is confirmed at merge commit `0a3798e0c78605b6f846b11456126ef611ae6fdb`. This is source/CI acceptance only; no production receipt has yet been observed from a post-merge backup run.
+
+#### Remaining owner configuration and production gates
+- The backup writer currently uses compatibility mode with existing `BACKUP_MANIFEST_HMAC_KEY` as receipt key ID `legacy-manifest-v1`. No new receipt keyring was provisioned. Optional rotation requires `BACKUP_RECEIPT_HMAC_KEYRING_JSON`, `BACKUP_RECEIPT_ACTIVE_KEY_ID` and `BACKUP_RECEIPT_TRUSTED_KEY_IDS`; do not rotate or replace the existing manifest key as an ordinary secret refresh.
+- The manual receipt reconciler requires a separate bucket-scoped read-only B2 key and GitHub Actions secrets `B2_RECEIPT_VERIFY_APPLICATION_KEY_ID` and `B2_RECEIPT_VERIFY_APPLICATION_KEY`. They were not provisioned by this PR. Do not reuse the backup writer key, restore key or bucket-configuration audit key.
+- The separate bucket lifecycle/Object Lock audit still requires `B2_AUDIT_APPLICATION_KEY_ID` and `B2_AUDIT_APPLICATION_KEY`; these are distinct from the receipt-reconciliation credentials and remain owner-gated.
+- No production backup was manually dispatched to test the new code, no B2 object/manifest/retention/lock setting was changed, and no secret/variable/environment value was changed. Verify the next naturally scheduled post-merge backup for receipt creation before claiming live receipt acceptance; run the manual read-only reconciliation only after its dedicated read-only credentials are provisioned.
+- Existing RPO warm-up, sustained native scheduler reliability, observed B2 age-expiry, B2 lifecycle/Object Lock audit, disposable restore DSN/acceptance, measured RTO, and CMS persistent runtime/network gates remain open. The new receipt code does not close these live operational gates.
+- Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No publishing, CMS ingestion, media recovery, protected restore or production database mutation is authorized by this merge.
