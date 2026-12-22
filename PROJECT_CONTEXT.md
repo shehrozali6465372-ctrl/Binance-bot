@@ -10938,3 +10938,57 @@ This checkpoint supersedes conflicting older target-candidate and role-membershi
 - Focused restore tests: **17 passed, 0 failed**. Full repository suite using the existing dependency-complete test environments: **2,287 tests passed, 0 failures, 0 errors, 108 skipped** (`PYTHONPATH=/tmp/binance-module11-test-venv/lib/python3.11/site-packages:$PWD /tmp/binance-w2e-test-venv/bin/python -m unittest discover -s tests`, 190.796s). `compileall` for the changed Python files and `git diff --check` passed.
 - Code/test commit: `70805f6169b9a7c1b50b9e2c51c6ba67e2539085` on branch `fix/disposable-restore-pg18-role-query-20261219`, based on main `3f672cc7efe609ef24c5fba99f1ba6573f10c3ae`.
 - Code/test commit `70805f6169b9a7c1b50b9e2c51c6ba67e2539085` was pushed on branch `fix/disposable-restore-pg18-role-query-20261219`; PR #203 is OPEN, non-draft, and targets `main` (base SHA at creation `3f672cc7efe609ef24c5fba99f1ba6573f10c3ae`). No merge, restore rerun, database write, migration, production change, or deployment has been performed. The failed restore run remains failed; a fresh protected workflow run is required after this fix is merged to `main`. Any new run must again pass the environment approval gate and target only the pinned disposable database. Production remains **NO-GO**; publishing, CMS ingestion, and media recovery remain disabled.
+
+---
+
+## 2026-12-22 — Live continuation verification and PR #218 security hardening
+
+Checkpoint: 2026-12-22 09:18 UTC. This entry supplements earlier evidence; it does not authorize production activation.
+
+### Repository and worktree safety
+- Authoritative main at checkpoint: 0665d87dabc0801805f5ddc191e401793f4e932f.
+- Connected RDC localhost is online. Existing /root/Binance-bot checkout remains on feature/binance-cms-announcement-worker, HEAD 4ee119dae58a965ff8bbf8fb15dca0697405af17. Existing untracked .agents/, .claude/, .codex/, PRODUCTION_READINESS_LIVE_AUDIT_2026-12-19.md and skills-lock.json were preserved. No reset, clean, rebase, checkout or overwrite was performed on that checkout.
+- A separate clean verification worktree was created at /tmp/binance-pr218-secure-gate-20261222 for PR #218 validation. Existing worktrees were not reset or removed.
+
+### PR #218 — environment preflight hardening
+- PR #218 remains OPEN / DRAFT / UNMERGED, head 3d17dfac438f10cadd50e9ffd58ca75e4bfb7809, stacked on PR #215. Merge dependency remains #214 → #215 → #218.
+- Two current-head Codex P2 findings were addressed: all three protected workflows now require exactly one reviewer record of type User with the exact repository-owner login; and exactly one deployment branch-policy entry with total_count 1, name main, and type branch.
+- Both jq predicates are extracted from actual workflow source and executed in regression tests against positive and negative payloads, including Team/missing reviewer type, additional branch policy, and missing/empty policy arrays.
+- TDD evidence: new reviewer-type tests failed against the prior predicates (all three workflows accepted a Team reviewer), then passed after implementation. Focused tests.test_restore_postgres_from_b2 passed 23/23 locally. Full hosted Python suite passed 2,321 tests with 109 skipped and zero failures. PostgreSQL security integration and mocked announcement tests passed. Hosted workflow run 51018995431 passed on exact PR head 3d17dfac438f10cadd50e9ffd58ca75e4bfb7809. Local compileall, git diff --check, and YAML parsing for all three workflows passed.
+- Codex code review on exact current head reported no major issues. Fresh security re-review was requested and remains pending. The two P2 review threads were resolved after fixes and test evidence.
+
+### Live GitHub backup-restore Environment — read-only verification
+- Environment backup-restore: can_admins_bypass=false; exactly one required reviewer record of type User for the repository owner; custom_branch_policies=true; protected_branches=false; exactly one allowed deployment branch policy: main / branch.
+- Current live blocker: prevent_self_review=false. PR #218 requires prevent_self_review=true, so the new preflight correctly fails closed until an authorized Environment owner changes this setting. Do not weaken the workflow predicate to accept the current value.
+- Environment secret names BACKUP_AGE_IDENTITY_PROTECTED and BACKUP_RESTORE_POSTGRES_DSN are present. Referenced repository variable names are present. No secret values were read or printed. No Environment settings, secrets or variables were changed.
+- The Environment has only the repository owner as its required reviewer. With self-review prevention enabled, a different authorized actor must initiate a protected workflow so the owner can independently approve it.
+
+### Neon authoritative production identity — do not revoke the bootstrap edge
+- Authoritative target remains project Binance-bot-production-only (billowing-wildflower-89660878), PostgreSQL 18, primary branch br-damp-bird-bi3ouq70, database binance_publisher_production, endpoint ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech.
+- Authoritative production owner is neondb_owner. Its direct membership in binance_publisher_migrator, granted by cloud_admin with ADMIN=true, INHERIT=false, SET=false, is the expected PostgreSQL 16+ provider bootstrap edge and is accepted by production policy. Do not revoke it. The migration-login edge remains ADMIN=false, INHERIT=false, SET=true.
+- Connected Neon MCP exposes only org-falling-cake-29958307; it does not expose authoritative org-long-frog-46678902. Current RDC device has no installed neonctl, no Neon environment variable names, and no Neon CLI OAuth profile found. Therefore authoritative PG18 was not freshly re-queried during this session. Historical PG18 read-only evidence remains documented above; historical PG16 project withered-cherry-74978567 is not a substitute. No production SQL, role, grant, migration or credential changes were made.
+
+### Backup and Render live evidence
+- GitHub hourly encrypted backup run 51017025238 completed successfully. Its actual backup job succeeded and logs verified encrypted object binance_publisher_production-20261222T090112Z.dump.age in the private B2 backup prefix.
+- Render Cron binance-media-upload-recovery is on main, Starter/Singapore, schedule */10 * * * *, AutoDeploy off, command python scripts/run_render_backup_monitor.py.
+- Render Cron run at 09:01 UTC ended non-zero while hourly recovery was still in flight. The backup subsequently completed and was verified. The 09:10 UTC Cron run completed successfully and logged BACKUP_HOURLY_RECOVERY=RECOVERED, daily backup coverage PASS, and read-only media-monitor identity binance_backup_reader; media recovery remained disabled.
+- Native GitHub scheduled-slot coverage still has historical gaps and emits scheduler warnings. Successful manual recovery and a successful Render cycle do not establish sustained native scheduler reliability or final RPO/RTO acceptance.
+
+### Cloudflare live inventory
+- Connected Cloudflare account lists only one Worker: binance-backup-fallback-scheduler-staging. Its deployed version is 100% on the staging Worker; its Durable Object binding is BACKUP_DISPATCH_LOCK to BackupDispatchLock; workers.dev subdomain is enabled.
+- No production backup scheduler Worker is present in account inventory. The staging Worker has no observed Cron Trigger or custom domain in its deployed architecture. Logs/traces are disabled. No Cloudflare resource, binding, secret, schedule or deployment was changed.
+
+### CMS and activation posture
+- Render CMS service binance-cms-announcement-worker remains a Free Web Service on feature/binance-cms-announcement-worker, AutoDeploy on, public IP allowlist 0.0.0.0/0. This is not an always-on production Background Worker. No plan, network, deployment or environment setting was changed.
+- GitHub repository variables currently read BINANCE_AGENT_ENABLED=false, BINANCE_CMS_INGESTION_ENABLED=false, BINANCE_BACKUP_ENABLED=true, and BACKUP_AUTO_RECOVERY_ENABLED=true. Backup is enabled; agent publishing and CMS ingestion remain disabled. Render logs confirm media recovery remains disabled.
+- PR #216 remains OPEN / UNMERGED. Secret name BACKUP_MANIFEST_HMAC_KEY exists (metadata last updated 2026-12-21); its value, format and entropy were not read or verified. Signed manifest history and approximately 25-hour warm-up are not established.
+- PR #217 remains OPEN / UNMERGED. Its code allowlists approved owner identities, but must not use historical PG16 membership observation as production evidence; authoritative PG18 target identity must be re-established through the correct Neon CLI OAuth account before production conclusions.
+
+### Updated disposition
+- PR #218 source hardening and hosted/local tests: PASS; fresh Codex security re-review pending.
+- Live GitHub Environment self-review setting: BLOCKED (false, required true).
+- Authoritative Neon PG18 fresh CLI read-back: BLOCKED by current workstation/account scope; preserve expected cloud_admin bootstrap membership.
+- Backup recovery: recent successful encrypted backup and Render recovery cycle verified; sustained RPO/RTO and native schedule reliability remain unproven.
+- Cloudflare production Worker/schedule: absent; only staging Worker exists.
+- CMS persistent runtime/network posture: not production-qualified.
+- Overall project remains NO-GO / NOT PRODUCTION READY. Keep publishing, CMS ingestion and media recovery disabled. No production migration, production DB write, role change, secret change, protected workflow dispatch, restore, deployment, or activation was performed by this checkpoint.
