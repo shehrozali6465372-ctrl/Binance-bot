@@ -955,5 +955,16 @@ class GitHubAuthenticationInputTests(unittest.TestCase):
             self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
             _github_post("https://api.github.com/repos/owner/repo/actions/workflows/1/dispatches", "Bearer ghp_example-token", {"ref": "main"})
             self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
+class RenderDirectExecutionImportRegressionTests(unittest.TestCase):
+    def test_fallback_import_exposes_github_post_for_alert_dispatch(self):
+        from pathlib import Path
+
+        source = Path("scripts/independent_backup_watchdog.py").read_text(encoding="utf-8")
+        fallback_import = source.split("except ModuleNotFoundError:", 1)[1].split(
+            "WATCHDOG_ENFORCEMENT_START_UTC", 1
+        )[0]
+        self.assertIn("_github_post,", fallback_import)
+
+
 if __name__ == "__main__":
     unittest.main()
