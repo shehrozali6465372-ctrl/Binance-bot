@@ -100,3 +100,58 @@ This is an append-only continuation note for the Binance Square Write-to-Earn Ag
 - After the value update, re-run the existing monitor and require these checks to progress: conninfo parse → exact host/database allowlist → TLS active → current_database identity → aggregate read-only query. Stop on any failed check.
 - Independent watchdog on the same run: hourly backup PASS (recent manual backup); daily backup ALERT (03:30 UTC slot); freshness ALERT (06:07 UTC scheduled slot); health-alert workflow ALERT (03:11 UTC slot); three unhealthy workflows.
 - Production remains **NO-GO**. Keep all publishing, CMS ingestion and media recovery flags disabled.
+
+
+## 9. Backup reliability architecture decision — 2026-12-22
+
+This section records the reliability direction agreed in the 2026-12-22 continuation discussion. It is an architecture decision and implementation plan, NOT evidence that the system has already been implemented or accepted for production.
+
+### 9.1 Objective and reliability posture
+- Objective: evolve the existing backup/disaster-recovery system into a failure-tolerant, independently verifiable system. Do not describe it as crash-proof; design for component failure, retries, failover, detection, and tested recovery.
+- Preserve the existing Binance Square Write-to-Earn Agent architecture and all existing work. This decision applies to backup and disaster recovery; it does not authorize redesigning unrelated modules.
+- Production remains NO-GO until every applicable production acceptance gate has evidence and the owner explicitly authorizes release.
+
+### 9.2 Target architecture
+1. **Primary data source:** Neon PostgreSQL, using the existing restricted read-only backup identity and verified database/host identity.
+2. **Independent execution paths:** retain the existing GitHub Actions backup path and add/validate an independent fallback worker/scheduler path. Each path must have bounded retries, timeouts, observable terminal status, and idempotent dispatch. Avoid simultaneous destructive or conflicting operations.
+3. **Encrypted off-site storage:** preserve encryption before upload; evaluate a separate private B2 bucket or isolated backup namespace for immutable backup objects. Do not change the existing bucket or enable Object Lock until compatibility, cost, retention, recovery, and irreversible-setting implications are reviewed and separately authorized.
+4. **Per-archive evidence:** create an independently authenticated, signed receipt for each archive, binding at minimum archive identity/name, UTC snapshot time, pinned database identity, encrypted byte size, locally computed cryptographic digest, immutable B2 file/version identifier, and verification outcome. Do not make a mutable shared rolling manifest the sole source of truth.
+5. **Independent reconciliation:** compare signed receipts against actual B2 object/version inventory; detect missing, duplicate, altered, expired, and orphaned objects. Preserve backward compatibility with the existing authenticated manifest during migration.
+6. **Recovery assurance:** perform automated restore drills only against pinned disposable PostgreSQL targets, then validate decryption, database identity, schema, roles/ownership, constraints, indexes, row-level/application invariants, and measured recovery time. Keep production restore paths blocked.
+7. **Monitoring and alerting:** monitor backup age, missing schedule slots, failed jobs, receipt/object mismatch, storage retention, restore-drill results, and alert delivery independently of the backup execution path.
+
+### 9.3 Proposed reliability targets (not yet demonstrated)
+- RPO: no more than 1 hour.
+- RTO: no more than 4 hours.
+- Candidate backup interval: 30 minutes, subject to load/cost and sustained scheduled-run evidence.
+- Candidate freshness-monitor interval: 5 minutes, subject to rate limits and operational cost.
+- These are acceptance targets, not current verified service-level performance. A successful manual backup or one passing freshness check is not proof of sustained RPO compliance.
+
+### 9.4 Required failure handling
+- Bounded exponential backoff with jitter for transient network/provider failures.
+- Idempotency keys and durable dispatch/lease state to prevent duplicate work.
+- Explicit upload states; never publish a success receipt until upload completion, independent read-back, digest/size validation, and B2 version identity verification pass.
+- Resume/retry large uploads safely; quarantine incomplete or unverifiable artifacts.
+- Fail closed on identity, TLS, encryption, signature, retention, or integrity mismatch.
+- Independent watchdog must detect a missing backup even if the primary scheduler/worker is unavailable.
+- Retention policy must be internally consistent: object expiry and receipt/manifest retention must not leave valid-looking records for deleted archives or delete the only recoverable copies prematurely.
+- Separate least-privilege writer, read-only verifier/auditor, and cleanup credentials. Do not revoke or overwrite existing keys until replacements are provisioned and independently tested.
+- Evaluate Object Lock on a new/separate bucket first. Object Lock enablement can be irreversible; retention mode, default retention, legal-hold handling, lifecycle interaction, and recovery permissions require explicit review before any mutation.
+
+### 9.5 Implementation sequence
+1. Re-verify live workflow schedules, concurrency groups, run history, scheduler state, and current B2 configuration using read-only operations.
+2. Specify receipt schema, signing/key-rotation model, and legacy-manifest compatibility.
+3. Add tests first for receipt creation/verification, tampering, missing/duplicate objects, retention mismatch, concurrency, interrupted upload, retry/idempotency, and clock/time-window edge cases.
+4. Implement receipt-based evidence and independent reconciliation in an isolated worktree.
+5. Add or validate independent failover dispatch and freshness-driven recovery without silently enabling automatic production recovery.
+6. Align archive, receipt, manifest, and B2 lifecycle retention.
+7. Provision and test least-privilege credentials; preserve current credentials until cutover is proven.
+8. Add crash/fault-injection tests for worker termination, network loss, B2 rejection, partial/duplicate upload, corrupted archive, manifest/receipt damage, scheduler outage, and alert-delivery failure.
+9. Run restore drills against disposable databases and measure RPO/RTO evidence.
+10. Only after all gates pass, prepare a production change plan for explicit owner approval.
+
+### 9.6 Safety boundaries
+- This decision does NOT authorize production bucket changes, Object Lock enablement, credential rotation/revocation, production database writes/migrations, Render deployment/configuration changes, enabling automatic backup recovery, production restore, CMS ingestion, media recovery, or publishing.
+- Keep existing production safety flags and restore-target guards unchanged.
+- Do not claim production readiness, crash-proof behavior, sustained RPO/RTO compliance, or completed implementation until corresponding live evidence exists.
+- Continue from the existing repository state; do not reset worktrees, repeat migrations, or duplicate already completed work.
