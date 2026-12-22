@@ -247,6 +247,31 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
         self.assertIn("RuntimeError", alert["reason"])
         self.assertNotIn("secret-bearing", alert["reason"])
 
+    def test_render_value_error_detail_is_included_in_alert_without_credentials(self):
+        import os
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import main
+
+        env = {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "github-token",
+            "RENDER_API_KEY": "render-token",
+            "RENDER_OWNER_ID": "tea-db8u854s728c73b3pr60",
+            "RENDER_MEDIA_RECOVERY_SERVICE_ID": "crn-example",
+        }
+        error = ValueError(
+            "Render Cron event pagination cursor is missing or repeated"
+        )
+        with patch.dict(os.environ, env, clear=True), \
+             patch("scripts.check_backup_workflow_health.collect_health", return_value=[]), \
+             patch("scripts.check_backup_workflow_health.collect_render_media_health", side_effect=error), \
+             patch("scripts.check_backup_workflow_health.send_alert") as send_alert:
+            self.assertEqual(main(), 0)
+        alert = send_alert.call_args.args[0][0]
+        self.assertIn("pagination cursor is missing or repeated", alert["reason"])
+        self.assertNotIn("api.render.com", alert["reason"])
+        self.assertNotIn("render-secret", alert["reason"])
+
     def test_missing_render_api_key_is_reported_as_not_configured(self):
         import contextlib
         import io
@@ -481,3 +506,44 @@ class RenderLogPaginationCapacityRegressionTests(unittest.TestCase):
                     "crn-example", "render-token", "https://api.render.com/v1", owner_id="tea-example",
                     now=datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc), window_hours=24,
                 )
+
+
+class RenderLogPaginationHighVolumeRegressionTests(unittest.TestCase):
+    def test_default_24_hour_monitor_window_can_read_more_than_30_log_pages(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        page = 0
+
+        def fake_get(url, token):
+            nonlocal page
+            if "/events?" in url:
+                return {"events": [{
+                    "timestamp": "2026-12-18T23:59:00Z",
+                    "type": "cron_job_run_ended",
+                    "details": {"status": "successful"},
+                }]}
+            if "/logs?" in url:
+                page += 1
+                logs = []
+                if page == 1:
+                    logs = [
+                        {"timestamp": "2026-12-18T23:59:00Z", "message": "media recovery monitoring: pending_count=0, failed_count=0, expired_lease_count=0, unacknowledged_upload_count=0"},
+                        {"timestamp": "2026-12-18T23:59:00.100Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=HEALTHY"},
+                    ]
+                has_more = page < 35
+                response = {"logs": logs, "hasMore": has_more}
+                if has_more:
+                    response["nextStartTime"] = "2026-12-18T00:00:00Z"
+                    response["nextEndTime"] = f"2026-12-18T23:{59 - page:02d}:00Z"
+                return response
+            raise AssertionError(f"unexpected Render URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
+            result = collect_render_media_health(
+                "crn-example", "render-token", "https://api.render.com/v1", owner_id="tea-example",
+                now=datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc), window_hours=24,
+            )
+
+        self.assertEqual(page, 35)
+        self.assertTrue(result["healthy"])

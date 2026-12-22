@@ -1479,3 +1479,30 @@ class DailyBackupInFlightHealthRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RenderErrorDiagnosticsTests(unittest.TestCase):
+    def test_render_value_error_detail_is_bounded_and_redacts_urls_and_tokens(self):
+        from scripts.check_backup_workflow_health import _safe_render_error_detail
+
+        detail = _safe_render_error_detail(
+            ValueError("Render Cron event pagination cursor is missing or repeated")
+        )
+        self.assertEqual(
+            detail,
+            "Render Cron event pagination cursor is missing or repeated",
+        )
+
+        unknown = _safe_render_error_detail(ValueError(
+            "private payload https://api.render.com/v1/logs?token=secret "
+            "github_pat_abcdefghijklmnopqrstuvwxyz123456"
+        ))
+        self.assertEqual(unknown, "Render API returned invalid response data")
+        self.assertNotIn("api.render.com", unknown)
+        self.assertNotIn("secret", unknown)
+        self.assertNotIn("github_pat_", unknown)
+
+    def test_non_value_errors_do_not_expose_exception_text(self):
+        from scripts.check_backup_workflow_health import _safe_render_error_detail
+
+        self.assertIsNone(_safe_render_error_detail(RuntimeError("private detail")))

@@ -21,7 +21,40 @@ WORKFLOWS = {
 FRESHNESS_SLOTS_UTC = ((6, 7), (12, 7), (18, 7), (23, 7))
 FRESHNESS_SLOT_GRACE_HOURS = 2
 MAX_RENDER_EVENT_PAGES = 10
-MAX_RENDER_LOG_PAGES = 30
+# A 24-hour Render Cron window currently contains more than 3,000 app log
+# records. Scale the page budget with the requested window, while keeping a
+# hard ceiling for the supported seven-day maximum.
+MAX_RENDER_LOG_PAGES = 256
+
+
+_SAFE_RENDER_VALUE_ERRORS = frozenset({
+    "Render API returned an unexpected response",
+    "Render API events response is invalid",
+    "Render Cron event is invalid",
+    "Render Cron event details are invalid",
+    "Render Cron event pagination cursor is missing or repeated",
+    "Render Cron event pagination exceeded the safe page limit",
+    "Render application log entry is invalid",
+    "Render service ID, API token, and workspace owner ID are required",
+    "Render monitoring window must be between 1 and 168 hours",
+    "Render log pagination cursor is missing",
+    "Render log pagination cursor is repeated or does not advance backwards",
+    "Render log pagination exceeded the safe page limit",
+})
+
+
+def _safe_render_error_detail(exc: Exception) -> str | None:
+    """Expose only known static Render errors; never echo provider payload text."""
+    if not isinstance(exc, ValueError):
+        return None
+    if isinstance(exc, json.JSONDecodeError):
+        return "Render API returned invalid JSON"
+    detail = str(exc)
+    if detail in _SAFE_RENDER_VALUE_ERRORS:
+        return detail
+    return "Render API returned invalid response data"
+
+
 SCHEDULES = {
     "hourly-database-backup.yml": {
         # The backup workflow runs at minute 07 and 37 each hour. A 20-minute
@@ -1080,7 +1113,8 @@ def collect_render_media_health(
     page_url = logs_url
     seen_log_cursors: set[tuple[str, str]] = set()
     previous_end = current
-    for page_number in range(MAX_RENDER_LOG_PAGES):
+    max_log_pages = min(MAX_RENDER_LOG_PAGES, int(window_hours * 1.5) + 1)
+    for page_number in range(max_log_pages):
         log_payload = _render_get(page_url, token)
         logs.extend(_unwrap_render_items(log_payload, "logs"))
         if not log_payload.get("hasMore", False):
@@ -1239,13 +1273,18 @@ def main() -> int:
                 owner_id=render_owner_id,
             )
         except Exception as exc:
+            detail = _safe_render_error_detail(exc)
+            reason = f"Render read-only monitoring request failed: {type(exc).__name__}"
+            if detail:
+                reason += f" ({detail})"
             results.append({
                 "workflow": "Render backup and media monitor Cron",
                 "healthy": False,
-                "reason": f"Render read-only monitoring request failed: {type(exc).__name__}",
+                "reason": reason,
                 "url": "",
             })
-            print(f"RENDER_MEDIA_MONITOR=ERROR error_type={type(exc).__name__}")
+            suffix = f" detail={detail}" if detail else ""
+            print(f"RENDER_MEDIA_MONITOR=ERROR error_type={type(exc).__name__}{suffix}")
         else:
             event_metrics = render_health["event_summary"]
             log_metrics = render_health["log_summary"]
