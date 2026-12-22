@@ -37,6 +37,15 @@ class BackupScriptEntrypointTests(unittest.TestCase):
         self.assertNotIn("ModuleNotFoundError", result.stderr)
         self.assertIn("BACKUP_POSTGRES_DSN", result.stderr)
 
+    def test_receipt_reconciliation_script_direct_execution_requires_readonly_credentials(self):
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        env = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": os.environ.get("HOME", "/tmp"), "PYTHONPATH": ""}
+        result = subprocess.run([sys.executable, "scripts/reconcile_backup_receipts.py"], cwd=root, env=env, capture_output=True, text=True)
+        self.assertNotIn("ModuleNotFoundError", result.stderr)
+        self.assertIn("read-only B2 receipt credentials", result.stderr)
+
     def test_freshness_script_direct_execution_imports_manifest_module(self):
         import subprocess
         import sys
@@ -153,8 +162,12 @@ class BackupCredentialHandlingTests(unittest.TestCase):
         )
         from types import SimpleNamespace
         calls = []
+        receipt_documents = []
         def fake_run(command, check, env, **kwargs):
             calls.append((command, env.copy()))
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('.receipt.json'):
+                receipt_documents.append(Path(command[2]).read_text())
+                return SimpleNamespace(stdout='')
             if command[0] == 'rclone':
                 self.assertEqual(env.get('RCLONE_B2_HARD_DELETE'), 'true')
                 if command[1] == 'copyto' and command[-1].endswith('.b2-readback'):
@@ -198,7 +211,7 @@ class BackupCredentialHandlingTests(unittest.TestCase):
                 verify_backup_record_against_b2(record=record, archive_name=archive_path.name, archive_sha1=hashlib.sha1(archive_path.read_bytes()).hexdigest(), archive_size_bytes=archive_path.stat().st_size, archive_file_id="4_test_b2_immutable_file_version_id")
         with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
             run_backup(cfg)
-        self.assertEqual([call[0][0] for call in calls], ['rclone', 'psql', 'pg_dump', 'age', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone'])
+        self.assertEqual([call[0][0] for call in calls], ['rclone', 'psql', 'pg_dump', 'age', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone'])
         self.assertEqual(calls[0][0][1], 'lsf')
         self.assertEqual(calls[4][0][1], 'lsf')
         self.assertEqual(calls[5][0][1], 'copyto')
@@ -209,13 +222,22 @@ class BackupCredentialHandlingTests(unittest.TestCase):
         self.assertTrue(calls[7][0][-1].endswith('.b2-readback'))
         self.assertEqual(calls[8][0][1], 'lsjson')
         self.assertEqual(calls[9][0][1], 'copyto')
-        self.assertTrue(calls[9][0][-1].endswith('backup-rpo-manifest.json'))
-        self.assertEqual(calls[10][0][1], 'check')
-        self.assertIn('--one-way', calls[10][0])
-        self.assertIn('--include', calls[10][0])
-        self.assertTrue(Path(calls[10][0][2]).name.startswith('binance-db-backup-'))
-        self.assertEqual(calls[11][0][1], 'copyto')
-        self.assertIn('backup-complete-', calls[11][0][-1])
+        self.assertTrue(calls[9][0][-1].endswith('.dump.age.receipt.json'))
+        self.assertEqual(calls[5][0][calls[5][0].index('--retries') + 1], '1')
+        self.assertEqual(calls[5][0][calls[5][0].index('--low-level-retries') + 1], '10')
+        from scripts.backup_receipts import verify_backup_receipt
+        receipt = json.loads(receipt_documents[0])
+        self.assertEqual(receipt['payload']['archive_sha256'], __import__('hashlib').sha256(b'encrypted-backup').hexdigest())
+        self.assertEqual(receipt['payload']['b2_file_id'], '4_test_b2_immutable_file_version_id')
+        self.assertEqual(calls[10][0][1], 'copyto')
+        self.assertTrue(calls[10][0][-1].endswith('backup-rpo-manifest.json'))
+        self.assertEqual(calls[11][0][1], 'check')
+        self.assertIn('--one-way', calls[11][0])
+        self.assertIn('--include', calls[11][0])
+        self.assertTrue(any(arg.endswith('.receipt.json') for arg in calls[11][0]))
+        self.assertTrue(Path(calls[11][0][2]).name.startswith('binance-db-backup-'))
+        self.assertEqual(calls[12][0][1], 'copyto')
+        self.assertIn('backup-complete-', calls[12][0][-1])
         self.assertNotIn(cfg.dsn, str(calls[2][0]))
 
 
@@ -569,3 +591,50 @@ class BackupRoleSqlCoverageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackupReceiptFailureSafetyTests(unittest.TestCase):
+    def test_receipt_upload_failure_never_writes_manifest_or_completion_marker(self):
+        import subprocess
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from scripts.backup_postgres_to_b2 import BackupConfig, run_backup
+
+        cfg = BackupConfig(
+            dsn='postgresql://binance_backup_reader:secret@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='key-secret', manifest_hmac_key='ab' * 32,
+        )
+        commands = []
+        def fake_run(command, check, env, **kwargs):
+            commands.append(command)
+            if command[0] == 'rclone' and command[1] == 'lsf':
+                return SimpleNamespace(stdout='')
+            if command[0] == 'rclone' and command[1] == 'lsjson':
+                name = command[command.index('--include') + 1]
+                return SimpleNamespace(stdout=json.dumps([{
+                    'Name': name, 'Size': len(b'encrypted-bytes'), 'ID': '4_receipt_failure_test_version_id'
+                }]))
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('.b2-readback'):
+                Path(command[-1]).write_bytes(b'encrypted-bytes')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('.receipt.json'):
+                raise subprocess.CalledProcessError(1, command)
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout=valid_live_backup_role_json())
+            if command[0] == 'pg_dump':
+                Path(command[command.index('--file') + 1]).write_bytes(b'dump')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'encrypted-bytes')
+            return SimpleNamespace(stdout='')
+
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaises(subprocess.CalledProcessError):
+                run_backup(cfg, now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc))
+
+        destinations = [command[-1] for command in commands if command[0] == 'rclone' and command[1] == 'copyto']
+        self.assertTrue(any(destination.endswith('.receipt.json') for destination in destinations))
+        self.assertFalse(any(destination.endswith('backup-rpo-manifest.json') for destination in destinations))
+        self.assertFalse(any('backup-complete-' in destination for destination in destinations))

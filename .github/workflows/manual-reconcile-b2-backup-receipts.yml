@@ -1,0 +1,56 @@
+name: Manual read-only B2 backup receipt reconciliation
+run-name: B2 receipt reconciliation [${{ github.ref_name }}]
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binance-backup-receipt-reconciliation
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: vars.BINANCE_BACKUP_ENABLED == 'true'
+    name: Reconcile signed receipts against B2 object versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Restrict manual dispatch to default branch
+        env:
+          ACTUAL_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -eu
+          test "$ACTUAL_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo "::error::B2 receipt reconciliation is restricted to the default branch"
+            exit 2
+          }
+
+      - name: Checkout trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install rclone
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends rclone
+
+      - name: Reconcile per-archive receipts with read-only B2 inventory
+        env:
+          B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
+          B2_PREFIX: postgres/daily
+          B2_RECEIPT_VERIFY_APPLICATION_KEY_ID: ${{ secrets.B2_RECEIPT_VERIFY_APPLICATION_KEY_ID }}
+          B2_RECEIPT_VERIFY_APPLICATION_KEY: ${{ secrets.B2_RECEIPT_VERIFY_APPLICATION_KEY }}
+          BACKUP_MANIFEST_HMAC_KEY: ${{ secrets.BACKUP_MANIFEST_HMAC_KEY }}
+          BACKUP_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.BACKUP_RECEIPT_HMAC_KEYRING_JSON }}
+          BACKUP_RECEIPT_ACTIVE_KEY_ID: ${{ vars.BACKUP_RECEIPT_ACTIVE_KEY_ID }}
+          BACKUP_RECEIPT_TRUSTED_KEY_IDS: ${{ vars.BACKUP_RECEIPT_TRUSTED_KEY_IDS }}
+          BACKUP_RECEIPT_RETENTION_DAYS: "14"
+          BACKUP_EXPECTED_DATABASE: ${{ vars.BACKUP_EXPECTED_DATABASE }}
+          BACKUP_EXPECTED_HOST: ${{ vars.BACKUP_EXPECTED_HOST }}
+        run: python scripts/reconcile_backup_receipts.py
