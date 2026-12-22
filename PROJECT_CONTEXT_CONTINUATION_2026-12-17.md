@@ -197,3 +197,23 @@ This entry supersedes earlier live-state observations where explicitly noted. It
 - No production SQL write, migration, role/grant change, B2 bucket configuration/retention/Object Lock change, signed-manifest backfill, key rotation/revocation, Render configuration change/deployment, production restore, CMS ingestion, media recovery, or publishing was performed in this verification. The existing Render-triggered hourly recovery path continued its normal encrypted backup uploads; those routine backup objects are not a bucket-configuration change or legacy-manifest backfill.
 - Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`.
 - Overall production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO** until B2 retention/key audit, signed-index RPO evidence, protected disposable restore/AGE verification, and all other production gates are closed and the owner explicitly authorizes release.
+
+## 11. AI-review quota independence and owner-only backup restore authorization — 2026-12-22
+
+This entry records the approved governance adjustment. It supersedes the independent-reviewer owner action in Section 10.5 for the three manual `backup-restore` workflows. It does not authorize production restore, publishing, or any database mutation.
+
+### 11.1 Verified GitHub review/merge policy
+- Live `main` branch protection was read through GitHub API. Required status checks are exactly: `Isolated PostgreSQL integration acceptance`, `Mocked Module 9 validation (no live providers)`, `mocked-safety-tests`, `mocked-announcement-tests`, `postgres-security-integration`, `pull-request-safety`, and `python-layer1-tests`.
+- No Codex/AI review check is in the required status-check list. Required PR approval count is `0`; stale reviews are dismissed; admin enforcement is enabled. Therefore Codex review can remain advisory/optional and Codex quota exhaustion must not be made a merge blocker. The seven CI/security/integration checks remain mandatory and unchanged.
+- Do not create a third-person reviewer policy or add a collaborator/team. AI review comments may still be used when available, but their absence or quota exhaustion is not a required-check failure.
+
+### 11.2 Backup restore workflow authorization model
+- The three manual workflows are `manual-disposable-database-restore.yml`, `manual-verify-age-identity.yml`, and `disposable-db-connection-acceptance.yml`.
+- Replace the independent required-reviewer dependency with a repository-owner-only manual dispatch gate. Require `workflow_dispatch`, the exact default branch, and both `github.actor` and `github.triggering_actor` to match `github.repository_owner` case-insensitively. Checking `triggering_actor` is necessary so a non-owner rerun cannot inherit the original owner's authorization.
+- Continue to require GitHub Environment `backup-restore` to have `can_admins_bypass=false`, no `required_reviewers` protection rule, and exactly one deployment branch policy for `main`. Environment secrets remain scoped to this environment.
+- This is not equivalent to independent second-person approval. It is an explicit owner-operated control, with CI/security checks still mandatory for PR merges. Manual restore remains pinned to the disposable PostgreSQL host/database/role; production restore is not authorized.
+
+### 11.3 Implementation and verification status
+- Implementation branch: `fix/backup-restore-owner-only-approval-20261222`, based on main `94d19dec9c8f2cd267e5515e6f7d5c06fd4b876d`.
+- Added owner-gate regression tests covering manual-dispatch enforcement, owner identity, rerun actor identity, rejection of required reviewers/admin bypass, and exact `main` deployment branch policy.
+- Existing restore workflow tests were updated to assert the owner-only model. Focused suites passed: restore tests 22/22, AGE identity tests 5/5, and new owner-gate tests 4/4. Full repository suite passed: 2,362 tests, 109 skipped, zero failures, in 206.618 seconds. `compileall`, all three workflow YAML parses, and `git diff --check` passed. PR/hosted CI and live Environment update remain pending; do not infer production readiness from this code change.
