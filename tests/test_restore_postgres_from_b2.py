@@ -143,7 +143,8 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                 self.assertIn(prefix, workflow)
                 predicate = workflow.split(prefix, 1)[1].split("' <<<", 1)[0]
                 self.assertIn('(.reviewers | length) == 1', predicate)
-                self.assertIn('.reviewers[0].reviewer.login == $owner', predicate)
+                self.assertIn('ascii_downcase', predicate)
+                self.assertIn('($owner | ascii_downcase)', predicate)
                 self.assertNotIn('any(', predicate)
 
                 environment = {
