@@ -110,6 +110,29 @@ class BackupFreshnessTests(unittest.TestCase):
         self.assertLessEqual(result["max_gap_seconds"], 1800)
         self.assertGreaterEqual(result["checked_backups"], 49)
 
+    def test_rpo_coverage_rejects_malformed_b2_hash_metadata(self):
+        items = self._continuous_items()
+        signed_index = self.manifest_index_json(items)
+        malformed_values = (
+            None,
+            "not-an-object",
+            {"SHA-1": None},
+            {"SHA-1": "not-a-sha1"},
+        )
+        for hashes in malformed_values:
+            candidate = [dict(item, Hashes=hashes) for item in items]
+            with self.subTest(hashes=hashes), self.assertRaisesRegex(
+                ValueError, "B2 hash metadata is invalid"
+            ):
+                evaluate_rpo_coverage(
+                    candidate,
+                    now=self.now,
+                    manifest_index_json=signed_index,
+                    manifest_hmac_key="ab" * 32,
+                    expected_database="binance_publisher_production",
+                    expected_host="db.example.neon.tech",
+                )
+
     def test_rpo_coverage_rejects_candidate_archive_missing_from_signed_index(self):
         items = self._continuous_items()
         incomplete_index = self.manifest_index_json(items[:-1])
