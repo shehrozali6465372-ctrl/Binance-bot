@@ -955,5 +955,73 @@ class GitHubAuthenticationInputTests(unittest.TestCase):
             self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
             _github_post("https://api.github.com/repos/owner/repo/actions/workflows/1/dispatches", "Bearer ghp_example-token", {"ref": "main"})
             self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
+
+class DirectExecutionImportFallbackTests(unittest.TestCase):
+    def test_direct_execution_import_fallback_exposes_alert_post_helper(self):
+        import builtins
+        import importlib.util
+        import sys
+        import types
+        from pathlib import Path
+        from unittest.mock import Mock
+
+        repo_root = Path(__file__).resolve().parents[1]
+        scripts_dir = repo_root / "scripts"
+        fallback = types.ModuleType("check_backup_workflow_health")
+        fallback.SCHEDULES = {}
+        fallback.WORKFLOWS = {}
+        fallback._github_get = Mock(side_effect=[
+            {"workflows": [{
+                "id": 123,
+                "path": ".github/workflows/backup-workflow-health-alert.yml",
+                "state": "active",
+            }]},
+            {"workflow_runs": []},
+        ])
+        fallback._github_post = Mock()
+        for name in (
+            "evaluate_expected_slots",
+            "evaluate_latest_run",
+            "_hourly_backup_job_succeeded",
+            "_timestamp",
+            "recover_missed_hourly_backup",
+            "recover_missed_daily_backup",
+            "recover_missed_freshness_slot",
+        ):
+            setattr(fallback, name, lambda *args, **kwargs: None)
+
+        real_import = builtins.__import__
+
+        def force_direct_execution_fallback(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "scripts.check_backup_workflow_health":
+                raise ModuleNotFoundError("No module named 'scripts.check_backup_workflow_health'")
+            return real_import(name, globals, locals, fromlist, level)
+
+        with patch.dict(sys.modules, {"check_backup_workflow_health": fallback}), patch(
+            "builtins.__import__", side_effect=force_direct_execution_fallback
+        ):
+            spec = importlib.util.spec_from_file_location(
+                "independent_backup_watchdog_direct_execution_test",
+                scripts_dir / "independent_backup_watchdog.py",
+            )
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            result = module.dispatch_backup_health_alert_fallback(
+                "owner/repo",
+                "token",
+                "https://api.github.com",
+                enabled=True,
+                unhealthy=True,
+                now=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
+            )
+
+        self.assertEqual(result["state"], "dispatched")
+        fallback._github_post.assert_called_once_with(
+            "https://api.github.com/repos/owner/repo/actions/workflows/123/dispatches",
+            "token",
+            {"ref": "main", "inputs": {"alert_only": "true"}},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
