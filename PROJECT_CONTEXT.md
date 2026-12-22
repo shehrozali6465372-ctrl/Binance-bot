@@ -10989,6 +10989,7 @@ Checkpoint: 2026-12-22 09:18 UTC. This entry supplements earlier evidence; it do
 
 ### CMS and activation posture
 - Render CMS service binance-cms-announcement-worker remains a Free Web Service on feature/binance-cms-announcement-worker, AutoDeploy on, public IP allowlist 0.0.0.0/0. This is not an always-on production Background Worker. No plan, network, deployment or environment setting was changed.
+- Read-only HTTP health probe returned 200 with JSON status ok and ingestion disabled (13.03s response, consistent with a cold start). No ingestion or publication action was triggered.
 - GitHub repository variables currently read BINANCE_AGENT_ENABLED=false, BINANCE_CMS_INGESTION_ENABLED=false, BINANCE_BACKUP_ENABLED=true, and BACKUP_AUTO_RECOVERY_ENABLED=true. Backup is enabled; agent publishing and CMS ingestion remain disabled. Render logs confirm media recovery remains disabled.
 - PR #216 remains OPEN / UNMERGED. Secret name BACKUP_MANIFEST_HMAC_KEY exists (metadata last updated 2026-12-21); its value, format and entropy were not read or verified. Signed manifest history and approximately 25-hour warm-up are not established.
 - PR #217 remains OPEN / UNMERGED. Its code allowlists approved owner identities, but must not use historical PG16 membership observation as production evidence; authoritative PG18 target identity must be re-established through the correct Neon CLI OAuth account before production conclusions.
