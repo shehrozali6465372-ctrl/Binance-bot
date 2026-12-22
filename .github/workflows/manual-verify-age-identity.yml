@@ -51,6 +51,7 @@ jobs:
           environment_json="$(curl --fail --silent --show-error --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" "$api")"
           jq -e --arg owner "$EXPECTED_REVIEWER" '
             .can_admins_bypass == false and
+            (.protection_rules | type) == "array" and
             ([.protection_rules[]? | select(.type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length) == 1 and .reviewers[0].type == "User" and (.reviewers[0].reviewer.login | ascii_downcase) == ($owner | ascii_downcase))] | length == 1) and
             .deployment_branch_policy.custom_branch_policies == true and
             .deployment_branch_policy.protected_branches == false

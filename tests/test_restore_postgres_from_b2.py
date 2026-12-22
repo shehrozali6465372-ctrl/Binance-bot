@@ -188,6 +188,11 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                 missing_reviewer_type = json.loads(json.dumps(environment))
                 del missing_reviewer_type['protection_rules'][0]['reviewers'][0]['type']
                 self.assertNotEqual(evaluate(missing_reviewer_type).returncode, 0)
+                object_shaped_rules = json.loads(json.dumps(environment))
+                object_shaped_rules['protection_rules'] = {
+                    'unexpected': object_shaped_rules['protection_rules'][0]
+                }
+                self.assertNotEqual(evaluate(object_shaped_rules).returncode, 0)
                 wrong_identity = json.loads(json.dumps(environment))
                 wrong_identity['protection_rules'][0]['reviewers'][0]['reviewer']['login'] = 'binance-bot-owner'
                 self.assertNotEqual(evaluate(wrong_identity).returncode, 0)
