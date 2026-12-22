@@ -356,9 +356,13 @@ class BackupReceiptWorkflowContractTests(unittest.TestCase):
 
     def test_reconciliation_workflow_is_manual_read_only_and_requires_dedicated_key(self):
         root = __import__('pathlib').Path(__file__).resolve().parents[1]
-        source = (root / '.github' / 'workflows' / 'manual-reconcile-b2-backup-receipts.yml').read_text()
+        source = (root / '.github' / 'workflows' / 'reconcile-b2-backup-receipts.yml').read_text()
         self.assertIn('workflow_dispatch:', source)
-        self.assertNotIn('schedule:', source)
+        self.assertIn('schedule:', source)
+        self.assertIn('cron: "17,47 * * * *"', source)
+        self.assertIn("if: vars.BINANCE_BACKUP_ENABLED == 'true' && vars.BACKUP_RECEIPT_RECONCILIATION_ENABLED == 'true'", source)
+        self.assertIn('group: binance-production-db-backup', source)
+        self.assertIn('cancel-in-progress: false', source)
         self.assertIn('contents: read', source)
         self.assertIn('B2_RECEIPT_VERIFY_APPLICATION_KEY_ID: ${{ secrets.B2_RECEIPT_VERIFY_APPLICATION_KEY_ID }}', source)
         self.assertIn('B2_RECEIPT_VERIFY_APPLICATION_KEY: ${{ secrets.B2_RECEIPT_VERIFY_APPLICATION_KEY }}', source)
