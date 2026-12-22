@@ -75,5 +75,8 @@ jobs:
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           BACKUP_MANIFEST_HMAC_KEY: ${{ secrets.BACKUP_MANIFEST_HMAC_KEY }}
+          BACKUP_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.BACKUP_RECEIPT_HMAC_KEYRING_JSON }}
+          BACKUP_RECEIPT_ACTIVE_KEY_ID: ${{ vars.BACKUP_RECEIPT_ACTIVE_KEY_ID }}
+          BACKUP_RECEIPT_TRUSTED_KEY_IDS: ${{ vars.BACKUP_RECEIPT_TRUSTED_KEY_IDS }}
           BACKUP_RECOVERY_DISPATCH: ${{ inputs.recovery_run }}
         run: python scripts/backup_postgres_to_b2.py

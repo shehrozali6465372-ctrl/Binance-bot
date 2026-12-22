@@ -1,12 +1,15 @@
 """Create an encrypted, target-pinned PostgreSQL logical backup in Backblaze B2."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from datetime import timedelta
 from datetime import datetime, timezone
@@ -18,11 +21,13 @@ if __package__:
         MANIFEST_INDEX_NAME, append_backup_manifest_index, extract_b2_archive_sha1, parse_manifest_hmac_key,
         verify_backup_manifest_index, verify_backup_record_against_b2,
     )
+    from .backup_receipts import create_backup_receipt, parse_receipt_keyring
 else:
     from backup_manifest import (
         MANIFEST_INDEX_NAME, append_backup_manifest_index, extract_b2_archive_sha1, parse_manifest_hmac_key,
         verify_backup_manifest_index, verify_backup_record_against_b2,
     )
+    from backup_receipts import create_backup_receipt, parse_receipt_keyring
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,9 @@ class BackupConfig:
     b2_account: str
     b2_key: str
     manifest_hmac_key: str = ""
+    receipt_hmac_keyring_json: str = ""
+    receipt_active_key_id: str = ""
+    receipt_trusted_key_ids: str = ""
 
 
 @dataclass(frozen=True)
@@ -59,6 +67,9 @@ def config_from_env(env: dict[str, str] | None = None) -> BackupConfig:
         b2_account=source.get("B2_APPLICATION_KEY_ID", ""),
         b2_key=source.get("B2_APPLICATION_KEY", ""),
         manifest_hmac_key=source.get("BACKUP_MANIFEST_HMAC_KEY", ""),
+        receipt_hmac_keyring_json=source.get("BACKUP_RECEIPT_HMAC_KEYRING_JSON", ""),
+        receipt_active_key_id=source.get("BACKUP_RECEIPT_ACTIVE_KEY_ID", ""),
+        receipt_trusted_key_ids=source.get("BACKUP_RECEIPT_TRUSTED_KEY_IDS", ""),
     )
 
 
@@ -89,6 +100,12 @@ def validate_config(cfg: BackupConfig) -> None:
     if not cfg.b2_account or not cfg.b2_key:
         raise ValueError("bucket-scoped B2 application credentials are required")
     parse_manifest_hmac_key(cfg.manifest_hmac_key)
+    parse_receipt_keyring(
+        legacy_hmac_key=cfg.manifest_hmac_key,
+        keyring_json=cfg.receipt_hmac_keyring_json,
+        active_key_id=cfg.receipt_active_key_id,
+        trusted_key_ids=cfg.receipt_trusted_key_ids,
+    )
 
 
 def _pgpass_escape(value: str) -> str:
@@ -240,24 +257,87 @@ def _sha1_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _is_transient_rclone_error(exc: BaseException) -> bool:
+    if isinstance(exc, OSError):
+        return getattr(exc, "errno", None) in {
+            errno.ETIMEDOUT, errno.ECONNRESET, errno.ECONNREFUSED,
+            errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EPIPE,
+        }
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return True
+    if isinstance(exc, subprocess.CalledProcessError):
+        detail = exc.stderr or exc.output or ""
+        if isinstance(detail, bytes):
+            detail = detail.decode("utf-8", errors="ignore")
+        lowered = str(detail).lower()
+        return any(marker in lowered for marker in (
+            "429", "500", "502", "503", "504", "timed out", "timeout",
+            "connection reset", "connection refused", "temporary failure",
+            "network is unreachable", "unexpected eof", "broken pipe",
+        ))
+    return False
+
+
+def _run_rclone_read(
+    command: list[str], env: dict[str, str], *, attempts: int = 3,
+    base_delay_seconds: float = 0.5, timeout_seconds: int = 120,
+    sleep=time.sleep, jitter=random.uniform,
+):
+    """Retry only read-only B2 operations with bounded exponential backoff+jitter."""
+    if attempts < 1 or base_delay_seconds < 0 or timeout_seconds <= 0:
+        raise ValueError("B2 read retry policy is invalid")
+    for attempt in range(attempts):
+        try:
+            return subprocess.run(
+                command, check=True, env=env, capture_output=True, text=True,
+                timeout=timeout_seconds,
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+            if not _is_transient_rclone_error(exc) or attempt + 1 >= attempts:
+                raise
+            backoff = min(base_delay_seconds * (2 ** attempt), 4.0)
+            sleep(backoff + jitter(0.0, backoff * 0.25))
+    raise AssertionError("unreachable B2 read retry state")
+
+
+def _run_rclone_write(command: list[str], env: dict[str, str]):
+    """Run one B2 mutation without high-level retries that could create versions."""
+    if not command or command[0] != "rclone" or command[1] not in {"copyto", "delete"}:
+        raise ValueError("B2 write helper accepts only copyto or delete operations")
+    if command[1] == "copyto":
+        if len(command) != 4:
+            raise ValueError("B2 copyto command shape is invalid")
+        safe_command = command[:3] + ["--retries", "1", "--low-level-retries", "10"] + command[3:]
+    else:
+        safe_command = command[:2] + ["--retries", "1", "--low-level-retries", "10"] + command[2:]
+    return subprocess.run(safe_command, check=True, env=env)
+
+
 def _read_manifest_index(remote_dir: str, rclone_env: dict[str, str]) -> str | None:
-    listing = subprocess.run(
+    listing = _run_rclone_read(
         ["rclone", "lsf", remote_dir, "--files-only", "--include", MANIFEST_INDEX_NAME],
-        check=True, env=rclone_env, capture_output=True, text=True,
+        rclone_env,
     ).stdout.splitlines()
     if MANIFEST_INDEX_NAME not in {line.strip() for line in listing}:
         return None
-    return subprocess.run(
-        ["rclone", "cat", f"{remote_dir}/{MANIFEST_INDEX_NAME}"],
-        check=True, env=rclone_env, capture_output=True, text=True,
+    return _run_rclone_read(
+        ["rclone", "cat", f"{remote_dir}/{MANIFEST_INDEX_NAME}"], rclone_env,
     ).stdout
 
 
 def _read_b2_archive_version(remote_dir: str, filename: str, rclone_env: dict[str, str]) -> dict:
     """Read the exact current B2 object and its immutable per-version file ID."""
-    result = subprocess.run(
+    result = _run_rclone_read(
         ["rclone", "lsjson", remote_dir, "--files-only", "--no-modtime", "--no-mimetype", "--include", filename],
-        check=True, env=rclone_env, capture_output=True, text=True,
+        rclone_env,
     )
     try:
         items = json.loads(result.stdout)
@@ -272,9 +352,9 @@ def _read_b2_archive_version(remote_dir: str, filename: str, rclone_env: dict[st
 
 
 def _b2_archive_metadata(remote_dir: str, filename: str, rclone_env: dict[str, str]) -> dict | None:
-    result = subprocess.run(
+    result = _run_rclone_read(
         ["rclone", "lsjson", remote_dir, "--files-only", "--hash", "--hash-type", "SHA-1", "--include", filename],
-        check=True, env=rclone_env, capture_output=True, text=True,
+        rclone_env,
     )
     try:
         items = json.loads(result.stdout)
@@ -310,14 +390,13 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
     })
     remote_dir = f"b2:{cfg.bucket}/{cfg.prefix.strip('/')}"
     marker_remote = f"{remote_dir}/{marker_name}"
-    marker_listing = subprocess.run(
+    marker_listing = _run_rclone_read(
         ["rclone", "lsf", remote_dir, "--files-only", "--include", marker_name],
-        check=True, env=rclone_env, capture_output=True, text=True,
+        rclone_env,
     ).stdout.splitlines()
     if marker_name in {line.strip() for line in marker_listing} and not recovery_dispatch:
-        existing_filename = subprocess.run(
-            ["rclone", "cat", marker_remote], check=True, env=rclone_env,
-            capture_output=True, text=True,
+        existing_filename = _run_rclone_read(
+            ["rclone", "cat", marker_remote], rclone_env,
         ).stdout.strip()
         if not existing_filename or not existing_filename.startswith(f"binance_publisher_production-{slot_date}T") or not existing_filename.endswith(".dump.age"):
             raise ValueError("verified backup slot marker contains an invalid filename")
@@ -372,7 +451,7 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         archive_sha1 = _sha1_file(encrypted_path)
         archive_size = encrypted_path.stat().st_size
         existing_index = _read_manifest_index(remote_dir, rclone_env)
-        subprocess.run(["rclone", "copyto", str(encrypted_path), remote], check=True, env=rclone_env)
+        _run_rclone_write(["rclone", "copyto", str(encrypted_path), remote], rclone_env)
         # B2 large-file SHA-1 is uploader-supplied metadata, not a server-verified
         # whole-object digest. Download this newly uploaded object once and hash
         # the returned bytes. Bind the signed receipt to the immutable B2 version
@@ -381,16 +460,50 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
         if before["Size"] != archive_size:
             raise ValueError("uploaded B2 archive size does not match local encrypted artifact")
         verified_download_path = tmp_path / (filename + ".b2-readback")
-        subprocess.run(["rclone", "copyto", remote, str(verified_download_path)], check=True, env=rclone_env)
+        _run_rclone_read(
+            ["rclone", "copyto", remote, str(verified_download_path)],
+            rclone_env, timeout_seconds=900,
+        )
         downloaded_sha1 = _sha1_file(verified_download_path)
+        archive_sha256 = _sha256_file(encrypted_path)
+        downloaded_sha256 = _sha256_file(verified_download_path)
         downloaded_size = verified_download_path.stat().st_size
         verified_download_path.unlink(missing_ok=True)
-        if downloaded_sha1 != archive_sha1 or downloaded_size != archive_size:
+        if (
+            downloaded_sha1 != archive_sha1
+            or downloaded_sha256 != archive_sha256
+            or downloaded_size != archive_size
+        ):
             raise ValueError("downloaded B2 archive bytes do not match the locally encrypted artifact")
         after = _read_b2_archive_version(remote_dir, filename, rclone_env)
         if after["ID"] != before["ID"] or after["Size"] != archive_size:
             raise ValueError("B2 archive version changed during independent read-back verification")
         archive_file_id = before["ID"]
+        receipt_keyring, receipt_active_key_id, _receipt_trusted_key_ids = parse_receipt_keyring(
+            legacy_hmac_key=cfg.manifest_hmac_key,
+            keyring_json=cfg.receipt_hmac_keyring_json,
+            active_key_id=cfg.receipt_active_key_id,
+            trusted_key_ids=cfg.receipt_trusted_key_ids,
+        )
+        receipt_name = filename + ".receipt.json"
+        receipt_path = tmp_path / receipt_name
+        receipt_verified_at = current if now is not None else datetime.now(timezone.utc)
+        receipt_contents = create_backup_receipt(
+            archive_name=filename,
+            snapshot_at=current.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            database=cfg.expected_database,
+            host=cfg.expected_host,
+            archive_size_bytes=archive_size,
+            archive_sha256=archive_sha256,
+            b2_file_id=archive_file_id,
+            verification_outcome="VERIFIED",
+            verified_at=receipt_verified_at.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            retention_days=14,
+            keyring=receipt_keyring,
+            active_key_id=receipt_active_key_id,
+        )
+        receipt_path.write_text(receipt_contents, encoding="utf-8")
+        _run_rclone_write(["rclone", "copyto", str(receipt_path), f"{remote_dir}/{receipt_name}"], rclone_env)
         new_record = {
             "archive_name": filename,
             "snapshot_at": current.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -405,22 +518,22 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
             database=cfg.expected_database,
             host=cfg.expected_host,
             hmac_key=cfg.manifest_hmac_key,
-            retention_days=15,
+            retention_days=14,
         )
         index_path = tmp_path / MANIFEST_INDEX_NAME
         index_path.write_text(index_contents, encoding="utf-8")
-        subprocess.run(["rclone", "copyto", str(index_path), f"{remote_dir}/{MANIFEST_INDEX_NAME}"], check=True, env=rclone_env)
-        subprocess.run([
+        _run_rclone_write(["rclone", "copyto", str(index_path), f"{remote_dir}/{MANIFEST_INDEX_NAME}"], rclone_env)
+        _run_rclone_read([
             "rclone", "check", str(tmp_path), remote_dir,
-            "--include", filename, "--include", MANIFEST_INDEX_NAME, "--one-way",
-        ], check=True, env=rclone_env)
+            "--include", filename, "--include", receipt_name, "--include", MANIFEST_INDEX_NAME, "--one-way",
+        ], rclone_env, timeout_seconds=900)
         marker_path = tmp_path / marker_name
         marker_path.write_text(filename + "\n", encoding="utf-8")
-        subprocess.run(["rclone", "copyto", str(marker_path), marker_remote], check=True, env=rclone_env)
-        subprocess.run([
+        _run_rclone_write(["rclone", "copyto", str(marker_path), marker_remote], rclone_env)
+        _run_rclone_write([
             "rclone", "delete", remote_dir,
             "--min-age", "14d",
-        ], check=True, env=rclone_env)
+        ], rclone_env)
     return BackupRunResult(filename=filename, slot_date=slot_date, uploaded=True)
 
 
