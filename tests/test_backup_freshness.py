@@ -139,6 +139,25 @@ class BackupFreshnessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no authenticated index record"):
             evaluate_rpo_coverage(items, now=self.now, manifest_index_json=incomplete_index, manifest_hmac_key="ab" * 32, expected_database="binance_publisher_production", expected_host="db.example.neon.tech")
 
+    def test_rpo_coverage_reports_all_candidate_archives_missing_from_signed_index(self):
+        items = self._continuous_items()
+        missing_items = items[-2:]
+        incomplete_index = self.manifest_index_json(items[:-2])
+        expected_names = [item["Name"] for item in missing_items]
+        with self.assertRaises(ValueError) as caught:
+            evaluate_rpo_coverage(
+                items,
+                now=self.now,
+                manifest_index_json=incomplete_index,
+                manifest_hmac_key="ab" * 32,
+                expected_database="binance_publisher_production",
+                expected_host="db.example.neon.tech",
+            )
+        message = str(caught.exception)
+        self.assertIn("2 B2 backup archives have no authenticated index record", message)
+        for name in expected_names:
+            self.assertIn(name, message)
+
     def test_rpo_coverage_rejects_historical_gap_even_when_latest_backup_is_fresh(self):
         items = []
         snapshot = self.now - timedelta(hours=25)
