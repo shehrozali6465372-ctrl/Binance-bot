@@ -119,6 +119,7 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
         for path in (
             '.github/workflows/manual-disposable-database-restore.yml',
             '.github/workflows/manual-verify-age-identity.yml',
+            '.github/workflows/disposable-db-connection-acceptance.yml',
         ):
             with self.subTest(path=path):
                 workflow = Path(path).read_text()
@@ -132,6 +133,7 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
         for path in (
             '.github/workflows/manual-disposable-database-restore.yml',
             '.github/workflows/manual-verify-age-identity.yml',
+            '.github/workflows/disposable-db-connection-acceptance.yml',
         ):
             with self.subTest(path=path):
                 workflow = Path(path).read_text()
