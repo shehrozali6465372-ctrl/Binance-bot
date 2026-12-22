@@ -106,8 +106,15 @@ def evaluate_rpo_coverage(
         hashes = item.get("Hashes")
         archive_sha1 = hashes.get("SHA-1") if isinstance(hashes, dict) else None
         size = item.get("Size")
-        if not isinstance(archive_sha1, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", archive_sha1):
-            raise ValueError(f"B2 archive SHA-1 metadata is unavailable for {name}")
+        # B2 omits whole-object SHA-1 metadata for large-file versions. The
+        # signed manifest digest was computed from a downloaded read-back and
+        # is bound to this immutable file ID and size. When B2 metadata exists,
+        # verify it; when absent, retain the signed digest and version binding.
+        if archive_sha1 is not None and (
+            not isinstance(archive_sha1, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{40}", archive_sha1)
+        ):
+            raise ValueError(f"B2 archive SHA-1 metadata is invalid for {name}")
         if not isinstance(item.get("ID"), str) or not item["ID"].strip():
             raise ValueError(f"B2 immutable file ID is unavailable for {name}")
         if not isinstance(size, int) or isinstance(size, bool) or size <= 0:

@@ -340,7 +340,7 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
                     verify_backup_record_against_b2(
                         record=record,
                         archive_name=existing_filename,
-                        archive_sha1=hashes.get("SHA-1", ""),
+                        archive_sha1=hashes.get("SHA-1"),
                         archive_size_bytes=existing_item.get("Size"),
                         archive_file_id=existing_item.get("ID", ""),
                     )

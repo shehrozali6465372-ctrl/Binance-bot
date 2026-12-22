@@ -94,6 +94,22 @@ class BackupFreshnessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "B2 file ID does not match authenticated backup index"):
             evaluate_rpo_coverage(items, now=self.now, manifest_index_json=signed_index, manifest_hmac_key="ab" * 32, expected_database="binance_publisher_production", expected_host="db.example.neon.tech")
 
+    def test_rpo_coverage_accepts_large_b2_files_without_sha1_metadata_when_signed_manifest_matches_file_id_and_size(self):
+        items = self._continuous_items()
+        signed_index = self.manifest_index_json(items)
+        for item in items:
+            item["Hashes"] = {}
+        result = evaluate_rpo_coverage(
+            items,
+            now=self.now,
+            manifest_index_json=signed_index,
+            manifest_hmac_key="ab" * 32,
+            expected_database="binance_publisher_production",
+            expected_host="db.example.neon.tech",
+        )
+        self.assertLessEqual(result["max_gap_seconds"], 1800)
+        self.assertGreaterEqual(result["checked_backups"], 49)
+
     def test_rpo_coverage_rejects_candidate_archive_missing_from_signed_index(self):
         items = self._continuous_items()
         incomplete_index = self.manifest_index_json(items[:-1])

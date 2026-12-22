@@ -253,7 +253,7 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
                 return SimpleNamespace(stdout=existing_name + "\n")
             if command[0] == "rclone" and command[1] == "lsjson":
                 return SimpleNamespace(stdout=json.dumps([{
-                    "Name": existing_name, "Size": 123, "ID": "4_existing_daily_backup_file_id", "Hashes": {"SHA-1": existing_sha1}
+                    "Name": existing_name, "Size": 123, "ID": "4_existing_daily_backup_file_id", "Hashes": {}
                 }]))
             raise AssertionError("a verified daily marker must prevent pg_dump and upload")
 

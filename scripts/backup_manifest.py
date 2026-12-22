@@ -198,18 +198,28 @@ def verify_backup_record_against_b2(
     *,
     record: dict[str, Any],
     archive_name: str,
-    archive_sha1: str,
+    archive_sha1: str | None,
     archive_size_bytes: int,
     archive_file_id: str,
 ) -> datetime:
-    """Bind a signed index record to one immutable B2 file version and its metadata."""
+    """Bind a signed read-back hash to an immutable B2 version.
+
+    B2 does not expose whole-object SHA-1 metadata for every large-file upload.
+    The HMAC-authenticated record contains the SHA-1 computed from an independent
+    download/read-back at upload time; the immutable B2 file ID and size bind that
+    verified digest to the exact stored version. If B2 does expose SHA-1 metadata,
+    it must still match the signed digest.
+    """
     snapshot = _validate_record(record)
     if record.get("archive_name") != archive_name:
         raise ValueError("archive name does not match authenticated backup index")
     if record.get("archive_file_id") != archive_file_id:
         raise ValueError("B2 file ID does not match authenticated backup index")
-    if record.get("archive_sha1") != archive_sha1.lower():
-        raise ValueError("archive SHA-1 does not match authenticated backup index")
+    if archive_sha1 is not None:
+        if not isinstance(archive_sha1, str) or not _SHA1.fullmatch(archive_sha1.lower()):
+            raise ValueError("B2 archive SHA-1 metadata is invalid")
+        if record.get("archive_sha1") != archive_sha1.lower():
+            raise ValueError("archive SHA-1 does not match authenticated backup index")
     if record.get("archive_size_bytes") != archive_size_bytes:
         raise ValueError("archive size does not match authenticated backup index")
     return snapshot
