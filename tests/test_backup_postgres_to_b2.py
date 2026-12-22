@@ -300,12 +300,12 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
         def fake_run(command, check, env, **kwargs):
             if command[0] == "rclone" and command[1] == "lsf":
                 if "backup-complete-20261208.txt" in command:
-                    return SimpleNamespace(stdout="backup-complete-20261208.txt\\n")
+                    return SimpleNamespace(stdout="backup-complete-20261208.txt\n")
                 if "backup-rpo-manifest.json" in command:
-                    return SimpleNamespace(stdout="backup-rpo-manifest.json\\n")
-                return SimpleNamespace(stdout=existing_name + "\\n")
+                    return SimpleNamespace(stdout="backup-rpo-manifest.json\n")
+                return SimpleNamespace(stdout=existing_name + "\n")
             if command[0] == "rclone" and command[1] == "cat":
-                return SimpleNamespace(stdout=manifest if command[-1].endswith("backup-rpo-manifest.json") else existing_name + "\\n")
+                return SimpleNamespace(stdout=manifest if command[-1].endswith("backup-rpo-manifest.json") else existing_name + "\n")
             if command[0] == "rclone" and command[1] == "lsjson":
                 return SimpleNamespace(stdout=json.dumps([{
                     "Name": existing_name,
