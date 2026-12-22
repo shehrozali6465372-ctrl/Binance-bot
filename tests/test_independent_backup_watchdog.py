@@ -84,6 +84,46 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
         self.assertFalse(daily["healthy"])
         self.assertIn("2026-12-17 03:30 UTC", daily["reason"])
 
+    def test_recent_verified_hourly_backup_covers_daily_data_slot_but_not_native_daily_schedule(self):
+        now = datetime(2026, 12, 21, 8, 50, tzinfo=timezone.utc)
+        workflows = [
+            {"id": 1, "path": ".github/workflows/daily-database-backup.yml", "state": "active"},
+            {"id": 4, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"},
+            {"id": 2, "path": ".github/workflows/monitor-database-backup-freshness.yml", "state": "active"},
+            {"id": 3, "path": ".github/workflows/backup-workflow-health-alert.yml", "state": "active"},
+        ]
+        runs = {
+            1: [{"created_at": "2026-12-20T09:41:18Z", "status": "completed", "conclusion": "success", "event": "schedule", "jobs_url": "https://api.github.com/jobs/daily"}],
+            4: [
+                {"created_at": "2026-12-21T08:00:19Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch", "jobs_url": "https://api.github.com/jobs/hourly-older"},
+                {"created_at": "2026-12-21T08:30:19Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch", "jobs_url": "https://api.github.com/jobs/hourly"},
+            ],
+            2: [{"created_at": "2026-12-21T08:30:22Z", "status": "completed", "conclusion": "success", "event": "workflow_dispatch"}],
+            3: [{"created_at": "2026-12-21T08:40:00Z", "status": "completed", "conclusion": "success", "event": "schedule"}],
+        }
+
+        def fake_get(url, token):
+            if url.endswith("/actions/workflows?per_page=100"):
+                return {"workflows": workflows}
+            if url == "https://api.github.com/jobs/daily":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
+            if url == "https://api.github.com/jobs/hourly":
+                return {"jobs": [{"name": "Read-only encrypted off-site backup", "conclusion": "success"}]}
+            if url == "https://api.github.com/jobs/hourly-older":
+                raise AssertionError("older hourly run should not be inspected once the newest run is verified")
+            workflow_id = int(url.split("/workflows/")[1].split("/")[0])
+            return {"workflow_runs": runs[workflow_id]}
+
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_get", side_effect=fake_get
+        ):
+            results = collect_watchdog_health("org/repo", "token", "https://api.github.com", now=now)
+
+        daily = next(item for item in results if item["workflow"] == "daily-database-backup.yml")
+        self.assertTrue(daily["healthy"], daily)
+        self.assertIn("scheduler_warning", daily)
+        self.assertIn("2026-12-21 03:30 UTC", daily["scheduler_warning"])
+
     def test_hourly_backup_workflow_staleness_is_detected_outside_github_actions(self):
         now = datetime(2026, 12, 17, 12, 30, tzinfo=timezone.utc)
         workflows = [
@@ -145,9 +185,6 @@ class IndependentBackupWatchdogTests(unittest.TestCase):
         self.assertTrue(all(not item["healthy"] for item in results))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class IndependentHourlyBackupSlotCoverageTests(unittest.TestCase):
     def test_missing_half_hour_backup_slot_is_detected_even_when_latest_run_is_fresh(self):
@@ -207,7 +244,7 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
             self.assertEqual(main(), 1)
         recover.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=False)
 
-    def test_render_watchdog_dispatches_stale_hourly_backup_when_owner_enabled(self):
+    def test_render_watchdog_does_not_pass_stale_hourly_backup_after_dispatch(self):
         from scripts.independent_backup_watchdog import main
         from unittest.mock import patch
 
@@ -226,10 +263,10 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
         ), patch(
             "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
         ):
-            self.assertEqual(main(), 0)
+            self.assertEqual(main(), 1)
         recover.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=True)
 
-    def test_dispatched_hourly_recovery_is_in_flight_not_a_failed_render_monitor_run(self):
+    def test_dispatched_hourly_recovery_is_not_healthy_until_backup_job_is_verified(self):
         from scripts.independent_backup_watchdog import main
         from unittest.mock import patch
 
@@ -253,7 +290,7 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
         ), patch(
             "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
         ):
-            self.assertEqual(main(), 0)
+            self.assertEqual(main(), 1)
 
     def test_render_watchdog_fails_when_owner_enabled_recovery_dispatch_fails(self):
         from scripts.independent_backup_watchdog import main
@@ -272,6 +309,23 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
             self.assertEqual(main(), 1)
 
 
+class VerifiedScheduledRecoveryMustRemainHealthyTests(unittest.TestCase):
+    def test_verified_scheduled_daily_backup_preserves_healthy_result(self):
+        from scripts.independent_backup_watchdog import main
+        healthy = [{"workflow": "daily-database-backup.yml", "healthy": True, "reason": "scheduled backup success", "checked_slots": 1}]
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token", "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "false", "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "true"}, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch("scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due"}), patch("scripts.independent_backup_watchdog.recover_missed_daily_backup", return_value={"state": "scheduled_run_verified", "reason": "the scheduled encrypted backup job completed successfully"}):
+            self.assertEqual(main(), 0)
+
+    def test_verified_scheduled_freshness_run_preserves_healthy_result(self):
+        from scripts.independent_backup_watchdog import main
+        healthy = [
+            {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 1},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "latest_run_healthy": True, "reason": "scheduled monitor success", "checked_slots": 1},
+        ]
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token", "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "true", "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false"}, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch("scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due"}), patch("scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "scheduled_run_verified", "reason": "the latest freshness monitor run completed successfully"}):
+            self.assertEqual(main(), 0)
+
+
 class IndependentBackupRecoveryCoverageTests(unittest.TestCase):
     def test_render_watchdog_runs_daily_and_freshness_recovery_when_owner_enabled(self):
         from scripts.independent_backup_watchdog import main
@@ -279,7 +333,7 @@ class IndependentBackupRecoveryCoverageTests(unittest.TestCase):
         healthy = [
             {"workflow": "daily-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 1},
             {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "recent", "checked_slots": 48},
-            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "reason": "recent", "checked_slots": 3},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "latest_run_healthy": True, "reason": "recent", "checked_slots": 3},
             {"workflow": "backup-workflow-health-alert.yml", "healthy": True, "reason": "recent", "checked_slots": 3},
         ]
         with patch.dict("os.environ", {
@@ -378,6 +432,7 @@ class IndependentBackupSlotRecoveryCorrelationTests(unittest.TestCase):
             raise AssertionError(f"unexpected GitHub API URL: {url}")
 
         import io
+        import os
         from contextlib import redirect_stdout
 
         output = io.StringIO()
@@ -778,3 +833,195 @@ class SchedulerEventIntegrityRegressionTests(unittest.TestCase):
         self.assertTrue(hourly["healthy"], hourly)
         self.assertTrue(hourly["latest_run_healthy"], hourly)
         self.assertIn("native scheduled slot", hourly["scheduler_warning"])
+
+class WatchdogHttpDiagnosticTests(unittest.TestCase):
+    def test_logs_http_status_without_leaking_url_or_token(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from urllib.error import HTTPError
+        from unittest.mock import patch
+        from scripts.independent_backup_watchdog import main
+        output = io.StringIO()
+        error = HTTPError("https://api.github.com/repos/owner/repo/actions/workflows?token=secret", 403, "Forbidden", {}, None)
+        with patch.dict(os.environ, {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "secret"}, clear=True), \
+             patch("scripts.independent_backup_watchdog.collect_watchdog_health", side_effect=error), \
+             redirect_stdout(output):
+            self.assertEqual(main(), 2)
+        self.assertIn("error_type=HTTPError", output.getvalue())
+        self.assertIn("http_status=403", output.getvalue())
+        self.assertNotIn("secret", output.getvalue())
+        self.assertNotIn("api.github.com", output.getvalue())
+
+
+class PendingRecoveryMustNotPassTests(unittest.TestCase):
+    def test_pending_hourly_recovery_is_not_healthy_until_backup_job_is_verified(self):
+        import os
+        from scripts.independent_backup_watchdog import main
+        from unittest.mock import patch
+        unhealthy = [{"workflow": "hourly-database-backup.yml", "healthy": False, "reason": "missing scheduled slot", "checked_slots": 48}]
+        with patch.dict(os.environ, {
+            "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=unhealthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "pending", "slot": "2026-12-19T14:07:00Z", "reason": "recovery is still running"},
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
+        ):
+            self.assertEqual(main(), 1)
+
+
+class PendingDailyAndFreshnessRecoveryMustNotPassTests(unittest.TestCase):
+    def test_pending_daily_recovery_does_not_leave_recent_success_as_healthy(self):
+        import os
+        from scripts.independent_backup_watchdog import main
+        healthy = [{"workflow": "daily-database-backup.yml", "healthy": True, "reason": "latest workflow success", "checked_slots": 1}]
+        with patch.dict(os.environ, {
+            "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "false",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "true",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_daily_backup",
+            return_value={"state": "pending", "slot": "2026-12-20T03:30:00Z", "reason": "daily recovery still running"},
+        ):
+            self.assertEqual(main(), 1)
+
+    def test_pending_freshness_recovery_does_not_leave_recent_success_as_healthy(self):
+        import os
+        from scripts.independent_backup_watchdog import main
+        healthy = [
+            {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "latest workflow success", "checked_slots": 1},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "latest_run_healthy": True, "reason": "latest workflow success", "checked_slots": 1},
+        ]
+        with patch.dict(os.environ, {
+            "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due"}
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot",
+            return_value={"state": "pending", "slot": "2026-12-20T06:07:00Z", "reason": "freshness recovery still running"},
+        ):
+            self.assertEqual(main(), 1)
+
+
+class GitHubAuthenticationInputTests(unittest.TestCase):
+    def test_bearer_prefixed_secret_is_normalized_before_authorization_header(self):
+        from scripts.check_backup_workflow_health import _normalize_github_token
+
+        self.assertEqual(_normalize_github_token("Bearer ghp_example-token"), "ghp_example-token")
+        self.assertEqual(_normalize_github_token("bearer github_pat_example"), "github_pat_example")
+
+    def test_raw_github_token_is_preserved(self):
+        from scripts.check_backup_workflow_health import _normalize_github_token
+
+        self.assertEqual(_normalize_github_token("ghp_example-token"), "ghp_example-token")
+
+    def test_github_http_error_diagnostic_extracts_only_message_and_request_id(self):
+        from io import BytesIO
+        from urllib.error import HTTPError
+        from scripts.independent_backup_watchdog import _safe_http_error_diagnostics
+
+        error = HTTPError(
+            "https://api.github.com/private/path",
+            401,
+            "Unauthorized",
+            {"X-GitHub-Request-Id": "ABC123:DEF456:789"},
+            BytesIO(b'{"message":"Bad credentials","documentation_url":"https://docs.github.com/"}'),
+        )
+        self.assertEqual(
+            _safe_http_error_diagnostics(error),
+            {"message": "Bad credentials", "request_id": "ABC123:DEF456:789"},
+        )
+
+    def test_get_and_post_do_not_double_prefix_bearer_tokens(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import _github_get, _github_post
+
+        class Response:
+            status = 204
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return b"{}"
+
+        with patch("scripts.check_backup_workflow_health.urllib.request.urlopen", return_value=Response()) as request:
+            _github_get("https://api.github.com/repos/owner/repo", "Bearer ghp_example-token")
+            self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
+            _github_post("https://api.github.com/repos/owner/repo/actions/workflows/1/dispatches", "Bearer ghp_example-token", {"ref": "main"})
+            self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
+
+class DirectExecutionImportFallbackTests(unittest.TestCase):
+    def test_direct_execution_import_fallback_exposes_alert_post_helper(self):
+        import builtins
+        import importlib.util
+        import sys
+        import types
+        from pathlib import Path
+        from unittest.mock import Mock
+
+        repo_root = Path(__file__).resolve().parents[1]
+        scripts_dir = repo_root / "scripts"
+        fallback = types.ModuleType("check_backup_workflow_health")
+        fallback.SCHEDULES = {}
+        fallback.WORKFLOWS = {}
+        fallback._github_get = Mock(side_effect=[
+            {"workflows": [{
+                "id": 123,
+                "path": ".github/workflows/backup-workflow-health-alert.yml",
+                "state": "active",
+            }]},
+            {"workflow_runs": []},
+        ])
+        fallback._github_post = Mock()
+        for name in (
+            "evaluate_expected_slots",
+            "evaluate_latest_run",
+            "_hourly_backup_job_succeeded",
+            "_timestamp",
+            "recover_missed_hourly_backup",
+            "recover_missed_daily_backup",
+            "recover_missed_freshness_slot",
+        ):
+            setattr(fallback, name, lambda *args, **kwargs: None)
+
+        real_import = builtins.__import__
+
+        def force_direct_execution_fallback(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "scripts.check_backup_workflow_health":
+                raise ModuleNotFoundError("No module named 'scripts.check_backup_workflow_health'")
+            return real_import(name, globals, locals, fromlist, level)
+
+        with patch.dict(sys.modules, {"check_backup_workflow_health": fallback}), patch(
+            "builtins.__import__", side_effect=force_direct_execution_fallback
+        ):
+            spec = importlib.util.spec_from_file_location(
+                "independent_backup_watchdog_direct_execution_test",
+                scripts_dir / "independent_backup_watchdog.py",
+            )
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            result = module.dispatch_backup_health_alert_fallback(
+                "owner/repo",
+                "token",
+                "https://api.github.com",
+                enabled=True,
+                unhealthy=True,
+                now=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
+            )
+
+        self.assertEqual(result["state"], "dispatched")
+        fallback._github_post.assert_called_once_with(
+            "https://api.github.com/repos/owner/repo/actions/workflows/123/dispatches",
+            "token",
+            {"ref": "main", "inputs": {"alert_only": "true"}},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
