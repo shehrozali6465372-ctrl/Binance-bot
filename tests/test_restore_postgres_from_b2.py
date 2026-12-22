@@ -173,6 +173,29 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                     {'reviewer': {'login': 'unintended-approver'}}
                 ]
                 self.assertNotEqual(evaluate(owner_missing).returncode, 0)
+                no_reviewers = json.loads(json.dumps(environment))
+                no_reviewers['protection_rules'][0]['reviewers'] = []
+                self.assertNotEqual(evaluate(no_reviewers).returncode, 0)
+                missing_reviewers = json.loads(json.dumps(environment))
+                del missing_reviewers['protection_rules'][0]['reviewers']
+                self.assertNotEqual(evaluate(missing_reviewers).returncode, 0)
+                self_review_allowed = json.loads(json.dumps(environment))
+                self_review_allowed['protection_rules'][0]['prevent_self_review'] = False
+                self.assertNotEqual(evaluate(self_review_allowed).returncode, 0)
+                admins_can_bypass = json.loads(json.dumps(environment))
+                admins_can_bypass['can_admins_bypass'] = True
+                self.assertNotEqual(evaluate(admins_can_bypass).returncode, 0)
+                unrestricted_branch = json.loads(json.dumps(environment))
+                unrestricted_branch['deployment_branch_policy']['custom_branch_policies'] = False
+                self.assertNotEqual(evaluate(unrestricted_branch).returncode, 0)
+                protected_branch_policy = json.loads(json.dumps(environment))
+                protected_branch_policy['deployment_branch_policy']['protected_branches'] = True
+                self.assertNotEqual(evaluate(protected_branch_policy).returncode, 0)
+
+                self.assertIn(
+                    "jq -e '.total_count == 1 and .branch_policies[0].name == \"main\" and .branch_policies[0].type == \"branch\"'",
+                    workflow,
+                )
 
     def test_scheduled_backup_never_receives_private_age_identity(self):
         workflow = Path('.github/workflows/daily-database-backup.yml').read_text()
