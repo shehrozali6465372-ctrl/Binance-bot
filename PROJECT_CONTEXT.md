@@ -11079,3 +11079,37 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - PR #218 is merged fail-closed; the live independent-reviewer configuration remains an owner action.
 - B2 retention/Object Lock audit remains blocked on creation of a bucket-scoped read-only audit key and adding the two missing GitHub secrets.
 - Overall verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing, CMS ingestion and media recovery disabled.
+
+
+---
+
+## 2026-12-22 — 11:55 UTC continuation: staging-probe PR merge and live watchdog evidence
+
+### PR #208 — staging-only GitHub authentication probes merged
+- PR #208 title: `test(cloudflare): verify staging GitHub token authentication`. Exact reviewed head: `08e25f772c96fec6e734bfc2c712a964acd2f378`; base was synchronized to main `83f1750532f6e8c268662c531a08f99f0fcff806`.
+- Exact-head Codex review receipt at 11:43:42 UTC: “Didn't find any major issues.” The earlier P2 User-Agent finding was fixed in this head and its inline review thread is resolved.
+- ChatGPT technical review recorded as a COMMENT review on exact head `08e25f772c96fec6e734bfc2c712a964acd2f378`, review ID `6459324269`: no blocking findings. It verified the exact staging markers, minimum 32-byte probe key, constant-time comparison, POST-only routes, fixed read-only GitHub GETs, sanitized diagnostics, and manual workflow gating. One non-blocking limitation was recorded: the probes verify token authentication and repository read access only; they do not prove Actions write/workflow-dispatch permission because no mutating request is made.
+- All hosted PR checks on the exact head passed: mocked announcement, PR safety, Cloudflare scheduler unit tests, mocked Module 9, mocked safety, Python Layer 1, PostgreSQL security integration, isolated PostgreSQL 16/18 and combined PostgreSQL integration. `run-agent` was intentionally skipped by repository policy. GitHub reported CLEAN / MERGEABLE and no unresolved review threads.
+- PR #208 merged by squash with expected-head guard. Merge commit: `054ffcac8b52d8446cf11caf18324b8a7402e2ac`. Post-merge Phase 1 Safety Tests run `51051233434` was queued/in progress at this checkpoint; do not call post-merge CI complete until terminal success is verified.
+- Merge only added staging-only probe code and a manual-only workflow. No Cloudflare Worker deployment, secret/configuration change, production scheduler activation, backup dispatch, database write, CMS ingestion, media recovery, or publishing was performed.
+- Live staging authentication/repository probe remains UNVERIFIED. The manual workflow must not be dispatched without explicit staging-only confirmation and verified matching probe-key configuration. A successful read-only repository GET is not proof of Actions write scope.
+
+### Render backup watchdog — latest live evidence at 11:50 UTC
+- Third Render account/workspace: `3rd Render 3500`, workspace `tea-db8u854s728c73b3pr60`.
+- Cron service `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) is active on `main`, Starter/Singapore, schedule `*/10 * * * *`, AutoDeploy OFF, command `python scripts/run_render_backup_monitor.py`. Latest deployment remains LIVE on commit `4548045d006c054e183841a07bcbf9cda1a430ce` (PR #221 direct-execution import fix).
+- Scheduled Render runs at 11:20, 11:30, 11:40 and 11:50 UTC all ended with `nonZeroExit=1`. This is not the old `_github_post` NameError: logs show the monitor executes and the former import error is absent.
+- Each observed run confirmed media recovery disabled and read-only media monitoring as `binance_backup_reader` against `binance_publisher_production`; pending/failed/expired-lease/unacknowledged media-ticket counts were zero in the 11:20 sample.
+- Hourly backup coverage was PASS for the latest due slot; daily backup was PASS/verified. The failing gate is the freshness workflow recovery for the 06:07 UTC slot, whose workflow run `51044796885` failed in `scripts/check_backup_freshness.py` because legacy archive `binance_publisher_production-20261221T103056Z.dump.age` has no authenticated manifest-index record. This is the expected fail-closed rejection of pre-rollout unsigned history during the signed-manifest warm-up; do not backfill/accept it or weaken validation.
+- The alert-only fallback was dispatched at 11:50 UTC. Health-alert run `51050150344` completed SUCCESS and its logs report `BACKUP_ALERT_EMAIL_SENT count=2`. This verifies alert workflow completion and its two-email send count, not recipient inbox delivery/acknowledgement.
+- Native GitHub scheduler remains unreliable: latest native hourly schedule run `51045263089` was created 11:25:03 UTC and succeeded; latest native freshness schedule run `51012999729` was 08:39:48 UTC; latest native health-alert schedule run `51015517703` was 08:53:15 UTC. Workflow-dispatch recovery does not count as native schedule proof. Render watchdog must keep reporting this distinction.
+
+### Signed backup RPO warm-up
+- First evidenced post-rollout signed encrypted backup: `binance_publisher_production-20261222T110111Z.dump.age`, uploaded at 11:01:11 UTC by successful backup run `51040504858`.
+- Full rolling 24-hour RPO plus pre-window anchor requires approximately 25 hours of uninterrupted authenticated history. Earliest possible qualification is approximately 2026-12-23 12:01:11 UTC, provided every backup gap remains within the configured one-hour maximum. At this checkpoint the window is NOT YET complete and RPO remains NOT PROVEN. A later successful run must verify the complete authenticated window; the timestamp alone is not a PASS.
+
+### Remaining production gates / owner actions
+- B2 retention/Object Lock audit remains blocked because repository secrets `B2_AUDIT_APPLICATION_KEY_ID` and `B2_AUDIT_APPLICATION_KEY` are absent. Required owner action: create a bucket-scoped read-only key with only listBuckets/readBucketRetentions for `binance-w2e-db-backups-2026`, then add those exact secrets. Do not substitute the broad writer key.
+- Protected disposable restore/AGE acceptance remains fail-closed until the GitHub `backup-restore` Environment has the configured independent reviewer and `prevent_self_review=true`; repository variable `BACKUP_RESTORE_EXPECTED_REVIEWER` was absent in the last read-only inventory. The AI-only code-review/merge policy does not remove this separate Environment approval requirement.
+- Cloudflare live staging probes remain unverified. Worker/GitHub write-only secret values cannot be compared by metadata; a 404 from the authenticated staging endpoint is not proof of GitHub token failure until the probe key match is established. Do not rotate or expose secret values without explicit owner action.
+- CMS worker remains a Free Web Service, not a persistent Background Worker. Its service health endpoint does not prove live announcement receipt/persistence or gap-free coverage. CMS ingestion remains disabled.
+- Production publishing, CMS ingestion and media recovery remain disabled. Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production migration, DB write, credential change, deployment, protected restore, or activation is authorized by this checkpoint.
