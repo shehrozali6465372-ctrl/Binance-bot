@@ -11054,3 +11054,28 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - No production database migration/write, role or credential change, protected restore, publishing activation, CMS ingestion activation, or media recovery activation occurred. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`.
 
 **Verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.** The merged backup verifier correction and deployed Render alert-dispatch fix are concrete improvements, but they do not establish sustained RPO/RTO, native schedule reliability, restore approval configuration, or full production readiness.
+
+
+---
+
+## 2026-12-22 — 11:32 UTC: post-merge owner configuration and scheduler diagnostics
+
+### Additional live configuration verification
+- Repository Actions settings are enabled; all actions are allowed; default workflow token permissions are read-only and PR-review approval by GITHUB_TOKEN is disabled.
+- The hourly backup, freshness monitor and health-alert workflows all report GitHub workflow state `active`.
+- Read-only repository secret-name inventory confirms `BACKUP_MANIFEST_HMAC_KEY`, `B2_APPLICATION_KEY_ID`, `B2_APPLICATION_KEY`, `BACKUP_AGE_IDENTITY`, and `BACKUP_POSTGRES_DSN` exist. No secret values were read. The least-privilege retention-audit secrets `B2_AUDIT_APPLICATION_KEY_ID` and `B2_AUDIT_APPLICATION_KEY` are absent.
+- Read-only repository variable inventory confirms `BACKUP_AUTO_RECOVERY_ENABLED=true`, `BINANCE_BACKUP_ENABLED=true`, `BINANCE_AGENT_ENABLED=false`, and `BINANCE_CMS_INGESTION_ENABLED=false`. `BACKUP_RESTORE_EXPECTED_REVIEWER` is absent, so the newly merged PR #218 preflight intentionally fails closed until the independent reviewer and variable are configured. `DAILY_BACKUP_AUTO_RECOVERY_ENABLED` is also absent; Render logs correctly show daily auto-recovery disabled.
+- No repository secret, variable, Environment setting, collaborator, B2 key, or production flag was changed.
+
+### Native GitHub scheduler diagnosis
+- The three affected workflows are enabled (`state=active`), repository Actions are enabled, their cron definitions are on the default branch, and the most recent commits touching the relevant workflow files were authored by the active repository owner. This makes a suspended/deprovisioned cron-schedule actor less likely, but does not prove the cause.
+- GitHub's official troubleshooting documentation states that scheduled events can be delayed or dropped under high Actions load and that schedules can stop even while a workflow remains active and `workflow_dispatch` works if the associated actor is suspended/deleted/deprovisioned. The latter actor condition was not observed here. Source: https://docs.github.com/en/actions/how-tos/troubleshoot-workflows#troubleshooting-workflow-triggers
+- GitHub Status reports all systems operational and no incident for 2026-12-22. Therefore the current missing schedule events are not tied to a publicly reported GitHub incident. Source: https://www.githubstatus.com/
+- Recent public GitHub Community discussions also report schedule runs being delayed or dropped while manual dispatch works; these are user reports, not official confirmation of this repository's root cause.
+- The Render external watchdog continues to verify actual hourly backup jobs and dispatch recovery/alert workflows when needed. It must not count workflow_dispatch recovery as proof that native schedule delivery is healthy. At 11:30 UTC it confirmed the latest due hourly backup slot was covered, but still reported 48 native hourly schedule slots with historical gaps and two unhealthy workflow schedules; the cycle correctly ended non-zero. The 11:30 logs also confirmed read-only media monitoring and `BACKUP_ALERT_FALLBACK=NOT_DUE` because a recent alert run already existed.
+
+### Current production gates
+- Signed-manifest rollout started with the first evidenced post-rollout encrypted backup at 2026-12-22 11:01:11 UTC. Full 24-hour RPO plus a pre-window anchor requires approximately 25 hours of uninterrupted signed backup history; earliest possible qualification is approximately 2026-12-23 12:01:11 UTC, contingent on no gap exceeding one hour. The 11:22:39 freshness run `51044796885` failed closed on a pre-manifest unsigned archive, which is expected during warm-up. Do not backfill/accept unsigned history or weaken manifest checks.
+- PR #218 is merged fail-closed; the live independent-reviewer configuration remains an owner action.
+- B2 retention/Object Lock audit remains blocked on creation of a bucket-scoped read-only audit key and adding the two missing GitHub secrets.
+- Overall verdict remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing, CMS ingestion and media recovery disabled.
