@@ -80,6 +80,17 @@ class RestoreConfigTests(unittest.TestCase):
         for catalog in ("pg_proc", "pg_type", "pg_collation", "pg_operator", "pg_opclass", "pg_opfamily", "pg_conversion", "pg_extension", "pg_event_trigger", "pg_publication", "pg_subscription", "pg_foreign_server", "pg_largeobject_metadata", "pg_db_role_setting", "pg_default_acl"):
             self.assertIn(catalog, query)
 
+    def test_restore_target_check_allows_only_exact_neon_managed_default_acl_entries(self):
+        query = restore_target_check_sql()
+        self.assertIn("NOT EXISTS (SELECT 1 FROM pg_default_acl default_acl WHERE NOT (", query)
+        self.assertIn("default_acl.defaclrole = (SELECT oid FROM pg_roles WHERE rolname='cloud_admin')", query)
+        self.assertIn("default_acl.defaclnamespace = (SELECT oid FROM pg_namespace WHERE nspname='public')", query)
+        self.assertIn("default_acl.defaclobjtype = 'S'", query)
+        self.assertIn("COALESCE(default_acl.defaclacl::text, '') = '{neon_superuser=r*w*U*/cloud_admin}'", query)
+        self.assertIn("default_acl.defaclobjtype = 'r'", query)
+        self.assertIn("COALESCE(default_acl.defaclacl::text, '') = '{neon_superuser=a*r*w*d*D*m*/cloud_admin}'", query)
+        self.assertNotIn("AND NOT EXISTS (SELECT 1 FROM pg_default_acl) ", query)
+
     def test_restore_target_subscription_check_is_scoped_to_current_database(self):
         query = restore_target_check_sql()
         self.assertIn("s.subdbid = (SELECT oid FROM pg_database WHERE datname=current_database())", query)
