@@ -267,6 +267,58 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
         self.assertEqual(calls[2][1], "lsjson")
         self.assertIn("backup-complete-20261208.txt", calls[0])
 
+    def test_verified_daily_slot_marker_rejects_malformed_b2_hash_metadata(self):
+        from types import SimpleNamespace
+        from datetime import datetime, timezone
+        from scripts.backup_postgres_to_b2 import run_backup
+        from scripts.backup_manifest import create_backup_manifest_index
+
+        cfg = BackupConfig(
+            dsn='postgresql://binance_backup_reader:secret@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
+        )
+        existing_name = "binance_publisher_production-20261208T214500Z.dump.age"
+        record = {
+            "archive_name": existing_name,
+            "snapshot_at": "2026-12-08T21:45:00Z",
+            "archive_sha1": "0123456789abcdef0123456789abcdef01234567",
+            "archive_size_bytes": 123,
+            "archive_file_id": "4_existing_daily_backup_file_id",
+        }
+        manifest = create_backup_manifest_index(
+            backups=[record],
+            updated_at=datetime(2026, 12, 8, 21, 50, tzinfo=timezone.utc),
+            database="binance_publisher_production",
+            host="db.example.neon.tech",
+            hmac_key="ab" * 32,
+        )
+
+        def fake_run(command, check, env, **kwargs):
+            if command[0] == "rclone" and command[1] == "lsf":
+                if "backup-complete-20261208.txt" in command:
+                    return SimpleNamespace(stdout="backup-complete-20261208.txt\\n")
+                if "backup-rpo-manifest.json" in command:
+                    return SimpleNamespace(stdout="backup-rpo-manifest.json\\n")
+                return SimpleNamespace(stdout=existing_name + "\\n")
+            if command[0] == "rclone" and command[1] == "cat":
+                return SimpleNamespace(stdout=manifest if command[-1].endswith("backup-rpo-manifest.json") else existing_name + "\\n")
+            if command[0] == "rclone" and command[1] == "lsjson":
+                return SimpleNamespace(stdout=json.dumps([{
+                    "Name": existing_name,
+                    "Size": 123,
+                    "ID": "4_existing_daily_backup_file_id",
+                    "Hashes": None,
+                }]))
+            raise AssertionError("malformed B2 hash metadata must fail before a duplicate is accepted")
+
+        with patch("scripts.backup_postgres_to_b2.subprocess.run", side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, "B2 hash metadata is invalid"):
+                run_backup(cfg, now=datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc))
+
     def test_explicit_recovery_dispatch_bypasses_same_day_marker(self):
         from types import SimpleNamespace
         from datetime import datetime, timezone
