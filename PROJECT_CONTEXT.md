@@ -10986,6 +10986,7 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 ### Cloudflare live inventory
 - Connected Cloudflare account lists only one Worker: binance-backup-fallback-scheduler-staging. Its deployed version is 100% on the staging Worker; its Durable Object binding is BACKUP_DISPATCH_LOCK to BackupDispatchLock; workers.dev subdomain is enabled.
 - No production backup scheduler Worker is present in account inventory. The staging Worker has no observed Cron Trigger or custom domain in its deployed architecture. Logs/traces are disabled. No Cloudflare resource, binding, secret, schedule or deployment was changed.
+- Existing PR #208 adds a staging-only authenticated GitHub-token probe with explicit User-Agent and tests (37 passed, dry-run passed); it remains OPEN / UNMERGED and was not deployed. PR #209 documents the observed inbound Cloudflare HTTP 403 / error 1010 edge rejection before the request reaches the Worker. Therefore upstream GitHub token authentication is still not live-verified; do not interpret the code-only tests as proof that the deployed staging endpoint works.
 
 ### CMS and activation posture
 - Render CMS service binance-cms-announcement-worker remains a Free Web Service on feature/binance-cms-announcement-worker, AutoDeploy on, public IP allowlist 0.0.0.0/0. This is not an always-on production Background Worker. No plan, network, deployment or environment setting was changed.
