@@ -35,6 +35,7 @@ except ModuleNotFoundError:
         SCHEDULES,
         WORKFLOWS,
         _github_get,
+        _github_post,
         evaluate_expected_slots,
         evaluate_latest_run,
         _hourly_backup_job_succeeded,
