@@ -288,3 +288,26 @@ This entry records the approved governance adjustment. It supersedes the indepen
 - All hosted PR checks passed: pull-request safety, mocked safety, mocked announcement, Module 9 safe validation, PostgreSQL security integration, isolated PostgreSQL 16, isolated PostgreSQL 18, aggregate PostgreSQL integration and Python Layer 1. `run-agent` was intentionally skipped by repository policy.
 - This merge implements the scheduled reconciliation path in code but does NOT prove a live reconciliation run: the opt-in variable and dedicated B2 read-only secrets are still absent. Do not claim live receipt/object reconciliation until owner configuration is provisioned and a scheduled run completes successfully.
 - This update supersedes the phrase “manual-only” in Section 11.6. The workflow is now scheduled/manual but remains disabled by the separate opt-in gate.
+
+### 11.8 First post-merge receipt-enabled backup and live RPO recheck (2026-12-22 18:01 UTC)
+
+#### First live backup using merged receipt code
+- Render's 18:00 UTC watchdog verified the latest hourly backup slot was covered by workflow run **51129643059**.
+- Run 51129643059: `Hourly encrypted PostgreSQL backup`, event `workflow_dispatch`, created `2026-12-22T17:57:56Z`, completed **success**, main head `6de304883fb1c9ac9a863bf23b1371384d404b96`.
+- The archive was `binance_publisher_production-20261222T175822Z.dump.age`. The job log confirms `Encrypted PostgreSQL backup uploaded and verified`.
+- Source at this exact main head unconditionally creates the per-archive `.receipt.json` using `parse_receipt_keyring`, uploads the receipt, updates the compatibility manifest, then runs `rclone check` over the archive, receipt and manifest before writing the completion marker. The run succeeded, so the receipt-enabled writer path and combined B2 check completed without error.
+- The optional receipt keyring variables were blank in this run, so the compatibility path used the existing `BACKUP_MANIFEST_HMAC_KEY` under key ID `legacy-manifest-v1`. No secret values were exposed or changed.
+- This is writer-side evidence, not independent read-only inventory acceptance. The separate read-only B2 verifier secrets and opt-in variable remain absent, so the scheduled reconciliation job has not been observed running.
+
+#### Live RPO failures and next safe recheck
+- Freshness run **51126856790**, created `2026-12-22T17:45:03Z`, failed closed on legacy archive `binance_publisher_production-20261221T164827Z.dump.age` because it has no authenticated manifest-index record.
+- Freshness run **51129069959**, created `2026-12-22T17:55:14Z`, also failed closed, now on `binance_publisher_production-20261221T173046Z.dump.age`. The later legacy archive was therefore still inside the candidate window; no compatibility bypass or manifest backfill was performed.
+- With the verifier's 24-hour window, 1-hour maximum gap and 300-second clock-skew allowance, the 17:30:46Z legacy archive cannot age out of the candidate set until just after **2026-12-22 18:35:46 UTC**. Earliest safe recheck is **18:35:47 UTC**; this is a lower bound, not a promised pass. A later legacy archive or missing signed anchor/coverage gap may move the gate.
+- Render monitor run at 18:00 UTC still ended unsuccessful. It logged `BACKUP_HOURLY_RECOVERY=RECOVERED slot=2026-12-22T17:37:00Z` based on successful run 51129643059, but also `BACKUP_FRESHNESS_RECOVERY=FAILED slot=2026-12-22T12:07:00Z`, native scheduler warnings and `RENDER_BACKUP_MONITOR=FAILED`. The hourly data-protection slot is covered; the overall monitor is not healthy.
+- Do not treat the first receipt-enabled backup as proof of sustained RPO/RTO. Keep observing scheduled/fallback backup coverage and wait for the legacy evidence window to clear before accepting the 24-hour RPO gate.
+
+#### Verified owner-only blockers
+- Read-only GitHub Actions variable inventory confirms `BINANCE_BACKUP_ENABLED=true` and `BACKUP_AUTO_RECOVERY_ENABLED=true`; `BACKUP_RECEIPT_RECONCILIATION_ENABLED` is absent. The new scheduled/manual reconciler is therefore fail-closed and not enabled.
+- Read-only GitHub Actions secret-name inventory confirms no `B2_RECEIPT_VERIFY_APPLICATION_KEY_ID`, `B2_RECEIPT_VERIFY_APPLICATION_KEY`, `B2_AUDIT_APPLICATION_KEY_ID` or `B2_AUDIT_APPLICATION_KEY` secrets. No secret values were read.
+- The `backup-restore` environment contains `BACKUP_RESTORE_POSTGRES_DSN`, last updated `2026-12-19T13:57:12Z`, before creation of the 22 December disposable restore target `binance_pg18_restore_acceptance_20261222`. Its value was not read. Owner must update it to the approved disposable target DSN before the restore acceptance workflow can be run.
+- No production restore, production database mutation, B2 lifecycle/Object Lock mutation, Render deployment, publishing, CMS ingestion or media recovery was performed. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
