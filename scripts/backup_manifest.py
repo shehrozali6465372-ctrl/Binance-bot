@@ -24,6 +24,26 @@ def parse_manifest_hmac_key(value: str) -> bytes:
     return bytes.fromhex(value)
 
 
+def extract_b2_archive_sha1(item: dict[str, Any]) -> str | None:
+    """Return optional SHA-1 only when B2 hash metadata has a valid shape.
+
+    Large-file uploads may omit the SHA-1 key entirely. A missing Hashes
+    object, non-object Hashes value, explicit null digest, or malformed digest
+    is not equivalent to an omitted SHA-1 and must fail closed.
+    """
+    if not isinstance(item, dict):
+        raise ValueError("B2 hash metadata is invalid")
+    hashes = item.get("Hashes")
+    if not isinstance(hashes, dict):
+        raise ValueError("B2 hash metadata is invalid")
+    if "SHA-1" not in hashes:
+        return None
+    digest = hashes["SHA-1"]
+    if not isinstance(digest, str) or not _SHA1.fullmatch(digest.lower()):
+        raise ValueError("B2 hash metadata is invalid")
+    return digest.lower()
+
+
 def _canonical_json(value: dict[str, Any]) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
 
