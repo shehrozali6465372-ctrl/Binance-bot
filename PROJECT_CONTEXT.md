@@ -10979,6 +10979,7 @@ Checkpoint: 2026-12-22 09:18 UTC. This entry supplements earlier evidence; it do
 - GitHub hourly encrypted backup run 51017025238 completed successfully. Its actual backup job succeeded and logs verified encrypted object binance_publisher_production-20261222T090112Z.dump.age in the private B2 backup prefix.
 - Render Cron binance-media-upload-recovery is on main, Starter/Singapore, schedule */10 * * * *, AutoDeploy off, command python scripts/run_render_backup_monitor.py.
 - Render Cron run at 09:01 UTC ended non-zero while hourly recovery was still in flight. The backup subsequently completed and was verified. The 09:10 UTC Cron run completed successfully and logged BACKUP_HOURLY_RECOVERY=RECOVERED, daily backup coverage PASS, and read-only media-monitor identity binance_backup_reader; media recovery remained disabled.
+- The 09:10 and 09:20 UTC Render Cron cycles both completed successfully. The 09:20 logs explicitly reported INDEPENDENT_BACKUP_WATCHDOG=HEALTHY and RENDER_BACKUP_MONITOR=HEALTHY recovery_disabled=true; media recovery remained disabled and read-only monitoring found zero pending/failed/expired/unacknowledged records.
 - Native GitHub scheduled-slot coverage still has historical gaps and emits scheduler warnings. Successful manual recovery and a successful Render cycle do not establish sustained native scheduler reliability or final RPO/RTO acceptance.
 
 ### Cloudflare live inventory
