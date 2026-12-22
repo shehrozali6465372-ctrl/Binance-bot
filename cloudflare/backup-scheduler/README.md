@@ -32,6 +32,10 @@ Non-secret production repository/workflow settings are in `wrangler.toml`.
 
 `wrangler.staging.toml` targets the existing `binance-backup-fallback-scheduler-staging` Worker in the verified Cloudflare account. It provisions its own `BACKUP_DISPATCH_LOCK` Durable Object migration, uses a non-production workflow identifier/branch, and deliberately has **no Cron Trigger**. It introduces no new secret; the existing staging secret bindings are preserved without reading their values. The `GITHUB_BACKUP_WORKFLOW_ID=0` and `GITHUB_DEFAULT_BRANCH=staging` settings fail closed against production dispatch. This lets us verify the staging Worker and isolated Durable Object binding without dispatching the production backup workflow.
 
+The authenticated `POST /__staging/github-repo-access` probe uses the same staging key and makes one read-only `GET /repos/shehrozali6465372-ctrl/Binance-bot` request. It returns only a boolean repository-access result and sanitized status metadata; it does not dispatch workflows or access backup data.
+
+The authenticated `POST /__staging/github-auth` probe uses the existing `STAGING_PROBE_KEY` request header and makes one read-only `GET https://api.github.com/user` request with the staging Worker's `GITHUB_TOKEN`. A successful response returns only `{ ok: true, authenticated: true }`; it does not expose the GitHub account identity or token. Invalid probe credentials are hidden as 404, and upstream failures return sanitized status metadata. This endpoint is staging-only and does not dispatch workflows or access backup data.
+
 Validate and deploy staging only with the explicit config: `npm ci`, `npm test`, `npx wrangler deploy --dry-run --config wrangler.staging.toml`, then (for the staging proof) `npx wrangler deploy --config wrangler.staging.toml`. Never omit `--config wrangler.staging.toml` when targeting staging. The production `wrangler.toml` remains separate; deploying it would activate the production `*/15 * * * *` Cron and still requires separate owner approval.
 
 ## Verification before activation
