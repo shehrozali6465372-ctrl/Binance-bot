@@ -1,19 +1,25 @@
-name: Manual read-only B2 backup receipt reconciliation
-run-name: B2 receipt reconciliation [${{ github.ref_name }}]
+name: Scheduled/manual read-only B2 backup receipt reconciliation
+run-name: B2 receipt reconciliation [${{ github.event_name }} / ${{ github.ref_name }}]
 
 on:
+  schedule:
+    # Run ten minutes after each 30-minute backup slot. The shared concurrency
+    # group below prevents inventory checks from racing an in-flight upload.
+    - cron: "17,47 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: binance-backup-receipt-reconciliation
+  # Serialize with the backup writer so an archive/receipt pair is never
+  # inspected between its two B2 uploads.
+  group: binance-production-db-backup
   cancel-in-progress: false
 
 jobs:
   reconcile:
-    if: vars.BINANCE_BACKUP_ENABLED == 'true'
+    if: vars.BINANCE_BACKUP_ENABLED == 'true' && vars.BACKUP_RECEIPT_RECONCILIATION_ENABLED == 'true'
     name: Reconcile signed receipts against B2 object versions
     runs-on: ubuntu-latest
     timeout-minutes: 30
