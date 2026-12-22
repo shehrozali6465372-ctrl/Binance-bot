@@ -908,8 +908,6 @@ class PendingDailyAndFreshnessRecoveryMustNotPassTests(unittest.TestCase):
             self.assertEqual(main(), 1)
 
 
-
-
 class GitHubAuthenticationInputTests(unittest.TestCase):
     def test_bearer_prefixed_secret_is_normalized_before_authorization_header(self):
         from scripts.check_backup_workflow_health import _normalize_github_token
@@ -939,7 +937,6 @@ class GitHubAuthenticationInputTests(unittest.TestCase):
             {"message": "Bad credentials", "request_id": "ABC123:DEF456:789"},
         )
 
-
     def test_get_and_post_do_not_double_prefix_bearer_tokens(self):
         from unittest.mock import patch
         from scripts.check_backup_workflow_health import _github_get, _github_post
@@ -958,7 +955,5 @@ class GitHubAuthenticationInputTests(unittest.TestCase):
             self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
             _github_post("https://api.github.com/repos/owner/repo/actions/workflows/1/dispatches", "Bearer ghp_example-token", {"ref": "main"})
             self.assertEqual(request.call_args.args[0].get_header("Authorization"), "Bearer ghp_example-token")
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -88,6 +88,7 @@ def _safe_http_error_diagnostics(exc: Exception) -> dict[str, str | None]:
     return {"message": message, "request_id": request_id}
 
 
+
 def collect_watchdog_health(
     repository: str,
     token: str,
