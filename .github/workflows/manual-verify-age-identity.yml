@@ -32,27 +32,28 @@ jobs:
             exit 2
           }
 
-      - name: Fail closed unless restore environment protection is intact
+      - name: Enforce owner-only dispatch and protected restore environment
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_REVIEWER: ${{ vars.BACKUP_RESTORE_EXPECTED_REVIEWER }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "${EXPECTED_REVIEWER//[[:space:]]/}" ]]; then
-            echo "::error::BACKUP_RESTORE_EXPECTED_REVIEWER repository variable is required"
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]]; then
+            echo "::error::Backup restore operations require an explicit manual dispatch"
             exit 2
           fi
-          if [[ "${EXPECTED_REVIEWER,,}" == "${GITHUB_ACTOR,,}" ]]; then
-            echo "::error::The required reviewer must differ from the workflow initiator"
+          if [[ -z "${REPOSITORY_OWNER//[[:space:]]/}" || "${GITHUB_ACTOR,,}" != "${REPOSITORY_OWNER,,}" || "${TRIGGERING_ACTOR,,}" != "${REPOSITORY_OWNER,,}" ]]; then
+            echo "::error::Only the repository owner may dispatch backup restore operations"
             exit 2
           fi
           api="https://api.github.com/repos/${GITHUB_REPOSITORY}/environments/backup-restore"
           environment_json="$(curl --fail --silent --show-error --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" "$api")"
-          jq -e --arg owner "$EXPECTED_REVIEWER" '
+          jq -e '
             .can_admins_bypass == false and
             (.protection_rules | type) == "array" and
-            ([.protection_rules[]? | select(.type == "required_reviewers" and .prevent_self_review == true and (.reviewers | length) == 1 and .reviewers[0].type == "User" and (.reviewers[0].reviewer.login | ascii_downcase) == ($owner | ascii_downcase))] | length == 1) and
+            ([.protection_rules[]? | select(.type == "required_reviewers")] | length == 0) and
             .deployment_branch_policy.custom_branch_policies == true and
             .deployment_branch_policy.protected_branches == false
           ' <<< "$environment_json" >/dev/null
