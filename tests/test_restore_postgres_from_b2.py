@@ -199,7 +199,7 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                 self.assertNotEqual(evaluate(protected_branch_policy).returncode, 0)
 
                 self.assertIn(
-                    "jq -e '.total_count == 1 and .branch_policies[0].name == \"main\" and .branch_policies[0].type == \"branch\"'",
+                    "jq -e '.total_count == 1 and (.branch_policies | length) == 1 and .branch_policies[0].name == \"main\" and .branch_policies[0].type == \"branch\"'",
                     workflow,
                 )
 
