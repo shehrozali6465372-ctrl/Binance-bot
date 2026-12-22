@@ -165,6 +165,7 @@ This entry supersedes earlier live-state observations where explicitly noted. It
 - PR #217 (actual database-owner membership audit), #218 (backup-restore environment gate), #220 (large B2 backup signed-manifest verification), #223 (production gate/scheduler context), and #227 (backup reliability architecture decision) are merged. PR #227 merge commit is the current main head.
 - Current-main Phase 1 Safety Tests run `51091331990` completed SUCCESS on exact head `0d84116bdea6fba3e45add62c510615fbe11b028`: mocked safety suite, PostgreSQL 16 integration acceptance, PostgreSQL 18 integration acceptance, and aggregate integration acceptance all passed.
 - Current-main focused backup tests (`tests.test_backup_manifest`, `tests.test_backup_freshness`, `tests.test_backup_postgres_to_b2`) passed: 63 tests, zero failures.
+- Dependency-complete full repository suite on current main passed: 2,359 tests, 109 skipped, zero failures, in 233.125 seconds.
 
 ### 10.2 Fresh read-only production database and schema acceptance
 - Production DB Connection Acceptance (Read Only) run `51094317396` completed SUCCESS on current main at 2026-12-22 15:21 UTC.
@@ -193,6 +194,6 @@ This entry supersedes earlier live-state observations where explicitly noted. It
 - Owner action: select a trusted independent GitHub user with repository read access; set repository variable `BACKUP_RESTORE_EXPECTED_REVIEWER` to that exact login; configure the same user as the sole `backup-restore` Environment reviewer; set `prevent_self_review=true`; preserve `can_admins_bypass=false` and the `main`-only deployment branch policy. Do not start the AGE verification or disposable restore workflow until the gate passes. Any restore must remain pinned to the disposable PostgreSQL target; no production restore is authorized.
 
 ### 10.6 Safety disposition
-- No production SQL write, migration, role/grant change, B2 bucket mutation, key rotation/revocation, Render configuration change/deployment, production restore, CMS ingestion, media recovery, or publishing was performed in this verification.
+- No production SQL write, migration, role/grant change, B2 bucket configuration/retention/Object Lock change, signed-manifest backfill, key rotation/revocation, Render configuration change/deployment, production restore, CMS ingestion, media recovery, or publishing was performed in this verification. The existing Render-triggered hourly recovery path continued its normal encrypted backup uploads; those routine backup objects are not a bucket-configuration change or legacy-manifest backfill.
 - Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`.
 - Overall production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO** until B2 retention/key audit, signed-index RPO evidence, protected disposable restore/AGE verification, and all other production gates are closed and the owner explicitly authorizes release.
