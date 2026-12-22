@@ -120,9 +120,17 @@ def evaluate_rpo_coverage(
         )
         candidates.append({"snapshot": verified_snapshot, "name": name, "modified_at": item.get("ModTime")})
 
-    for name in inventory_by_name:
-        if name not in records_by_name:
-            raise ValueError(f"B2 backup archive has no authenticated index record: {name}")
+    unindexed_archives = sorted(
+        name for name in inventory_by_name if name not in records_by_name
+    )
+    if unindexed_archives:
+        count = len(unindexed_archives)
+        noun = "archive" if count == 1 else "archives"
+        verb = "has" if count == 1 else "have"
+        names = ", ".join(unindexed_archives)
+        raise ValueError(
+            f"{count} B2 backup {noun} {verb} no authenticated index record: {names}"
+        )
     if not candidates:
         raise ValueError("no authenticated encrypted production backups available to prove RPO coverage")
     candidates.sort(key=lambda entry: (entry["snapshot"], entry["name"]))
