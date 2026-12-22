@@ -149,7 +149,7 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                     'protection_rules': [{
                         'type': 'required_reviewers',
                         'prevent_self_review': True,
-                        'reviewers': [{'reviewer': {'login': 'binance-bot-owner'}}],
+                        'reviewers': [{'type': 'User', 'reviewer': {'login': 'binance-bot-owner'}}],
                     }],
                     'deployment_branch_policy': {
                         'custom_branch_policies': True,
@@ -179,6 +179,12 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                 missing_reviewers = json.loads(json.dumps(environment))
                 del missing_reviewers['protection_rules'][0]['reviewers']
                 self.assertNotEqual(evaluate(missing_reviewers).returncode, 0)
+                team_reviewer = json.loads(json.dumps(environment))
+                team_reviewer['protection_rules'][0]['reviewers'][0]['type'] = 'Team'
+                self.assertNotEqual(evaluate(team_reviewer).returncode, 0)
+                missing_reviewer_type = json.loads(json.dumps(environment))
+                del missing_reviewer_type['protection_rules'][0]['reviewers'][0]['type']
+                self.assertNotEqual(evaluate(missing_reviewer_type).returncode, 0)
                 self_review_allowed = json.loads(json.dumps(environment))
                 self_review_allowed['protection_rules'][0]['prevent_self_review'] = False
                 self.assertNotEqual(evaluate(self_review_allowed).returncode, 0)
@@ -196,6 +202,28 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                     "jq -e '.total_count == 1 and .branch_policies[0].name == \"main\" and .branch_policies[0].type == \"branch\"'",
                     workflow,
                 )
+
+                branch_prefix = "jq -e '"
+                self.assertIn(branch_prefix, workflow)
+                branch_predicate = workflow.split(branch_prefix, 1)[1].split("' <<<", 1)[0]
+                def evaluate_branch_policies(payload):
+                    return subprocess.run(
+                        ['jq', '-e', branch_predicate],
+                        input=json.dumps(payload), text=True, capture_output=True,
+                    )
+
+                valid_policies = {
+                    'total_count': 1,
+                    'branch_policies': [{'name': 'main', 'type': 'branch'}],
+                }
+                self.assertEqual(evaluate_branch_policies(valid_policies).returncode, 0)
+                extra_policy = json.loads(json.dumps(valid_policies))
+                extra_policy['branch_policies'].append({'name': 'release/*', 'type': 'branch'})
+                self.assertNotEqual(evaluate_branch_policies(extra_policy).returncode, 0)
+                missing_policy_list = {'total_count': 1}
+                self.assertNotEqual(evaluate_branch_policies(missing_policy_list).returncode, 0)
+                empty_policy_list = {'total_count': 0, 'branch_policies': []}
+                self.assertNotEqual(evaluate_branch_policies(empty_policy_list).returncode, 0)
 
     def test_scheduled_backup_never_receives_private_age_identity(self):
         workflow = Path('.github/workflows/daily-database-backup.yml').read_text()
