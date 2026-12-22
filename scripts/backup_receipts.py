@@ -410,7 +410,11 @@ def reconcile_backup_receipts(
         elif name not in known_receipt_names:
             report["missing_receipts"].append(name)
     for name in known_receipt_names:
-        if name not in objects and name not in report["expired_receipts"]:
+        if (
+            name not in objects
+            and name not in report["expired_receipts"]
+            and name not in report["orphaned_receipts"]
+        ):
             report["orphaned_receipts"].append(name)
     for name in legacy_records:
         if (

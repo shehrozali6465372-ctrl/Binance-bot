@@ -479,3 +479,25 @@ class BackupReceiptRetryPolicyTests(unittest.TestCase):
         self.assertFalse(report["healthy"])
         self.assertEqual(report["versioned_archive_objects"], ["binance_publisher_production-20261222T160000Z.dump-v2026-12-22-160500-000.age"])
         self.assertEqual(report["versioned_receipt_objects"], ["binance_publisher_production-20261222T160000Z.dump.age.receipt-v2026-12-22-160501-000.json"])
+
+class BackupReceiptOrphanDeduplicationRegressionTests(unittest.TestCase):
+    def test_orphan_receipt_is_reported_once_when_document_and_inventory_name_both_exist(self):
+        keyring = {"receipt-v1": "ab" * 32}
+        name = "binance_publisher_production-20261222T160000Z.dump.age"
+        now = datetime(2026, 12, 22, 16, 30, tzinfo=timezone.utc)
+        receipt = create_backup_receipt(
+            archive_name=name, snapshot_at="2026-12-22T16:00:00Z",
+            database="binance_publisher_production", host="ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech",
+            archive_size_bytes=123, archive_sha256="01" * 32, b2_file_id="4_version",
+            verification_outcome="VERIFIED", verified_at="2026-12-22T16:05:00Z",
+            retention_days=14, keyring=keyring, active_key_id="receipt-v1",
+        )
+        report = reconcile_backup_receipts(
+            receipt_documents=((name + ".receipt.json", receipt),),
+            archive_objects=(), receipt_object_names=(name + ".receipt.json",),
+            keyring=keyring, trusted_key_ids=("receipt-v1",),
+            expected_database="binance_publisher_production",
+            expected_host="ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech",
+            now=now, expected_retention_days=14,
+        )
+        self.assertEqual(report["orphaned_receipts"], [name])
