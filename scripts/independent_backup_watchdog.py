@@ -35,6 +35,7 @@ except ModuleNotFoundError:
         SCHEDULES,
         WORKFLOWS,
         _github_get,
+        _github_post,
         evaluate_expected_slots,
         evaluate_latest_run,
         _hourly_backup_job_succeeded,
@@ -86,6 +87,7 @@ def _safe_http_error_diagnostics(exc: Exception) -> dict[str, str | None]:
     except Exception:
         pass
     return {"message": message, "request_id": request_id}
+
 
 
 def collect_watchdog_health(

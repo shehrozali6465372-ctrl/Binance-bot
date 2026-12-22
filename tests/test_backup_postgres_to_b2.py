@@ -27,6 +27,26 @@ def valid_live_backup_role_json(**overrides):
     return json.dumps(row) + "\n"
 
 
+class BackupScriptEntrypointTests(unittest.TestCase):
+    def test_backup_script_direct_execution_imports_manifest_module(self):
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        env = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": os.environ.get("HOME", "/tmp"), "PYTHONPATH": ""}
+        result = subprocess.run([sys.executable, "scripts/backup_postgres_to_b2.py"], cwd=root, env=env, capture_output=True, text=True)
+        self.assertNotIn("ModuleNotFoundError", result.stderr)
+        self.assertIn("BACKUP_POSTGRES_DSN", result.stderr)
+
+    def test_freshness_script_direct_execution_imports_manifest_module(self):
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[1]
+        env = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": os.environ.get("HOME", "/tmp"), "PYTHONPATH": ""}
+        result = subprocess.run([sys.executable, "scripts/check_backup_freshness.py"], cwd=root, env=env, capture_output=True, text=True)
+        self.assertNotIn("ModuleNotFoundError", result.stderr)
+        self.assertIn("B2 credentials", result.stderr)
+
+
 class BackupConfigTests(unittest.TestCase):
     def test_accepts_only_pinned_readonly_database_target(self):
         cfg = BackupConfig(
@@ -39,23 +59,37 @@ class BackupConfigTests(unittest.TestCase):
             age_recipient='age1' + 'a' * 58,
             b2_account='account-id',
             b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         validate_config(cfg)
 
     def test_rejects_unpinned_database_or_host(self):
-        cfg = BackupConfig('postgresql://binance_backup_reader:pw@other.example/db', 'binance_publisher_production', 'db.example.neon.tech', 'binance_backup_reader', 'bucket-name', 'postgres/daily', 'age1'+'a'*58, 'account-id', 'key-secret')
+        cfg = BackupConfig('postgresql://binance_backup_reader:pw@other.example/db', 'binance_publisher_production', 'db.example.neon.tech', 'binance_backup_reader', 'bucket-name', 'postgres/daily', 'age1'+'a'*58, 'account-id', 'key-secret', 'ab' * 32)
         with self.assertRaisesRegex(ValueError, 'database'):
             validate_config(cfg)
 
     def test_rejects_non_readonly_role(self):
-        cfg = BackupConfig('postgresql://binance_publisher_app@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require', 'binance_publisher_production', 'db.example.neon.tech', 'binance_backup_reader', 'bucket-name', 'postgres/daily', 'age1'+'a'*58, 'account-id', 'key-secret')
+        cfg = BackupConfig('postgresql://binance_publisher_app@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require', 'binance_publisher_production', 'db.example.neon.tech', 'binance_backup_reader', 'bucket-name', 'postgres/daily', 'age1'+'a'*58, 'account-id', 'key-secret', 'ab' * 32)
         with self.assertRaisesRegex(ValueError, 'role'):
             validate_config(cfg)
 
     def test_requires_verified_tls(self):
-        cfg = BackupConfig('postgresql://binance_backup_reader:pw@db.example.neon.tech/binance_publisher_production?sslmode=require', 'binance_publisher_production', 'db.example.neon.tech', 'binance_backup_reader', 'bucket-name', 'postgres/daily', 'age1'+'a'*58, 'account-id', 'key-secret')
+        cfg = BackupConfig('postgresql://binance_backup_reader:pw@db.example.neon.tech/binance_publisher_production?sslmode=require', 'binance_publisher_production', 'db.example.neon.tech', 'binance_backup_reader', 'bucket-name', 'postgres/daily', 'age1'+'a'*58, 'account-id', 'key-secret', 'ab' * 32)
         with self.assertRaisesRegex(ValueError, 'verify-full'):
             validate_config(cfg)
+
+    def test_requires_independent_256_bit_manifest_signing_key(self):
+        from dataclasses import replace
+        cfg = BackupConfig(
+            dsn='postgresql://binance_backup_reader:secret@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='key-secret', manifest_hmac_key='ab' * 32,
+        )
+        for key in ('', 'weak', 'zz' * 32, 'ab' * 31):
+            with self.subTest(key=key[:8]), self.assertRaisesRegex(ValueError, 'manifest HMAC key'):
+                validate_config(replace(cfg, manifest_hmac_key=key))
 
     def test_filename_is_utc_timestamped_and_custom_format(self):
         self.assertRegex(build_backup_filename(), r'^binance_publisher_production-\d{8}T\d{6}Z\.dump\.age$')
@@ -77,6 +111,9 @@ class BackupWorkflowSafetyTests(unittest.TestCase):
         self.assertIn("BACKUP_AGE_RECIPIENT:", workflow)
         self.assertIn("B2_APPLICATION_KEY_ID:", workflow)
         self.assertIn("B2_APPLICATION_KEY:", workflow)
+        self.assertIn("BACKUP_MANIFEST_HMAC_KEY: ${{ secrets.BACKUP_MANIFEST_HMAC_KEY }}", workflow)
+        hourly = Path(".github/workflows/hourly-database-backup.yml").read_text()
+        self.assertIn("BACKUP_MANIFEST_HMAC_KEY: ${{ secrets.BACKUP_MANIFEST_HMAC_KEY }}", hourly)
         self.assertNotIn("BACKUP_AGE_IDENTITY", workflow)
 
     def test_backup_workflow_exposes_explicit_manual_recovery_override_only(self):
@@ -112,6 +149,7 @@ class BackupCredentialHandlingTests(unittest.TestCase):
             age_recipient='age1' + 'a' * 58,
             b2_account='account-id',
             b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         from types import SimpleNamespace
         calls = []
@@ -119,8 +157,23 @@ class BackupCredentialHandlingTests(unittest.TestCase):
             calls.append((command, env.copy()))
             if command[0] == 'rclone':
                 self.assertEqual(env.get('RCLONE_B2_HARD_DELETE'), 'true')
+                if command[1] == 'copyto' and command[-1].endswith('.b2-readback'):
+                    Path(command[-1]).write_bytes(b'encrypted-backup')
+                    return SimpleNamespace(stdout='')
                 if command[1] == 'lsf':
                     return SimpleNamespace(stdout='')
+                if command[1] == 'lsjson':
+                    return SimpleNamespace(stdout=json.dumps([{
+                        "Name": command[command.index("--include") + 1],
+                        "Size": len(b"encrypted-backup"),
+                        "ID": "4_test_b2_immutable_file_version_id",
+                    }]))
+                if command[1] == 'lsjson':
+                    return SimpleNamespace(stdout=json.dumps([{
+                        "Name": "binance_publisher_production-20261221T120000Z.dump.age",
+                        "Size": len(b"encrypted-backup"),
+                        "ID": "4_test_b2_immutable_file_version_id",
+                    }]))
             if command[0] == 'psql':
                 self.assertEqual(env["PGOPTIONS"], "-c default_transaction_read_only=on")
                 return SimpleNamespace(stdout=valid_live_backup_role_json())
@@ -133,16 +186,36 @@ class BackupCredentialHandlingTests(unittest.TestCase):
                 self.assertEqual(passfile.read_text(), r'db.example.neon.tech:5432:binance_publisher_production:binance_backup_reader:p@ss\:word' + '\n')
                 self.assertEqual(env['PGSSLMODE'], 'verify-full')
                 self.assertEqual(env['PGCHANNELBINDING'], 'require')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'encrypted-backup')
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('backup-rpo-manifest.json'):
+                from scripts.backup_manifest import verify_backup_manifest_index, verify_backup_record_against_b2
+                import hashlib
+                index_path = Path(command[2])
+                payload = verify_backup_manifest_index(manifest_json=index_path.read_text(), hmac_key='ab' * 32, expected_database='binance_publisher_production', expected_host='db.example.neon.tech')
+                record = payload['backups'][-1]
+                archive_path = index_path.with_name(record['archive_name'])
+                verify_backup_record_against_b2(record=record, archive_name=archive_path.name, archive_sha1=hashlib.sha1(archive_path.read_bytes()).hexdigest(), archive_size_bytes=archive_path.stat().st_size, archive_file_id="4_test_b2_immutable_file_version_id")
         with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
             run_backup(cfg)
-        self.assertEqual([call[0][0] for call in calls], ['rclone', 'psql', 'pg_dump', 'age', 'rclone', 'rclone', 'rclone', 'rclone'])
+        self.assertEqual([call[0][0] for call in calls], ['rclone', 'psql', 'pg_dump', 'age', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone', 'rclone'])
         self.assertEqual(calls[0][0][1], 'lsf')
-        self.assertEqual(calls[5][0][1], 'check')
-        self.assertIn('--one-way', calls[5][0])
-        self.assertIn('--include', calls[5][0])
-        self.assertTrue(Path(calls[5][0][2]).name.startswith('binance-db-backup-'))
-        self.assertEqual(calls[6][0][1], 'copyto')
-        self.assertIn('backup-complete-', calls[6][0][-1])
+        self.assertEqual(calls[4][0][1], 'lsf')
+        self.assertEqual(calls[5][0][1], 'copyto')
+        self.assertTrue(calls[5][0][-1].endswith('.dump.age'))
+        self.assertEqual(calls[6][0][1], 'lsjson')
+        self.assertIn('--include', calls[6][0])
+        self.assertEqual(calls[7][0][1], 'copyto')
+        self.assertTrue(calls[7][0][-1].endswith('.b2-readback'))
+        self.assertEqual(calls[8][0][1], 'lsjson')
+        self.assertEqual(calls[9][0][1], 'copyto')
+        self.assertTrue(calls[9][0][-1].endswith('backup-rpo-manifest.json'))
+        self.assertEqual(calls[10][0][1], 'check')
+        self.assertIn('--one-way', calls[10][0])
+        self.assertIn('--include', calls[10][0])
+        self.assertTrue(Path(calls[10][0][2]).name.startswith('binance-db-backup-'))
+        self.assertEqual(calls[11][0][1], 'copyto')
+        self.assertIn('backup-complete-', calls[11][0][-1])
         self.assertNotIn(cfg.dsn, str(calls[2][0]))
 
 
@@ -158,16 +231,30 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
             expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
             prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
             b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         calls = []
+        from scripts.backup_manifest import create_backup_manifest_index
+        existing_name = "binance_publisher_production-20261208T214500Z.dump.age"
+        existing_sha1 = "0123456789abcdef0123456789abcdef01234567"
+        record = {"archive_name": existing_name, "snapshot_at": "2026-12-08T21:45:00Z", "archive_sha1": existing_sha1, "archive_size_bytes": 123, "archive_file_id": "4_existing_daily_backup_file_id"}
+        manifest = create_backup_manifest_index(backups=[record], updated_at=datetime(2026, 12, 8, 21, 50, tzinfo=timezone.utc), database="binance_publisher_production", host="db.example.neon.tech", hmac_key="ab" * 32)
         def fake_run(command, check, env, **kwargs):
             calls.append(command)
             if command[0] == "rclone" and command[1] == "lsf":
                 if "backup-complete-20261208.txt" in command:
                     return SimpleNamespace(stdout="backup-complete-20261208.txt\n")
-                return SimpleNamespace(stdout="binance_publisher_production-20261208T214500Z.dump.age\n")
+                if "backup-rpo-manifest.json" in command:
+                    return SimpleNamespace(stdout="backup-rpo-manifest.json\n")
+                return SimpleNamespace(stdout=existing_name + "\n")
             if command[0] == "rclone" and command[1] == "cat":
-                return SimpleNamespace(stdout="binance_publisher_production-20261208T214500Z.dump.age\n")
+                if command[-1].endswith("backup-rpo-manifest.json"):
+                    return SimpleNamespace(stdout=manifest)
+                return SimpleNamespace(stdout=existing_name + "\n")
+            if command[0] == "rclone" and command[1] == "lsjson":
+                return SimpleNamespace(stdout=json.dumps([{
+                    "Name": existing_name, "Size": 123, "ID": "4_existing_daily_backup_file_id", "Hashes": {}
+                }]))
             raise AssertionError("a verified daily marker must prevent pg_dump and upload")
 
         with patch("scripts.backup_postgres_to_b2.subprocess.run", side_effect=fake_run):
@@ -175,9 +262,62 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
 
         self.assertFalse(result.uploaded)
         self.assertEqual(result.slot_date, "20261208")
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 5)
         self.assertEqual(calls[0][1], "lsf")
+        self.assertEqual(calls[2][1], "lsjson")
         self.assertIn("backup-complete-20261208.txt", calls[0])
+
+    def test_verified_daily_slot_marker_rejects_malformed_b2_hash_metadata(self):
+        from types import SimpleNamespace
+        from datetime import datetime, timezone
+        from scripts.backup_postgres_to_b2 import run_backup
+        from scripts.backup_manifest import create_backup_manifest_index
+
+        cfg = BackupConfig(
+            dsn='postgresql://binance_backup_reader:secret@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
+        )
+        existing_name = "binance_publisher_production-20261208T214500Z.dump.age"
+        record = {
+            "archive_name": existing_name,
+            "snapshot_at": "2026-12-08T21:45:00Z",
+            "archive_sha1": "0123456789abcdef0123456789abcdef01234567",
+            "archive_size_bytes": 123,
+            "archive_file_id": "4_existing_daily_backup_file_id",
+        }
+        manifest = create_backup_manifest_index(
+            backups=[record],
+            updated_at=datetime(2026, 12, 8, 21, 50, tzinfo=timezone.utc),
+            database="binance_publisher_production",
+            host="db.example.neon.tech",
+            hmac_key="ab" * 32,
+        )
+
+        def fake_run(command, check, env, **kwargs):
+            if command[0] == "rclone" and command[1] == "lsf":
+                if "backup-complete-20261208.txt" in command:
+                    return SimpleNamespace(stdout="backup-complete-20261208.txt\n")
+                if "backup-rpo-manifest.json" in command:
+                    return SimpleNamespace(stdout="backup-rpo-manifest.json\n")
+                return SimpleNamespace(stdout=existing_name + "\n")
+            if command[0] == "rclone" and command[1] == "cat":
+                return SimpleNamespace(stdout=manifest if command[-1].endswith("backup-rpo-manifest.json") else existing_name + "\n")
+            if command[0] == "rclone" and command[1] == "lsjson":
+                return SimpleNamespace(stdout=json.dumps([{
+                    "Name": existing_name,
+                    "Size": 123,
+                    "ID": "4_existing_daily_backup_file_id",
+                    "Hashes": None,
+                }]))
+            raise AssertionError("malformed B2 hash metadata must fail before a duplicate is accepted")
+
+        with patch("scripts.backup_postgres_to_b2.subprocess.run", side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, "B2 hash metadata is invalid"):
+                run_backup(cfg, now=datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc))
 
     def test_explicit_recovery_dispatch_bypasses_same_day_marker(self):
         from types import SimpleNamespace
@@ -190,6 +330,7 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
             expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
             prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
             b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         commands = []
         def fake_run(command, check, env, **kwargs):
@@ -204,6 +345,15 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
                 Path(command[command.index('--file') + 1]).write_bytes(b'dump')
             elif command[0] == 'age':
                 Path(command[command.index('--output') + 1]).write_bytes(b'encrypted')
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('.b2-readback'):
+                Path(command[-1]).write_bytes(b'encrypted')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'rclone' and command[1] == 'lsjson':
+                return SimpleNamespace(stdout=json.dumps([{
+                    "Name": command[command.index("--include") + 1],
+                    "Size": len(b"encrypted"),
+                    "ID": "4_explicit_recovery_test_file_id",
+                }]))
             return SimpleNamespace(stdout='')
 
         with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run), \
@@ -226,6 +376,7 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
             expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
             prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
             b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         calls = []
         def fake_run(command, check, env, **kwargs):
@@ -236,6 +387,8 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
                 return SimpleNamespace(stdout="binance_publisher_production-20261208T214500Z.dump.age\n")
             if command[1] == "lsf":
                 return SimpleNamespace(stdout="")
+            if command[1] == "lsjson":
+                return SimpleNamespace(stdout="[]")
             raise AssertionError("missing marked object must fail before pg_dump")
 
         with patch("scripts.backup_postgres_to_b2.subprocess.run", side_effect=fake_run):
@@ -254,6 +407,7 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
             expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
             prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
             b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         calls = []
         def fake_run(command, check, env, **kwargs):
@@ -277,6 +431,7 @@ class BackupPrefixAndSubprocessIsolationRegressionTests(unittest.TestCase):
             expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
             prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
             b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         for unsafe in ('/', '.', './', '../daily', 'postgres/..', 'postgres//daily', '/postgres/daily', 'postgres/daily/', r'postgres\\daily'):
             with self.subTest(prefix=unsafe), self.assertRaisesRegex(ValueError, 'safe relative prefix'):
@@ -292,14 +447,26 @@ class BackupPrefixAndSubprocessIsolationRegressionTests(unittest.TestCase):
             expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
             prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
             b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         calls = []
         def fake_run(command, check, env, **kwargs):
             calls.append((command, env.copy()))
             if command[0] == 'rclone' and command[1] == 'lsf':
                 return SimpleNamespace(stdout='')
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('.b2-readback'):
+                Path(command[-1]).write_bytes(b'encrypted-backup')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'rclone' and command[1] == 'lsjson':
+                return SimpleNamespace(stdout=json.dumps([{
+                    "Name": command[command.index("--include") + 1],
+                    "Size": len(b"encrypted-backup"),
+                    "ID": "4_isolated_subprocess_test_file_id",
+                }]))
             if command[0] == 'psql':
                 return SimpleNamespace(stdout=valid_live_backup_role_json())
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'encrypted-backup')
             return SimpleNamespace(stdout='')
         with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
             run_backup(cfg, now=datetime(2026, 12, 21, 1, 0, tzinfo=timezone.utc))
@@ -315,6 +482,8 @@ class BackupPrefixAndSubprocessIsolationRegressionTests(unittest.TestCase):
         self.assertNotIn('BACKUP_POSTGRES_DSN', by_command['rclone'])
         self.assertNotIn('PGPASSFILE', by_command['rclone'])
         self.assertEqual(by_command['rclone']['RCLONE_CONFIG_B2_KEY'], 'key-secret')
+        for child_env in by_command.values():
+            self.assertNotIn('BACKUP_MANIFEST_HMAC_KEY', child_env)
         self.assertEqual(by_command['pg_dump']['PGUSER'], 'binance_backup_reader')
         self.assertEqual(by_command['psql']['PGUSER'], 'binance_backup_reader')
 
@@ -330,6 +499,7 @@ class LiveBackupRolePreflightRegressionTests(unittest.TestCase):
             expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
             prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
             b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         calls = []
         def fake_run(command, check, env, **kwargs):
@@ -367,6 +537,7 @@ class LiveBackupRolePreflightRegressionTests(unittest.TestCase):
             expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
             prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
             b2_account='account-id', b2_key='key-secret',
+            manifest_hmac_key='ab' * 32,
         )
         row = {
             "current_user": "binance_backup_reader",
