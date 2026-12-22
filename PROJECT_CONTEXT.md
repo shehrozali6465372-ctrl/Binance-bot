@@ -10968,6 +10968,12 @@ Checkpoint: 2026-12-22 09:18 UTC. This entry supplements earlier evidence; it do
 - Authoritative production owner is neondb_owner. Its direct membership in binance_publisher_migrator, granted by cloud_admin with ADMIN=true, INHERIT=false, SET=false, is the expected PostgreSQL 16+ provider bootstrap edge and is accepted by production policy. Do not revoke it. The migration-login edge remains ADMIN=false, INHERIT=false, SET=true.
 - Connected Neon MCP exposes only org-falling-cake-29958307; it does not expose authoritative org-long-frog-46678902. Current RDC device has no installed neonctl, no Neon environment variable names, and no Neon CLI OAuth profile found. Therefore authoritative PG18 was not freshly re-queried during this session. Historical PG18 read-only evidence remains documented above; historical PG16 project withered-cherry-74978567 is not a substitute. No production SQL, role, grant, migration or credential changes were made.
 
+
+### B2 key and retention verification — 2026-12-22
+- GitHub Actions secret metadata shows the existing B2_APPLICATION_KEY / B2_APPLICATION_KEY_ID and B2_RESTORE_APPLICATION_KEY / B2_RESTORE_APPLICATION_KEY_ID names. No separate scoped B2 backup-writer or read-only audit-key secret names were found in the repository secret inventory.
+- The connected RDC device has rclone v1.76.0 and a configured remote named b2, but read-only rclone lsd b2: failed with HTTP 401 bad_auth_token. No credential was read or changed. Current local B2 remote therefore cannot verify bucket lifecycle, Object Lock, key scope, or object inventory.
+- Do not treat the 09:01 GitHub upload verification as a retention/key-scope audit. Dedicated scoped writer/audit key verification and actual 14-day lifecycle expiry remain open. No B2 key was rotated, created, revoked or changed.
+
 ### Backup and Render live evidence
 - GitHub hourly encrypted backup run 51017025238 completed successfully. Its actual backup job succeeded and logs verified encrypted object binance_publisher_production-20261222T090112Z.dump.age in the private B2 backup prefix.
 - Render Cron binance-media-upload-recovery is on main, Starter/Singapore, schedule */10 * * * *, AutoDeploy off, command python scripts/run_render_backup_monitor.py.
