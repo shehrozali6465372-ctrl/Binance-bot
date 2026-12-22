@@ -15,12 +15,12 @@ from urllib.parse import unquote, urlparse, parse_qs
 
 if __package__:
     from .backup_manifest import (
-        MANIFEST_INDEX_NAME, append_backup_manifest_index, parse_manifest_hmac_key,
+        MANIFEST_INDEX_NAME, append_backup_manifest_index, extract_b2_archive_sha1, parse_manifest_hmac_key,
         verify_backup_manifest_index, verify_backup_record_against_b2,
     )
 else:
     from backup_manifest import (
-        MANIFEST_INDEX_NAME, append_backup_manifest_index, parse_manifest_hmac_key,
+        MANIFEST_INDEX_NAME, append_backup_manifest_index, extract_b2_archive_sha1, parse_manifest_hmac_key,
         verify_backup_manifest_index, verify_backup_record_against_b2,
     )
 
@@ -336,11 +336,11 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
                 records = {record["archive_name"]: record for record in payload["backups"]}
                 record = records.get(existing_filename)
                 if record is not None:
-                    hashes = existing_item.get("Hashes") if isinstance(existing_item.get("Hashes"), dict) else {}
+                    archive_sha1 = extract_b2_archive_sha1(existing_item)
                     verify_backup_record_against_b2(
                         record=record,
                         archive_name=existing_filename,
-                        archive_sha1=hashes.get("SHA-1"),
+                        archive_sha1=archive_sha1,
                         archive_size_bytes=existing_item.get("Size"),
                         archive_file_id=existing_item.get("ID", ""),
                     )
