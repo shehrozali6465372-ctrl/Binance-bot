@@ -719,3 +719,37 @@ class BackupArchiveUploadFailureInjectionTests(unittest.TestCase):
         self.assertFalse(any(destination.endswith('.receipt.json') for destination in destinations))
         self.assertFalse(any(destination.endswith('backup-rpo-manifest.json') for destination in destinations))
         self.assertFalse(any('backup-complete-' in destination for destination in destinations))
+
+
+    def test_interrupted_archive_upload_never_writes_receipt_manifest_or_completion_marker(self):
+        import subprocess
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from scripts.backup_postgres_to_b2 import run_backup
+
+        commands = []
+        def fake_run(command, check, env, **kwargs):
+            commands.append(command)
+            if command[0] == 'rclone' and command[1] == 'lsf':
+                return SimpleNamespace(stdout='')
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout=valid_live_backup_role_json())
+            if command[0] == 'pg_dump':
+                Path(command[command.index('--file') + 1]).write_bytes(b'dump-bytes')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'encrypted-bytes')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('.dump.age'):
+                raise subprocess.TimeoutExpired(command, timeout=900)
+            return SimpleNamespace(stdout='')
+
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_backup(self._config(), now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc))
+
+        destinations = [command[-1] for command in commands if command[0] == 'rclone' and command[1] == 'copyto']
+        self.assertTrue(any(destination.endswith('.dump.age') for destination in destinations))
+        self.assertFalse(any(destination.endswith('.receipt.json') for destination in destinations))
+        self.assertFalse(any(destination.endswith('backup-rpo-manifest.json') for destination in destinations))
+        self.assertFalse(any('backup-complete-' in destination for destination in destinations))
