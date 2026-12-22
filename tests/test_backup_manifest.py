@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from scripts.backup_manifest import (
     append_backup_manifest_index,
     create_backup_manifest_index,
+    extract_b2_archive_sha1,
     verify_backup_manifest_index,
     verify_backup_record_against_b2,
 )
@@ -108,6 +109,36 @@ class BackupManifestIndexTests(unittest.TestCase):
                 archive_size_bytes=self.record["archive_size_bytes"],
                 archive_file_id="4_attacker_uploaded_new_version_with_same_name_and_size",
             )
+
+    def test_accepts_missing_b2_sha1_metadata_when_signed_record_binds_immutable_file_version(self):
+        snapshot = verify_backup_record_against_b2(
+            record=self.record,
+            archive_name=self.record["archive_name"],
+            archive_sha1=None,
+            archive_size_bytes=self.record["archive_size_bytes"],
+            archive_file_id=self.record["archive_file_id"],
+        )
+        self.assertEqual(snapshot, datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc))
+
+    def test_b2_hash_metadata_distinguishes_omitted_sha1_from_malformed_values(self):
+        self.assertIsNone(extract_b2_archive_sha1({"Hashes": {}}))
+        digest = "0123456789abcdef0123456789abcdef01234567"
+        self.assertEqual(
+            extract_b2_archive_sha1({"Hashes": {"SHA-1": digest}}),
+            digest,
+        )
+        for item in (
+            {},
+            {"Hashes": None},
+            {"Hashes": "not-an-object"},
+            {"Hashes": {"SHA-1": None}},
+            {"Hashes": {"SHA-1": "not-a-sha1"}},
+        ):
+            with self.subTest(item=item), self.assertRaisesRegex(
+                ValueError, "B2 hash metadata is invalid"
+            ):
+                extract_b2_archive_sha1(item)
+
 
     def test_append_verifies_old_index_and_prunes_expired_history(self):
         expired = dict(

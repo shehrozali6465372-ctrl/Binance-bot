@@ -11,12 +11,12 @@ from typing import Any
 
 if __package__:
     from .backup_manifest import (
-        MANIFEST_INDEX_NAME, parse_manifest_hmac_key,
+        MANIFEST_INDEX_NAME, extract_b2_archive_sha1, parse_manifest_hmac_key,
         verify_backup_manifest_index, verify_backup_record_against_b2,
     )
 else:
     from backup_manifest import (
-        MANIFEST_INDEX_NAME, parse_manifest_hmac_key,
+        MANIFEST_INDEX_NAME, extract_b2_archive_sha1, parse_manifest_hmac_key,
         verify_backup_manifest_index, verify_backup_record_against_b2,
     )
 
@@ -103,11 +103,10 @@ def evaluate_rpo_coverage(
         item = inventory_by_name.get(name)
         if item is None:
             raise ValueError(f"authenticated backup index references a missing B2 archive: {name}")
-        hashes = item.get("Hashes")
-        archive_sha1 = hashes.get("SHA-1") if isinstance(hashes, dict) else None
+        # A missing SHA-1 key is valid for B2 large-file versions. Malformed
+        # Hashes objects or explicit null/invalid digests are rejected.
+        archive_sha1 = extract_b2_archive_sha1(item)
         size = item.get("Size")
-        if not isinstance(archive_sha1, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", archive_sha1):
-            raise ValueError(f"B2 archive SHA-1 metadata is unavailable for {name}")
         if not isinstance(item.get("ID"), str) or not item["ID"].strip():
             raise ValueError(f"B2 immutable file ID is unavailable for {name}")
         if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
