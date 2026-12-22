@@ -137,6 +137,8 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 workflow = Path(path).read_text()
+                self.assertIn('EXPECTED_REVIEWER: ${{ vars.BACKUP_RESTORE_EXPECTED_REVIEWER }}', workflow)
+                self.assertNotIn('EXPECTED_REVIEWER: ${{ github.repository_owner }}', workflow)
                 prefix = 'jq -e --arg owner "$EXPECTED_REVIEWER" \''
                 self.assertIn(prefix, workflow)
                 predicate = workflow.split(prefix, 1)[1].split("' <<<", 1)[0]
@@ -149,7 +151,7 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                     'protection_rules': [{
                         'type': 'required_reviewers',
                         'prevent_self_review': True,
-                        'reviewers': [{'type': 'User', 'reviewer': {'login': 'binance-bot-owner'}}],
+                        'reviewers': [{'type': 'User', 'reviewer': {'login': 'trusted-backup-reviewer'}}],
                     }],
                     'deployment_branch_policy': {
                         'custom_branch_policies': True,
@@ -158,7 +160,7 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                 }
                 def evaluate(payload):
                     return subprocess.run(
-                        ['jq', '-e', '--arg', 'owner', 'binance-bot-owner', predicate],
+                        ['jq', '-e', '--arg', 'owner', 'trusted-backup-reviewer', predicate],
                         input=json.dumps(payload), text=True, capture_output=True,
                     )
 
@@ -185,6 +187,27 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                 missing_reviewer_type = json.loads(json.dumps(environment))
                 del missing_reviewer_type['protection_rules'][0]['reviewers'][0]['type']
                 self.assertNotEqual(evaluate(missing_reviewer_type).returncode, 0)
+                wrong_identity = json.loads(json.dumps(environment))
+                wrong_identity['protection_rules'][0]['reviewers'][0]['reviewer']['login'] = 'binance-bot-owner'
+                self.assertNotEqual(evaluate(wrong_identity).returncode, 0)
+
+                import os
+                guard_start = workflow.index('if [[ -z "${EXPECTED_REVIEWER//[[:space:]]/}" ]]; then')
+                guard_end = workflow.index('api="https://api.github.com', guard_start)
+                reviewer_guard = "set -euo pipefail\n" + workflow[guard_start:guard_end]
+
+                def run_guard(expected_reviewer, github_actor):
+                    env = os.environ.copy()
+                    env['EXPECTED_REVIEWER'] = expected_reviewer
+                    env['GITHUB_ACTOR'] = github_actor
+                    return subprocess.run(
+                        ['bash', '-c', reviewer_guard],
+                        env=env, text=True, capture_output=True,
+                    )
+
+                self.assertNotEqual(run_guard('', 'shehrozali6465372-ctrl').returncode, 0)
+                self.assertNotEqual(run_guard('trusted-backup-reviewer', 'trusted-backup-reviewer').returncode, 0)
+                self.assertEqual(run_guard('trusted-backup-reviewer', 'shehrozali6465372-ctrl').returncode, 0)
                 self_review_allowed = json.loads(json.dumps(environment))
                 self_review_allowed['protection_rules'][0]['prevent_self_review'] = False
                 self.assertNotEqual(evaluate(self_review_allowed).returncode, 0)
