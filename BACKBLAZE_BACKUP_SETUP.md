@@ -64,6 +64,20 @@ The dashboard option **“Keep prior versions for 14 days”** governs older ver
 
 All four values were checked against expected values without printing the public recipient.
 
+## Authenticated backup manifests — new RPO integrity gate (21 December 2026)
+
+The prefix contains one rolling schema-v2 `backup-rpo-manifest.json` index. Each record binds its exact filename and UTC snapshot time to the pinned production database/host, encrypted object byte size, local SHA-1, and B2's immutable per-version file ID. The complete index is authenticated with HMAC-SHA256 using an independent 256-bit key. B2 large-file SHA-1 metadata is uploader-supplied and is not treated as an independently verified content digest. Therefore, immediately after upload the backup writer downloads that one new archive once, computes SHA-1/size from the returned bytes, and confirms the B2 file ID remained unchanged across the read-back. The monitor then compares each candidate's signed file ID, SHA-1 metadata and size against B2 inventory. A replacement upload under the same name receives a new immutable file ID and fails closed without downloading the entire 24-hour archive history on every monitor run. RPO coverage is calculated only from signed snapshot times; B2 `ModTime` and unsigned filenames are not accepted as proof.
+
+**Required new GitHub Actions repository secret:** `BACKUP_MANIFEST_HMAC_KEY`. Generate a unique 32-byte key in a trusted local terminal (for example, `openssl rand -hex 32`) and store the 64-character hex value directly in repository Settings → Secrets and variables → Actions. Do not paste it into chat, source control, workflow logs, artifacts, or the B2 bucket. It must be independent of the B2 application key and AGE identity. The same secret is injected only into the Python backup and freshness processes; it is explicitly excluded from their `rclone`, `psql`, `pg_dump`, and `age` child-process environments.
+
+The hourly and daily backup workflows upload the encrypted archive, independently read it back and hash the downloaded bytes, bind its immutable B2 file ID in the signed index, and remotely compare the archive/index before writing the completion marker. Both workflows share the same GitHub concurrency group, preventing concurrent index updates from overwriting each other. The freshness workflow verifies the index signature and B2 file ID/hash metadata/size before accepting RPO coverage. A missing, invalid, mismatched, unsigned, replaced, renamed, or stale index record fails closed.
+
+**Rollout consequence:** existing archives have no authenticated sidecars. After the new code is enabled, the rolling 24-hour RPO monitor cannot pass until a full authenticated 24-hour history plus a valid pre-window anchor has accumulated. Expect an initial fail-closed warm-up of approximately 25 hours after the first signed backup. Do not waive this warm-up or claim RPO acceptance from legacy filename-only backups.
+
+The HMAC key is long-lived and is not automatically rotated. Do not replace it as an ordinary secret refresh: an existing index signed by the old key will fail verification. Rotation requires a planned index re-signing or controlled index reset, followed by a fresh 25-hour authenticated-history warm-up; neither procedure is automated in this change.
+
+The new secret has not been configured or read back by this review. The PR must remain unmerged until the repository owner creates `BACKUP_MANIFEST_HMAC_KEY` and verifies that the secret is present without revealing its value.
+
 ## Verified GitHub repository secrets
 
 - `BACKUP_POSTGRES_DSN` = present; value intentionally not read

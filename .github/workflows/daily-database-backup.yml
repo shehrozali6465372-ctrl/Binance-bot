@@ -74,5 +74,6 @@ jobs:
           B2_PREFIX: postgres/daily
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
           B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          BACKUP_MANIFEST_HMAC_KEY: ${{ secrets.BACKUP_MANIFEST_HMAC_KEY }}
           BACKUP_RECOVERY_DISPATCH: ${{ inputs.recovery_run }}
         run: python scripts/backup_postgres_to_b2.py

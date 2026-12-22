@@ -66,6 +66,7 @@ class RenderIndependentBackupMonitorTests(unittest.TestCase):
     def test_child_processes_receive_only_their_own_credentials_and_bounded_timeouts(self):
         env = self.valid_env()
         env["SQUARE_API_KEY"] = "square-secret"
+        env["SSL_CERT_FILE"] = "/etc/ssl/certs/custom-ca.pem"
         calls = []
         def fake_run(command, check, env, timeout):
             calls.append((command, env, timeout))
@@ -78,8 +79,10 @@ class RenderIndependentBackupMonitorTests(unittest.TestCase):
         backup_env = calls[1][1]
         self.assertIn("POSTGRES_DSN", media_env)
         self.assertIn("SQUARE_API_KEY", media_env)
+        self.assertEqual(media_env.get("SSL_CERT_FILE"), "/etc/ssl/certs/custom-ca.pem")
         self.assertNotIn("GITHUB_TOKEN", media_env)
         self.assertIn("GITHUB_TOKEN", backup_env)
+        self.assertEqual(backup_env.get("SSL_CERT_FILE"), "/etc/ssl/certs/custom-ca.pem")
         self.assertNotIn("POSTGRES_DSN", backup_env)
         self.assertNotIn("SQUARE_API_KEY", backup_env)
         self.assertEqual(calls[0][2], 90)
