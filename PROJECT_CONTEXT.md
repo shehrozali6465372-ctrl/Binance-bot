@@ -11021,3 +11021,36 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - Cloudflare production Worker/schedule: absent; only staging Worker exists.
 - CMS persistent runtime/network posture: not production-qualified.
 - Overall project remains NO-GO / NOT PRODUCTION READY. Keep publishing, CMS ingestion and media recovery disabled. No production migration, production DB write, role change, secret change, protected workflow dispatch, restore, deployment, or activation was performed by this checkpoint.
+
+
+---
+
+## 2026-12-22 — 11:22 UTC continuation: Render watchdog fix and signed B2 freshness correction
+
+### Verified merged changes
+- PR #221 merged into main as commit `4548045d006c054e183841a07bcbf9cda1a430ce`. It fixes the Render direct-execution fallback import by adding `_github_post` to the fallback import list. The regression test exercises the direct-execution import path and verifies alert-only dispatch.
+- Render Cron deployment `dep-dcl5mduq1p3s73e86k00` is LIVE on commit `4548045d006c054e183841a07bcbf9cda1a430ce`. The service has AutoDeploy off, so deployment was explicitly triggered and verified.
+- Live Render logs at 11:20 UTC show `BACKUP_ALERT_FALLBACK=DISPATCHED`; the former NameError is no longer present. The same cycle still returned non-zero because the watchdog correctly reported missing native scheduled slots and a failed freshness recovery slot. This is a remaining scheduler/RPO alert, not a successful all-green monitor cycle.
+- PR #220 merged into main at 11:22:22 UTC as `55ba819122bb1e1a556bffd4debe9b91abd218f8`. It supports genuinely omitted B2 SHA-1 metadata for large-file versions only when a valid HMAC-authenticated manifest binds the exact archive name, immutable B2 file ID and size. Missing/non-object Hashes, explicit null SHA-1, and malformed digests fail closed. Both freshness verification and daily-marker reuse call the shared validator.
+- PR #220 local focused suite: **220 tests passed, 0 failures**; `compileall` and `git diff --check` passed. Hosted required checks on reviewed head `cb7a1f7caa27fa04616ab59232ece12573a473b2` all passed; the publishing agent job was skipped by repository policy. Codex code review on that head reported no major issues.
+- A fresh read-only production freshness workflow dispatch was started on merged main: run `51044796885`, created 11:22:39 UTC. At this checkpoint it remained IN_PROGRESS in the 24-hour authenticated B2 RPO verification step. Do not record it as PASS until the run completes successfully.
+
+### Live backup/watchdog evidence at 11:20 UTC
+- Render read-only media monitor connected to production database `binance_publisher_production` using `binance_backup_reader`; it reported `database_read_only=True` and zero pending, failed, expired-lease, or unacknowledged media tickets. `MEDIA_RECOVERY_ENABLED` remained false.
+- The same Render cycle verified the latest daily backup workflow run and the latest hourly backup recovery run. It logged hourly recovery as recovered for slot 10:37 UTC, but also reported native scheduled-slot gaps across the rolling 24-hour window. Manual recovery dispatches are not evidence that GitHub's native scheduler is repaired.
+- The freshness workflow's 06:07 UTC recovery run was reported failed. The watchdog correctly emitted an alert and dispatched the alert-only health workflow fallback. The fallback itself logged `BACKUP_ALERT_FALLBACK=DISPATCHED`; the monitor cycle ended `RENDER_BACKUP_MONITOR=FAILED` because two workflows remained unhealthy.
+- GitHub Actions history shows many successful `workflow_dispatch` hourly backup runs, interspersed with relatively few native `schedule` runs. External recovery is compensating for native scheduler gaps; sustained native schedule reliability remains unproven.
+
+### PR #218 — current protected restore Environment gate
+- PR #218 was synchronized with latest main `55ba819122bb1e1a556bffd4debe9b91abd218f8`; synchronized head is `b53a7dec047d5dd7038f348f41a8bea922265c0b`. Fresh hosted CI and current-head Codex review were requested and were still running at the checkpoint.
+- The PR hardens the restore, AGE identity and disposable DB acceptance workflows to require exactly one independent User reviewer from `BACKUP_RESTORE_EXPECTED_REVIEWER`, `prevent_self_review=true`, admin bypass disabled, and exactly one allowed `main` branch policy. It fails closed before checkout or secret-bearing steps.
+- Read-only live Environment evidence remains unchanged: the sole reviewer is currently the repository owner and `prevent_self_review=false`. This is incompatible with the new independent-approval policy. An authorized Environment owner must add a trusted independent read-only collaborator, set `BACKUP_RESTORE_EXPECTED_REVIEWER` to that login, configure that collaborator as the sole Environment reviewer, and enable self-review prevention. No Environment setting, collaborator, secret or workflow was changed. Do not dispatch protected restore/AGE/acceptance workflows until this owner action is completed.
+- PR #218 remains OPEN / UNMERGED; do not treat code review as a security certification. The live configuration mismatch remains a human-action blocker.
+
+### Other unresolved gates and overall disposition
+- PR #208 Cloudflare staging authenticated probes remain unverified: the prior remote requests hit Cloudflare HTTP 403/error 1010 before a usable Worker response. Worker secret-binding names and staging code are present, but this is not proof that the GitHub token works. No Cloudflare security control was weakened.
+- Only the staging Cloudflare backup scheduler Worker is present; no production Worker/Cron is deployed. Render remains the current external watchdog/recovery path.
+- B2 retention/Object Lock and actual 14-day expiry evidence, least-privilege B2 audit key, full rolling 24-hour RPO proof, sustained native scheduler reliability, measured end-to-end RTO, post-restore semantic/application validation, and production CMS persistent runtime/network posture remain open.
+- No production database migration/write, role or credential change, protected restore, publishing activation, CMS ingestion activation, or media recovery activation occurred. Keep `BINANCE_AGENT_ENABLED=false`, `BINANCE_CMS_INGESTION_ENABLED=false`, and `MEDIA_RECOVERY_ENABLED=false`.
+
+**Verdict remains PARTIAL / NOT PRODUCTION-READY / NO-GO.** The merged backup verifier correction and deployed Render alert-dispatch fix are concrete improvements, but they do not establish sustained RPO/RTO, native schedule reliability, restore approval configuration, or full production readiness.
