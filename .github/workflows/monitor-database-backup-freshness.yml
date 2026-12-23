@@ -10,6 +10,11 @@ on:
         description: UTC scheduled slot recovered by the watchdog
         required: false
         type: string
+      read_only_check:
+        description: Run only the read-only B2 RPO verification; do not dispatch backup recovery
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   actions: write
@@ -22,6 +27,7 @@ concurrency:
 
 jobs:
   verify-offsite-backup:
+    if: github.event_name != 'workflow_dispatch' || inputs.read_only_check != true
     name: Verify recent encrypted production backup in B2
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -59,6 +65,47 @@ jobs:
         run: python scripts/recover_hourly_backup_if_stale.py
 
       - name: Fail if authenticated encrypted backups exceed the 1-hour RPO target over the rolling 24-hour window
+        env:
+          B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
+          B2_PREFIX: postgres/daily
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          BACKUP_MANIFEST_HMAC_KEY: ${{ secrets.BACKUP_MANIFEST_HMAC_KEY }}
+          BACKUP_EXPECTED_DATABASE: ${{ vars.BACKUP_EXPECTED_DATABASE }}
+          BACKUP_EXPECTED_HOST: ${{ vars.BACKUP_EXPECTED_HOST }}
+        run: python scripts/check_backup_freshness.py
+
+  verify-offsite-backup-readonly:
+    if: github.event_name == 'workflow_dispatch' && inputs.read_only_check == true
+    name: Read-only authenticated B2 RPO verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Restrict manual dispatch to default branch
+        env:
+          ACTUAL_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -eu
+          test "$ACTUAL_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo "::error::Backup freshness checks are restricted to the default branch"
+            exit 2
+          }
+
+      - name: Checkout trusted default-branch source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install rclone
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends rclone
+
+      - name: Verify authenticated encrypted backups without recovery side effects
         env:
           B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
           B2_PREFIX: postgres/daily
