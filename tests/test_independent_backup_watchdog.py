@@ -1023,5 +1023,171 @@ class DirectExecutionImportFallbackTests(unittest.TestCase):
         )
 
 
+class DispatchedHourlyRecoveryCompletionTests(unittest.TestCase):
+    def test_dispatched_hourly_recovery_waits_until_the_backup_job_is_verified(self):
+        from scripts.independent_backup_watchdog import wait_for_hourly_backup_recovery
+
+        dispatched = {
+            "state": "dispatched",
+            "workflow_id": 42,
+            "dispatched_at": "2026-12-23T12:30:48+00:00",
+            "slot": "2026-12-23T12:07:00+00:00",
+        }
+        runs = [
+            {
+                "event": "workflow_dispatch",
+                "created_at": "2026-12-23T12:30:48Z",
+                "status": "in_progress",
+                "html_url": "https://github.com/example/repo/actions/runs/1",
+            },
+            {
+                "event": "workflow_dispatch",
+                "created_at": "2026-12-23T12:30:48Z",
+                "status": "completed",
+                "conclusion": "success",
+                "jobs_url": "https://api.github.com/repos/example/repo/actions/runs/1/jobs",
+                "html_url": "https://github.com/example/repo/actions/runs/1",
+            },
+        ]
+
+        with patch(
+            "scripts.independent_backup_watchdog._github_get",
+            side_effect=[{"workflow_runs": [runs[0]]}, {"workflow_runs": [runs[1]]}],
+        ), patch(
+            "scripts.independent_backup_watchdog._hourly_backup_job_succeeded",
+            return_value=True,
+        ), patch("scripts.independent_backup_watchdog.time.sleep") as sleep:
+            result = wait_for_hourly_backup_recovery(
+                "example/repo", "token", "https://api.github.com", dispatched,
+            )
+
+        self.assertEqual(result["state"], "recovered")
+        self.assertEqual(result["url"], runs[1]["html_url"])
+        sleep.assert_called_once()
+
+    def test_dispatched_hourly_recovery_fails_closed_when_completion_times_out(self):
+        from scripts.independent_backup_watchdog import wait_for_hourly_backup_recovery
+
+        dispatched = {
+            "state": "dispatched",
+            "workflow_id": 42,
+            "dispatched_at": "2026-12-23T12:30:48+00:00",
+        }
+        clock = [0.0]
+
+        def monotonic():
+            return clock[0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        with patch(
+            "scripts.independent_backup_watchdog._github_get",
+            return_value={"workflow_runs": [{
+                "event": "workflow_dispatch",
+                "created_at": "2026-12-23T12:30:48Z",
+                "status": "in_progress",
+                "html_url": "https://github.com/example/repo/actions/runs/1",
+            }]},
+        ), patch("scripts.independent_backup_watchdog.time.monotonic", side_effect=monotonic), patch(
+            "scripts.independent_backup_watchdog.time.sleep", side_effect=sleep,
+        ):
+            result = wait_for_hourly_backup_recovery(
+                "example/repo", "token", "https://api.github.com", dispatched,
+                timeout_seconds=10, poll_interval_seconds=5,
+            )
+
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("within 10 seconds", result["reason"])
+
+    def test_main_waits_for_dispatched_recovery_before_reporting_watchdog_result(self):
+        import contextlib
+        import io
+        from scripts.independent_backup_watchdog import main
+
+        health = [
+            {"workflow": "daily-database-backup.yml", "healthy": True, "reason": "daily backup verified", "checked_slots": 1},
+            {"workflow": "hourly-database-backup.yml", "healthy": False, "reason": "hourly slot missing", "checked_slots": 48},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": True, "reason": "freshness current", "checked_slots": 3, "latest_run_healthy": True},
+            {"workflow": "backup-workflow-health-alert.yml", "healthy": True, "reason": "alert workflow current", "checked_slots": 47},
+        ]
+        dispatch = {
+            "state": "dispatched",
+            "slot": "2026-12-23T12:07:00+00:00",
+            "workflow_id": 42,
+            "dispatched_at": "2026-12-23T12:30:48+00:00",
+        }
+        output = io.StringIO()
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "example/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+            "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED": "false",
+        }, clear=True), patch(
+            "scripts.independent_backup_watchdog.collect_watchdog_health", return_value=health,
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value=dispatch,
+        ), patch(
+            "scripts.independent_backup_watchdog.wait_for_hourly_backup_recovery",
+            return_value={**dispatch, "state": "recovered", "reason": "encrypted backup job verified"},
+        ) as wait_for_recovery, patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot",
+            return_value={"state": "not_due", "reason": "freshness current"},
+        ), contextlib.redirect_stdout(output):
+            exit_code = main()
+
+        self.assertEqual(exit_code, 0)
+        wait_for_recovery.assert_called_once_with(
+            "example/repo", "token", "https://api.github.com", dispatch,
+        )
+        self.assertIn("BACKUP_HOURLY_RECOVERY=RECOVERED", output.getvalue())
+        self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=hourly-database-backup.yml", output.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExistingPendingHourlyRecoveryCompletionTests(unittest.TestCase):
+    def test_main_waits_for_an_existing_dispatched_run_when_it_is_still_in_flight(self):
+        import contextlib
+        import io
+        from scripts.independent_backup_watchdog import main
+
+        health = [
+            {"workflow": "hourly-database-backup.yml", "healthy": False, "reason": "hourly slot missing", "checked_slots": 48},
+        ]
+        pending = {
+            "state": "pending",
+            "slot": "2026-12-23T12:07:00+00:00",
+            "workflow_id": 42,
+            "dispatched_at": "2026-12-23T12:30:48Z",
+        }
+        output = io.StringIO()
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "example/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+            "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED": "false",
+        }, clear=True), patch(
+            "scripts.independent_backup_watchdog.collect_watchdog_health", return_value=health,
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value=pending,
+        ), patch(
+            "scripts.independent_backup_watchdog.wait_for_hourly_backup_recovery",
+            return_value={**pending, "state": "recovered", "reason": "encrypted backup job verified"},
+        ) as wait_for_recovery, patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot",
+            return_value={"state": "not_due", "reason": "freshness current"},
+        ), contextlib.redirect_stdout(output):
+            exit_code = main()
+
+        self.assertEqual(exit_code, 0)
+        wait_for_recovery.assert_called_once_with(
+            "example/repo", "token", "https://api.github.com", pending,
+        )
+        self.assertIn("BACKUP_HOURLY_RECOVERY=RECOVERED", output.getvalue())
