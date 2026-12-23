@@ -337,6 +337,8 @@ class BackupFreshnessRecoveryTests(unittest.TestCase):
 
         self.assertEqual(result["state"], "dispatched")
         self.assertEqual(result["slot"], "2026-12-13T06:07:00Z")
+        self.assertEqual(result["workflow_id"], 442927671)
+        self.assertEqual(result["dispatched_at"], now.isoformat())
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1], {"ref": "main", "inputs": {"expected_slot_utc": "2026-12-13T06:07:00Z", "read_only_check": True}})
 
@@ -395,7 +397,7 @@ class BackupFreshnessRecoveryTests(unittest.TestCase):
             if "event=schedule" in url:
                 return {"workflow_runs": [{"created_at": "2026-12-12T21:58:10Z", "status": "completed", "conclusion": "success"}]}
             if "event=workflow_dispatch" in url:
-                return {"workflow_runs": [{"display_title": f"Backup freshness recovery [{slot}]", "created_at": "2026-12-13T09:12:00Z", "status": "in_progress", "conclusion": None}]}
+                return {"workflow_runs": [{"event": "workflow_dispatch", "display_title": f"Backup freshness recovery [{slot}]", "created_at": "2026-12-13T09:12:00Z", "status": "in_progress", "conclusion": None}]}
             raise AssertionError(url)
 
         with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), \
@@ -403,6 +405,8 @@ class BackupFreshnessRecoveryTests(unittest.TestCase):
             result = recover_missed_freshness_slot("owner/repo", "token", "https://api.github.com", now=datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc))
 
         self.assertEqual(result["state"], "pending")
+        self.assertEqual(result["workflow_id"], 442927671)
+        self.assertEqual(result["dispatched_at"], "2026-12-13T09:12:00Z")
         post.assert_not_called()
 
     def test_recent_scheduled_run_prevents_fallback_dispatch(self):

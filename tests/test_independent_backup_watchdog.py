@@ -1243,5 +1243,142 @@ class HourlyRecoveryVerificationFailureTests(unittest.TestCase):
         self.assertNotIn("sensitive-token-and-url-must-not-be-logged", result["reason"])
 
 
+
+
+class FreshnessRecoveryCompletionTests(unittest.TestCase):
+    def test_dispatched_readonly_freshness_check_waits_for_verified_job(self):
+        from scripts.independent_backup_watchdog import wait_for_freshness_backup_recovery
+
+        dispatch = {
+            "state": "dispatched",
+            "workflow_id": 442927671,
+            "dispatched_at": "2026-12-23T12:40:43Z",
+            "slot": "2026-12-23T06:07:00Z",
+        }
+        runs = [
+            {"event": "workflow_dispatch", "display_title": "Backup freshness recovery [2026-12-23T06:07:00Z]", "created_at": "2026-12-23T12:40:43Z", "status": "in_progress", "html_url": "https://github.com/example/repo/actions/runs/1"},
+            {"event": "workflow_dispatch", "display_title": "Backup freshness recovery [2026-12-23T06:07:00Z]", "created_at": "2026-12-23T12:40:43Z", "status": "completed", "conclusion": "success", "jobs_url": "https://api.github.com/repos/example/repo/actions/runs/1/jobs", "html_url": "https://github.com/example/repo/actions/runs/1"},
+        ]
+        with patch(
+            "scripts.independent_backup_watchdog._github_get",
+            side_effect=[{"workflow_runs": [runs[0]]}, {"workflow_runs": [runs[1]]}],
+        ), patch(
+            "scripts.independent_backup_watchdog._freshness_readonly_job_succeeded",
+            return_value=True,
+        ), patch("scripts.independent_backup_watchdog.time.sleep") as sleep:
+            result = wait_for_freshness_backup_recovery(
+                "example/repo", "token", "https://api.github.com", dispatch,
+            )
+
+        self.assertEqual(result["state"], "recovered")
+        self.assertTrue(result["verified_current_run"])
+        self.assertEqual(result["url"], runs[1]["html_url"])
+        sleep.assert_called_once()
+
+    def test_freshness_recovery_times_out_without_a_verified_run(self):
+        from scripts.independent_backup_watchdog import wait_for_freshness_backup_recovery
+
+        dispatch = {
+            "state": "dispatched",
+            "workflow_id": 442927671,
+            "dispatched_at": "2026-12-23T12:40:43Z",
+            "slot": "2026-12-23T06:07:00Z",
+        }
+        clock = [0.0]
+        def monotonic():
+            return clock[0]
+        def sleep(seconds):
+            clock[0] += seconds
+        with patch(
+            "scripts.independent_backup_watchdog._github_get",
+            return_value={"workflow_runs": [{
+                "event": "workflow_dispatch",
+                "display_title": "Backup freshness recovery [2026-12-23T06:07:00Z]",
+                "created_at": "2026-12-23T12:40:43Z",
+                "status": "in_progress",
+            }]},
+        ), patch("scripts.independent_backup_watchdog.time.monotonic", side_effect=monotonic), patch(
+            "scripts.independent_backup_watchdog.time.sleep", side_effect=sleep,
+        ):
+            result = wait_for_freshness_backup_recovery(
+                "example/repo", "token", "https://api.github.com", dispatch,
+                timeout_seconds=10, poll_interval_seconds=5,
+            )
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("within 10 seconds", result["reason"])
+
+    def test_freshness_readonly_job_requires_named_job_and_verification_step(self):
+        from scripts.independent_backup_watchdog import _freshness_readonly_job_succeeded
+
+        run = {"jobs_url": "https://api.github.com/repos/example/repo/actions/runs/1/jobs"}
+        jobs = {"jobs": [{
+            "name": "Read-only authenticated B2 RPO verification",
+            "conclusion": "success",
+            "steps": [{
+                "name": "Verify authenticated encrypted backups without recovery side effects",
+                "conclusion": "success",
+            }],
+        }]}
+        with patch("scripts.independent_backup_watchdog._github_get", return_value=jobs):
+            self.assertTrue(_freshness_readonly_job_succeeded(run, "token"))
+
+    def test_freshness_readonly_job_fails_closed_when_verification_step_is_missing(self):
+        from scripts.independent_backup_watchdog import _freshness_readonly_job_succeeded
+
+        run = {"jobs_url": "https://api.github.com/repos/example/repo/actions/runs/1/jobs"}
+        jobs = {"jobs": [{
+            "name": "Read-only authenticated B2 RPO verification",
+            "conclusion": "success",
+            "steps": [{"name": "Install rclone", "conclusion": "success"}],
+        }]}
+        with patch("scripts.independent_backup_watchdog._github_get", return_value=jobs):
+            self.assertFalse(_freshness_readonly_job_succeeded(run, "token"))
+
+    def test_main_waits_for_dispatched_freshness_and_accepts_verified_current_run(self):
+        import contextlib
+        import io
+        from scripts.independent_backup_watchdog import main
+
+        health = [
+            {"workflow": "daily-database-backup.yml", "healthy": True, "reason": "daily verified", "checked_slots": 1},
+            {"workflow": "hourly-database-backup.yml", "healthy": True, "reason": "hourly verified", "checked_slots": 48},
+            {"workflow": "monitor-database-backup-freshness.yml", "healthy": False, "reason": "latest freshness run is stale", "checked_slots": 3, "latest_run_healthy": False},
+            {"workflow": "backup-workflow-health-alert.yml", "healthy": True, "reason": "alert workflow current", "checked_slots": 47},
+        ]
+        dispatch = {
+            "state": "dispatched",
+            "slot": "2026-12-23T06:07:00Z",
+            "workflow_id": 442927671,
+            "dispatched_at": "2026-12-23T12:40:43Z",
+        }
+        output = io.StringIO()
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "example/repo",
+            "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+            "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED": "false",
+        }, clear=True), patch(
+            "scripts.independent_backup_watchdog.collect_watchdog_health", return_value=health,
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "not_due", "reason": "hourly current"},
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value=dispatch,
+        ), patch(
+            "scripts.independent_backup_watchdog.wait_for_freshness_backup_recovery",
+            return_value={**dispatch, "state": "recovered", "verified_current_run": True, "reason": "read-only B2 RPO job verified"},
+        ) as wait_for_recovery, contextlib.redirect_stdout(output):
+            exit_code = main()
+
+        self.assertEqual(exit_code, 0)
+        wait_for_recovery.assert_called_once_with(
+            "example/repo", "token", "https://api.github.com", dispatch,
+        )
+        self.assertIn("BACKUP_FRESHNESS_RECOVERY=RECOVERED", output.getvalue())
+        self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=monitor-database-backup-freshness.yml", output.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
