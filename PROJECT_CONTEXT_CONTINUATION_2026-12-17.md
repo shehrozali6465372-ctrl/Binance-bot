@@ -791,3 +791,29 @@ This section refines Section 11.48: the secret inventory did contain an existing
 - The actual read/list key capability set has **not yet been live-probed** for both `rclone lsjson --b2-versions` and `rclone cat`. Keep reconciliation disabled until that read-only probe succeeds. The separate manual bucket lifecycle/Object Lock audit may require `readBucketRetentions`; the restore key's support for that capability is unverified, so a dedicated read-only retention-audit credential remains open.
 - Receipt signing still falls back to the legacy manifest HMAC key because the independent receipt keyring/active/trusted IDs are not configured. B2 independent receipt-key rotation and automated reconciliation therefore remain open production gates.
 - The PostgreSQL 18 structural restore was completed on 2026-12-22; the previous setup-guide statement that no restore had ever run was stale. The populated target is protected from reuse/wipe, and full application-role/ACL acceptance remains open.
+
+### 11.50 GitHub scheduled-event delivery audit, watchdog compensation, and production backup-reader ACL verification (2026-12-23 14:34 UTC)
+
+**Native GitHub schedule delivery is delayed before workflow-run creation.**
+
+- The daily backup workflow on `main` is configured for **03:30 UTC** (`30 3 * * *`). Four recent `event=schedule` runs were created and started immediately at these later times:
+  - 2026-12-23: run **51312501247**, created/started **10:43:51Z** — **7h13m51s** after its 03:30 slot.
+  - 2026-12-22: run **51036529755**, created/started **10:40:15Z** — **7h10m15s** late.
+  - 2026-12-21: run **50786522910**, created/started **11:04:39Z** — **7h34m39s** late.
+  - 2026-12-20: run **50608886448**, created/started **09:41:18Z** — **6h11m18s** late.
+- All four runs identify actor `shehrozali6465372-ctrl`, and each `run_started_at` equals `created_at`. This demonstrates the delay occurs before GitHub creates the workflow run, not while an already-created runner job waits. The account is actively authoring commits and dispatching workflows. Together with the sparse hourly `schedule` events, the evidence points to GitHub Actions schedule-event delivery delay/drop, not a broken backup script or an inactive workflow actor.
+- PR #259's cron-syntax resynchronization is merged, but the first post-resync hourly slot **14:07 UTC** still had no native `event=schedule` run by **14:18:24Z**. Do not call the resync successful. The next hourly slot at 14:37 UTC remains under observation; manual/watchdog dispatches do not count as native schedule proof.
+
+**Render watchdog compensation remains operational.**
+
+- Hourly backup run **51356690160** was created by `workflow_dispatch` at **14:30:49Z** on main `41820bc44d064bebf1fa98155372335ebab95987`; logs show `BACKUP_RECOVERY_DISPATCH=true`. The `Read-only encrypted off-site backup` job and `Create encrypted backup and upload to private B2 bucket` step both completed SUCCESS. Archive `binance_publisher_production-20261223T143145Z.dump.age` was uploaded and verified at **14:32:25Z**.
+- A fresh read-only authenticated B2 RPO check, run **51357258502**, completed SUCCESS at **14:33:58Z**: `BACKUP_RPO=PASS window_hours=24 max_gap_seconds=2666 checked_backups=50`; `BACKUP_FRESHNESS=PASS` for the 14:31 archive, age **0.04 hours**. The 2,666-second maximum observed gap remains below the 3,600-second target. This is point-in-time rolling-24h evidence, not sustained future cadence or PITR proof.
+- The 14:00 Render/watchdog recovery backup **51350371085** also completed SUCCESS; its encrypted B2 upload/verification step passed. No manual backup workflow dispatch was issued by the operator for either of these two hourly runs; the separate read-only freshness checks were explicitly dispatched with `read_only_check=true`.
+
+**Production database backup-reader privilege audit (read-only Neon queries).**
+
+- Connected to project `withered-cherry-74978567`, branch `br-dry-sun-azrjwevu`, database `binance_publisher_production` as `binance_backup_reader`.
+- `binance_backup_reader` is LOGIN, not SUPERUSER/CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS, has no role memberships, has SELECT on all **38** public tables and SELECT on all **6** public sequences, no INSERT/UPDATE/DELETE/TRUNCATE/REFERENCES/TRIGGER on tables, no sequence USAGE/UPDATE, public schema USAGE, and no public schema CREATE.
+- The production backup-reader DB identity therefore has least-privilege read access in the inspected Neon branch. The Render/backup expected host `ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech` still does not match any of the 16 endpoints in the connected Neon project inventory. Successful backup and Render monitor logs prove the host is reachable, but exact Neon project/account ownership remains unresolved; do not change DSNs based on this mismatch alone.
+
+No production DB writes, migrations, B2 object/retention/Object Lock changes, credential changes, Render configuration changes, publishing, CMS ingestion, or media recovery activation were performed. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Open gates still include sustained schedule reliability (or approved alternate scheduler acceptance), PITR RPO, B2 read-only verifier capability probe and receipt-keyring configuration, separate retention/Object Lock audit, full PG18 application-role/ACL restore acceptance, measured RTO, and Neon endpoint ownership mapping.
