@@ -263,7 +263,7 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
         ), patch(
             "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
         ):
-            self.assertEqual(main(), 1)
+            self.assertEqual(main(), 75)
         recover.assert_called_once_with("owner/repo", "token", "https://api.github.com", enabled=True)
 
     def test_dispatched_hourly_recovery_is_not_healthy_until_backup_job_is_verified(self):
@@ -290,7 +290,7 @@ class IndependentBackupRecoveryDispatchTests(unittest.TestCase):
         ), patch(
             "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
         ):
-            self.assertEqual(main(), 1)
+            self.assertEqual(main(), 75)
 
     def test_render_watchdog_fails_when_owner_enabled_recovery_dispatch_fails(self):
         from scripts.independent_backup_watchdog import main
@@ -870,8 +870,30 @@ class PendingRecoveryMustNotPassTests(unittest.TestCase):
         ), patch(
             "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
         ):
-            self.assertEqual(main(), 1)
+            self.assertEqual(main(), 75)
 
+
+    def test_pending_recovery_keeps_health_alert_fallback_enabled(self):
+        import os
+        from scripts.independent_backup_watchdog import main
+        health = [{"workflow": "hourly-database-backup.yml", "healthy": False, "reason": "hourly slot missing", "checked_slots": 48}]
+        with patch.dict(os.environ, {
+            "GITHUB_REPOSITORY": "owner/repo", "GITHUB_TOKEN": "token",
+            "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false", "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED": "true",
+        }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=health), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "pending", "slot": "2026-12-19T14:07:00Z", "reason": "still running"},
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot", return_value={"state": "not_due"}
+        ), patch(
+            "scripts.independent_backup_watchdog.dispatch_backup_health_alert_fallback",
+            return_value={"state": "dispatched", "reason": "alert queued"},
+        ) as alert:
+            self.assertEqual(main(), 75)
+        alert.assert_called_once_with(
+            "owner/repo", "token", "https://api.github.com", enabled=True, unhealthy=True,
+        )
 
 class PendingDailyAndFreshnessRecoveryMustNotPassTests(unittest.TestCase):
     def test_pending_daily_recovery_does_not_leave_recent_success_as_healthy(self):
@@ -883,10 +905,12 @@ class PendingDailyAndFreshnessRecoveryMustNotPassTests(unittest.TestCase):
             "GITHUB_API_URL": "https://api.github.com", "BACKUP_AUTO_RECOVERY_ENABLED": "false",
             "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "true",
         }, clear=True), patch("scripts.independent_backup_watchdog.collect_watchdog_health", return_value=healthy), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup", return_value={"state": "not_due"}
+        ), patch(
             "scripts.independent_backup_watchdog.recover_missed_daily_backup",
             return_value={"state": "pending", "slot": "2026-12-20T03:30:00Z", "reason": "daily recovery still running"},
         ):
-            self.assertEqual(main(), 1)
+            self.assertEqual(main(), 75)
 
     def test_pending_freshness_recovery_does_not_leave_recent_success_as_healthy(self):
         import os
@@ -905,7 +929,7 @@ class PendingDailyAndFreshnessRecoveryMustNotPassTests(unittest.TestCase):
             "scripts.independent_backup_watchdog.recover_missed_freshness_slot",
             return_value={"state": "pending", "slot": "2026-12-20T06:07:00Z", "reason": "freshness recovery still running"},
         ):
-            self.assertEqual(main(), 1)
+            self.assertEqual(main(), 75)
 
 
 class GitHubAuthenticationInputTests(unittest.TestCase):
@@ -1097,8 +1121,8 @@ class DispatchedHourlyRecoveryCompletionTests(unittest.TestCase):
                 timeout_seconds=10, poll_interval_seconds=5,
             )
 
-        self.assertEqual(result["state"], "failed")
-        self.assertIn("within 10 seconds", result["reason"])
+        self.assertEqual(result["state"], "pending")
+        self.assertIn("after 10 seconds", result["reason"])
 
     def test_main_waits_for_dispatched_recovery_before_reporting_watchdog_result(self):
         import contextlib
@@ -1304,8 +1328,8 @@ class FreshnessRecoveryCompletionTests(unittest.TestCase):
                 "example/repo", "token", "https://api.github.com", dispatch,
                 timeout_seconds=10, poll_interval_seconds=5,
             )
-        self.assertEqual(result["state"], "failed")
-        self.assertIn("within 10 seconds", result["reason"])
+        self.assertEqual(result["state"], "pending")
+        self.assertIn("after 10 seconds", result["reason"])
 
     def test_freshness_readonly_job_requires_named_job_and_verification_step(self):
         from scripts.independent_backup_watchdog import _freshness_readonly_job_succeeded
@@ -1378,6 +1402,36 @@ class FreshnessRecoveryCompletionTests(unittest.TestCase):
         )
         self.assertIn("BACKUP_FRESHNESS_RECOVERY=RECOVERED", output.getvalue())
         self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=monitor-database-backup-freshness.yml", output.getvalue())
+
+
+
+
+class MissingDispatchedRunMustFailTests(unittest.TestCase):
+    def test_hourly_dispatch_without_visible_run_fails_closed(self):
+        from scripts.independent_backup_watchdog import wait_for_hourly_backup_recovery
+        clock = [0.0]
+        def monotonic(): return clock[0]
+        def sleep(seconds): clock[0] += seconds
+        dispatch = {"state": "dispatched", "workflow_id": 42, "dispatched_at": "2026-12-23T12:30:48Z"}
+        with patch("scripts.independent_backup_watchdog._github_get", return_value={"workflow_runs": []}), patch(
+            "scripts.independent_backup_watchdog.time.monotonic", side_effect=monotonic,
+        ), patch("scripts.independent_backup_watchdog.time.sleep", side_effect=sleep):
+            result = wait_for_hourly_backup_recovery("example/repo", "token", "https://api.github.com", dispatch, timeout_seconds=10, poll_interval_seconds=5)
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("did not produce a verifiable workflow run", result["reason"])
+
+    def test_freshness_dispatch_without_matching_run_fails_closed(self):
+        from scripts.independent_backup_watchdog import wait_for_freshness_backup_recovery
+        clock = [0.0]
+        def monotonic(): return clock[0]
+        def sleep(seconds): clock[0] += seconds
+        dispatch = {"state": "dispatched", "workflow_id": 42, "dispatched_at": "2026-12-23T12:40:43Z", "slot": "2026-12-23T06:07:00Z"}
+        with patch("scripts.independent_backup_watchdog._github_get", return_value={"workflow_runs": []}), patch(
+            "scripts.independent_backup_watchdog.time.monotonic", side_effect=monotonic,
+        ), patch("scripts.independent_backup_watchdog.time.sleep", side_effect=sleep):
+            result = wait_for_freshness_backup_recovery("example/repo", "token", "https://api.github.com", dispatch, timeout_seconds=10, poll_interval_seconds=5)
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("did not produce a verifiable workflow run", result["reason"])
 
 
 if __name__ == "__main__":

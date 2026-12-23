@@ -130,11 +130,21 @@ def wait_for_hourly_backup_recovery(
             break
         time.sleep(min(poll_interval_seconds, remaining))
 
+    if latest_run and latest_run.get("status") in {"queued", "in_progress", "requested", "waiting", "pending"}:
+        return {
+            **dispatch,
+            "state": "pending",
+            "reason": (
+                "dispatched hourly recovery is still in progress; "
+                f"completion remains unverified after {timeout_seconds} seconds"
+            ),
+            "url": str(latest_run.get("html_url") or ""),
+        }
     return {
         **dispatch,
         "state": "failed",
         "reason": (
-            "dispatched hourly recovery did not reach verified completion "
+            "dispatched hourly recovery did not produce a verifiable workflow run "
             f"within {timeout_seconds} seconds"
         ),
         "url": str(latest_run.get("html_url") or "") if latest_run else "",
@@ -143,6 +153,8 @@ def wait_for_hourly_backup_recovery(
 
 FRESHNESS_RECOVERY_COMPLETION_WAIT_SECONDS = 90
 FRESHNESS_RECOVERY_POLL_INTERVAL_SECONDS = 5
+# EX_TEMPFAIL: the watchdog ran correctly, but a dispatched backup is still in flight.
+PENDING_EXIT_CODE = 75
 
 
 def _freshness_readonly_job_succeeded(run: dict[str, Any], token: str) -> bool:
@@ -250,10 +262,20 @@ def wait_for_freshness_backup_recovery(
             break
         time.sleep(min(poll_interval_seconds, remaining))
 
+    if latest_run and latest_run.get("status") in {"queued", "in_progress", "requested", "waiting", "pending"}:
+        return {
+            **dispatch,
+            "state": "pending",
+            "reason": (
+                "dispatched freshness recovery is still in progress; "
+                f"completion remains unverified after {timeout_seconds} seconds"
+            ),
+            "url": str(latest_run.get("html_url") or ""),
+        }
     return {
         **dispatch,
         "state": "failed",
-        "reason": f"dispatched freshness recovery did not reach verified completion within {timeout_seconds} seconds",
+        "reason": f"dispatched freshness recovery did not produce a verifiable workflow run within {timeout_seconds} seconds",
         "url": str(latest_run.get("html_url") or "") if latest_run else "",
     }
 
@@ -660,6 +682,7 @@ def main() -> int:
         # exact encrypted backup job and resulting B2 artifact are verified.
         hourly_result.update(
             healthy=False,
+            pending=True,
             reason="hourly encrypted backup recovery is pending; completion remains unverified",
         )
     elif recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and hourly_result:
@@ -689,7 +712,7 @@ def main() -> int:
         elif daily_result and daily_state == "scheduled_run_verified":
             daily_result.update(healthy=True, reason=daily_recovery.get("reason", "scheduled daily backup verified"))
         elif daily_result and daily_state in {"dispatched", "pending", "scheduled_run_observed"}:
-            daily_result.update(healthy=False, reason="daily encrypted backup recovery is pending; completion remains unverified")
+            daily_result.update(healthy=False, pending=True, reason="daily encrypted backup recovery is pending; completion remains unverified")
         elif daily_result and daily_state != "not_due":
             daily_result.update(healthy=False, reason=daily_recovery.get("reason", "daily backup recovery is not verified"))
     else:
@@ -741,11 +764,12 @@ def main() -> int:
             else:
                 freshness_result.update(healthy=False, reason=freshness_result.get("reason", "scheduled freshness run verified but latest monitor execution is unhealthy"))
         elif freshness_result and freshness_state in {"dispatched", "pending", "scheduled_run_observed"}:
-            freshness_result.update(healthy=False, reason="backup freshness recovery is pending; completion remains unverified")
+            freshness_result.update(healthy=False, pending=True, reason="backup freshness recovery is pending; completion remains unverified")
         elif freshness_result and freshness_state != "not_due":
             freshness_result.update(healthy=False, reason=freshness_recovery.get("reason", "backup freshness recovery is not verified"))
 
     unhealthy = []
+    pending = []
     for result in results:
         if result.get("schedule_warning"):
             print(
@@ -759,14 +783,16 @@ def main() -> int:
                 f"checked_slots={result.get('scheduler_checked_slots', 0)} "
                 f"reason={result['scheduler_warning']}"
             )
-        state = "PASS" if result["healthy"] else "ALERT"
+        state = "PASS" if result["healthy"] else "PENDING" if result.get("pending") else "ALERT"
         print(
             f"INDEPENDENT_BACKUP_WATCHDOG={state} "
             f"workflow={result['workflow']} "
             f"checked_slots={result.get('checked_slots', 0)} "
             f"reason={result['reason']}"
         )
-        if not result["healthy"]:
+        if result.get("pending"):
+            pending.append(result)
+        elif not result["healthy"]:
             unhealthy.append(result)
     if recovery_state in {"approval_required", "failed", "dispatch_failed", "unknown"} and not any(
         item["workflow"] == "hourly-database-backup.yml" for item in results
@@ -783,7 +809,7 @@ def main() -> int:
         alert_fallback = dispatch_backup_health_alert_fallback(
             repository, token, api_url,
             enabled=alert_fallback_enabled,
-            unhealthy=bool(unhealthy),
+            unhealthy=bool(unhealthy or pending),
         )
     except Exception as exc:
         alert_fallback = {
@@ -798,6 +824,9 @@ def main() -> int:
     if unhealthy:
         print(f"INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows={len(unhealthy)}")
         return 1
+    if pending:
+        print(f"INDEPENDENT_BACKUP_WATCHDOG=PENDING pending_workflows={len(pending)}")
+        return PENDING_EXIT_CODE
     print("INDEPENDENT_BACKUP_WATCHDOG=HEALTHY")
     return 0
 
