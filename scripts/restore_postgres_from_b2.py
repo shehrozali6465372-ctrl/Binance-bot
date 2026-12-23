@@ -1,6 +1,7 @@
 """Restore one encrypted B2 backup into a pinned, empty disposable PostgreSQL database."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -27,6 +28,7 @@ class RestoreConfig:
     b2_key: str
     age_identity: str
     age_recipient: str
+    migration_role: str = "binance_publisher_migrator"
 
 
 def config_from_env(env: dict[str, str] | None = None) -> RestoreConfig:
@@ -44,6 +46,7 @@ def config_from_env(env: dict[str, str] | None = None) -> RestoreConfig:
         b2_key=source.get("B2_RESTORE_APPLICATION_KEY", ""),
         age_identity=source.get("BACKUP_AGE_IDENTITY_PROTECTED", ""),
         age_recipient=source.get("BACKUP_AGE_RECIPIENT", ""),
+        migration_role=source.get("BACKUP_RESTORE_MIGRATION_ROLE", "binance_publisher_migrator"),
     )
 
 
@@ -59,8 +62,11 @@ def validate_config(cfg: RestoreConfig) -> None:
         raise ValueError("restore target host does not match the pinned expected host")
     if not cfg.expected_database or database != cfg.expected_database:
         raise ValueError("restore target database does not match the pinned expected database")
-    if not cfg.expected_role or role != cfg.expected_role or role != "binance_backup_restore":
-        raise ValueError("restore target must use the dedicated binance_backup_restore role")
+    if (not cfg.expected_role or role != cfg.expected_role
+            or cfg.expected_role not in {"binance_backup_restore", "binance_publisher_migration_login"}):
+        raise ValueError("restore target must use an explicitly approved dedicated restore role")
+    if cfg.expected_role == "binance_publisher_migration_login" and cfg.migration_role != "binance_publisher_migrator":
+        raise ValueError("migration-login restore mode must use the fixed binance_publisher_migrator role")
     if not cfg.production_host or parsed.hostname.lower() == cfg.production_host.lower():
         raise ValueError("production host is forbidden as a restore target")
     if not cfg.production_database or database == cfg.production_database:
@@ -100,9 +106,11 @@ def _pg_environment(cfg: RestoreConfig, pgpass: Path) -> dict[str, str]:
     }
 
 
-def restore_target_check_sql() -> str:
-    """Require an empty disposable database and a role with no unexpected memberships."""
-    return (
+def restore_target_check_sql(restore_role: str = "binance_backup_restore") -> str:
+    """Require an empty target and either the legacy restore role or the audited migration-login boundary."""
+    if restore_role not in {"binance_backup_restore", "binance_publisher_migration_login"}:
+        raise ValueError("unsupported disposable restore role")
+    query = (
         "SELECT current_database() || E'\\t' || current_user || E'\\t' || "
         "(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
         "WHERE n.nspname NOT IN ('pg_catalog','information_schema') "
@@ -150,6 +158,49 @@ def restore_target_check_sql() -> str:
         "OR (s.setdatabase = 0 AND s.setrole IN (0, (SELECT oid FROM pg_roles WHERE rolname=current_user)))))::text "
         "FROM pg_roles r WHERE r.rolname=current_user;"
     )
+    if restore_role == "binance_backup_restore":
+        return query
+
+    # Migration-login mode deliberately permits only its direct SET-only edge to
+    # the NOLOGIN migrator. The owner retains only Neon's ADMIN-only bootstrap row.
+    query = query.replace(
+        "AND member_role.rolname <> 'pg_database_owner' ",
+        "AND member_role.rolname NOT IN ('pg_database_owner', 'binance_publisher_migrator') ",
+        1,
+    )
+    marker = "has_schema_privilege(current_user, 'public', 'CREATE')::text || E'\\t' || "
+    replacement = (
+        "r.rolcanlogin::text || E'\\t' || r.rolinherit::text || E'\\t' || "
+        "has_schema_privilege(current_user, 'public', 'CREATE')::text || E'\\t' || "
+        "has_schema_privilege(current_user, 'public', 'USAGE')::text || E'\\t' || "
+        "has_schema_privilege('binance_publisher_migrator', 'public', 'CREATE')::text || E'\\t' || "
+        "(SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()) || E'\\t' || "
+        "EXISTS (SELECT 1 FROM pg_roles app WHERE app.rolname='binance_publisher_app' "
+        "AND app.rolcanlogin AND NOT app.rolinherit AND NOT app.rolsuper AND NOT app.rolcreatedb AND NOT app.rolcreaterole "
+        "AND NOT app.rolreplication AND NOT app.rolbypassrls)::text || E'\\t' || "
+        "EXISTS (SELECT 1 FROM pg_roles migrator WHERE migrator.rolname='binance_publisher_migrator' "
+        "AND NOT migrator.rolcanlogin AND NOT migrator.rolinherit AND NOT migrator.rolsuper AND NOT migrator.rolcreatedb "
+        "AND NOT migrator.rolcreaterole AND NOT migrator.rolreplication AND NOT migrator.rolbypassrls)::text || E'\\t' || "
+        "(SELECT count(*)=1 AND count(*) FILTER (WHERE grantor.rolname='binance_publisher_owner' "
+        "AND membership.admin_option IS FALSE AND membership.inherit_option IS FALSE "
+        "AND membership.set_option IS TRUE)=1 FROM pg_auth_members membership "
+        "JOIN pg_roles grantor ON grantor.oid=membership.grantor "
+        "WHERE membership.roleid='binance_publisher_migrator'::regrole "
+        "AND membership.member=current_user::regrole)::text || E'\\t' || "
+        "(SELECT count(*)=1 AND count(*) FILTER (WHERE grantor.rolname='cloud_admin' "
+        "AND membership.admin_option IS TRUE AND membership.inherit_option IS FALSE "
+        "AND membership.set_option IS FALSE)=1 FROM pg_auth_members membership "
+        "JOIN pg_roles grantor ON grantor.oid=membership.grantor "
+        "WHERE membership.roleid='binance_publisher_migrator'::regrole "
+        "AND membership.member='binance_publisher_owner'::regrole)::text || E'\\t' || "
+        "(NOT pg_has_role('binance_publisher_app', 'binance_publisher_migrator', 'MEMBER'))::text || E'\\t' || "
+        "has_schema_privilege('binance_publisher_app', 'public', 'USAGE')::text || E'\\t' || "
+        "has_schema_privilege('binance_publisher_app', 'public', 'CREATE')::text || E'\\t' || "
+        "pg_has_role(current_user, 'binance_publisher_migrator', 'SET')::text || E'\\t' || "
+    )
+    if marker not in query:
+        raise RuntimeError("migration-login preflight query template changed unexpectedly")
+    return query.replace(marker, replacement, 1)
 
 
 def validate_age_identity(identity: Path, env: dict[str, str]) -> str:
@@ -197,13 +248,11 @@ def run_restore(cfg: RestoreConfig) -> str:
         identity_recipient = validate_age_identity(identity, base_env)
         if identity_recipient != cfg.age_recipient:
             raise ValueError("protected AGE identity does not match the configured public recipient")
-        subprocess.run(["rclone", "copyto", remote, str(encrypted)], check=True, env=rclone_env)
-        subprocess.run(["age", "--decrypt", "--identity", str(identity), "--output", str(archive), str(encrypted)], check=True, env=base_env)
-        identity.unlink(missing_ok=True)
-        subprocess.run(["pg_restore", "--list", str(archive)], check=True, env=base_env, stdout=subprocess.DEVNULL)
+        # Validate the target before downloading or decrypting the backup archive.
         pg_env = base_env.copy()
         pg_env.update(_pg_environment(cfg, pgpass))
-        check_sql = restore_target_check_sql()
+        migration_mode = cfg.expected_role == "binance_publisher_migration_login"
+        check_sql = restore_target_check_sql(cfg.expected_role)
         try:
             probe = subprocess.run(
                 ["psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", check_sql],
@@ -221,23 +270,82 @@ def run_restore(cfg: RestoreConfig) -> str:
                 f"disposable restore target preflight query failed (psql exit {exc.returncode}): {detail}"
             ) from None
         fields = probe.stdout.strip().split("\t")
-        if (len(fields) != 11 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
-                or fields[2] != "0" or fields[3:8] != ["false"] * 5 or fields[8] != "true"):
-            raise ValueError("restore target identity, least-privilege role, or empty-database check failed; refusing restore")
-        if fields[9] != "true":
-            raise ValueError(
-                "restore role lacks CREATE privilege on schema public; provision the disposable target schema for binance_backup_restore before retrying"
+        if migration_mode:
+            expected_tail = [
+                "true", "true", "false", "false", "true", "true", "binance_publisher_owner",
+                "true", "true", "true", "true", "true", "true", "false", "true", "true",
+            ]
+            if (len(fields) != 24 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
+                    or fields[2] != "0" or fields[3:8] != ["false"] * 5
+                    or fields[8:24] != expected_tail):
+                raise ValueError("migration-login restore target identity, memberships, owner, schema ACLs, or empty-database check failed; refusing restore")
+        else:
+            if (len(fields) != 11 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
+                    or fields[2] != "0" or fields[3:8] != ["false"] * 5 or fields[8] != "true"):
+                raise ValueError("restore target identity, least-privilege role, or empty-database check failed; refusing restore")
+            if fields[9] != "true":
+                raise ValueError(
+                    "restore role lacks CREATE privilege on schema public; provision the disposable target schema for binance_backup_restore before retrying"
+                )
+            if fields[10] != "true":
+                raise ValueError("restore target contains non-relation user objects or database settings; refusing restore")
+
+        subprocess.run(["rclone", "copyto", remote, str(encrypted)], check=True, env=rclone_env)
+        subprocess.run(["age", "--decrypt", "--identity", str(identity), "--output", str(archive), str(encrypted)], check=True, env=base_env)
+        identity.unlink(missing_ok=True)
+        subprocess.run(["pg_restore", "--list", str(archive)], check=True, env=base_env, stdout=subprocess.DEVNULL)
+        if migration_mode:
+            restore_command = [
+                "pg_restore", "--role=binance_publisher_migrator", "--dbname", cfg.expected_database,
+                "--no-owner", "--no-acl", "--exit-on-error", "--single-transaction", str(archive),
+            ]
+        else:
+            restore_command = [
+                "pg_restore", "--dbname", cfg.expected_database, "--no-owner", "--no-acl",
+                "--exit-on-error", "--single-transaction", str(archive),
+            ]
+        subprocess.run(restore_command, check=True, env=pg_env)
+        if migration_mode:
+            grants_file = Path(__file__).resolve().parents[1] / "scripts" / "production" / "fresh_migration_runtime_grants.sql"
+            subprocess.run(
+                ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", str(grants_file)],
+                check=True, env=pg_env,
             )
-        if fields[10] != "true":
-            raise ValueError("restore target contains non-relation user objects or database settings; refusing restore")
-        subprocess.run(["pg_restore", "--dbname", cfg.expected_database, "--no-owner", "--no-acl", "--exit-on-error", "--single-transaction", str(archive)], check=True, env=pg_env)
+            audit_env = base_env.copy()
+            audit_env["POSTGRES_DSN"] = cfg.dsn
+            audit_env["PGSSLROOTCERT"] = pg_env["PGSSLROOTCERT"]
+            audit_script = Path(__file__).resolve().parents[1] / "scripts" / "audit_onchain_postgres_roles.py"
+            audit = subprocess.run(
+                [
+                    "python", str(audit_script), "--migration-role", cfg.migration_role,
+                    "--migration-login-role", cfg.expected_role, "--application-role", "binance_publisher_app",
+                ],
+                check=False, env=audit_env, capture_output=True, text=True,
+            )
+            try:
+                report = json.loads(audit.stdout)
+            except (TypeError, json.JSONDecodeError):
+                raise ValueError("post-restore publisher role/ACL audit returned no valid report") from None
+            if audit.returncode != 0 or report.get("status") != "PASS":
+                findings = [
+                    str(item.get("violation") or item.get("table") or item.get("sequence") or "unknown")
+                    for collection in (report.get("tables", []), report.get("sequences", []))
+                    for item in collection if item.get("status") != "PASS"
+                ]
+                raise ValueError(
+                    f"post-restore publisher role/ACL audit failed (exit={audit.returncode}, findings={len(findings)})"
+                )
         pgpass.unlink(missing_ok=True)
     return cfg.filename
 
 
 def main() -> int:
-    filename = run_restore(config_from_env())
-    print(f"Disposable PostgreSQL restore command completed: {filename}. Full application, ownership, and ACL verification is still required before production recovery.")
+    cfg = config_from_env()
+    filename = run_restore(cfg)
+    if getattr(cfg, "expected_role", "") == "binance_publisher_migration_login":
+        print(f"Disposable PostgreSQL restore and publisher role/ACL audit passed: {filename}. Application login and CMS importer/worker acceptance are still required before production recovery.")
+    else:
+        print(f"Disposable PostgreSQL restore command completed: {filename}. Full application, ownership, and ACL verification is still required before production recovery.")
     return 0
 
 
