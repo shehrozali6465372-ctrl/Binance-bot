@@ -1015,7 +1015,7 @@ def summarize_render_backup_watchdog_logs(logs: list[dict[str, Any]]) -> dict[st
             failed += 1
         elif status == "ALERT":
             alert_count += 1
-        elif status == "PENDING":
+        elif status == "PENDING" and "workflow=" in message:
             pending_count += 1
         elif status == "PASS":
             pass_count += 1

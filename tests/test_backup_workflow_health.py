@@ -1381,6 +1381,7 @@ class RenderWatchdogLatestStateRegressionTests(unittest.TestCase):
             {"timestamp": "2026-12-23T13:00:00Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=daily-database-backup.yml"},
             {"timestamp": "2026-12-23T13:00:00Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=PENDING workflow=hourly-database-backup.yml reason=backup still running"},
             {"timestamp": "2026-12-23T13:00:00Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=HEALTHY"},
+            {"timestamp": "2026-12-23T13:00:00Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=PENDING pending_workflows=1"},
         ]
         result = summarize_render_backup_watchdog_logs(logs)
         self.assertFalse(result["healthy"])
