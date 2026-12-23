@@ -93,8 +93,8 @@ jobs:
 
       - name: Verify B2 restore key is bucket-scoped and strictly read-only
         env:
-          B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_RESTORE_APPLICATION_KEY_ID }}
-          B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_RESTORE_APPLICATION_KEY }}
+          B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_READONLY_VERIFIER_KEY_ID }}
+          B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_READONLY_VERIFIER_KEY }}
           B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
         shell: bash
         run: |
@@ -114,8 +114,8 @@ jobs:
           BACKUP_EXPECTED_DATABASE: ${{ vars.BACKUP_EXPECTED_DATABASE }}
           B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
           BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
-          B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_RESTORE_APPLICATION_KEY_ID }}
-          B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_RESTORE_APPLICATION_KEY }}
+          B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_READONLY_VERIFIER_KEY_ID }}
+          B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_READONLY_VERIFIER_KEY }}
           BACKUP_AGE_IDENTITY_PROTECTED: ${{ secrets.BACKUP_AGE_IDENTITY_PROTECTED }}
         shell: bash
         run: |
