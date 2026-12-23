@@ -1146,10 +1146,6 @@ class DispatchedHourlyRecoveryCompletionTests(unittest.TestCase):
         self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=hourly-database-backup.yml", output.getvalue())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ExistingPendingHourlyRecoveryCompletionTests(unittest.TestCase):
     def test_main_waits_for_an_existing_dispatched_run_when_it_is_still_in_flight(self):
         import contextlib
@@ -1191,3 +1187,7 @@ class ExistingPendingHourlyRecoveryCompletionTests(unittest.TestCase):
             "example/repo", "token", "https://api.github.com", pending,
         )
         self.assertIn("BACKUP_HOURLY_RECOVERY=RECOVERED", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

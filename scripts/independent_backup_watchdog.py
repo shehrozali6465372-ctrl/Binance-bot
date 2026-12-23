@@ -77,7 +77,10 @@ def wait_for_hourly_backup_recovery(
     dispatched_at = dispatch.get("dispatched_at")
     if not isinstance(workflow_id, int) or workflow_id <= 0 or not isinstance(dispatched_at, str):
         return {**dispatch, "state": "failed", "reason": "dispatched hourly recovery lacks verification identity"}
-    dispatch_time = _timestamp(dispatched_at)
+    try:
+        dispatch_time = _timestamp(dispatched_at)
+    except (TypeError, ValueError):
+        return {**dispatch, "state": "failed", "reason": "dispatched hourly recovery timestamp is invalid"}
     root = api_url.rstrip("/")
     runs_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/runs?branch=main&per_page=20"
     deadline = time.monotonic() + timeout_seconds
