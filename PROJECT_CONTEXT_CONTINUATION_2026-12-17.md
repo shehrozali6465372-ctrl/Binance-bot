@@ -836,3 +836,12 @@ No production DB writes, migrations, B2 object/retention/Object Lock changes, cr
 - TDD: three new diagnostic tests were observed failing before implementation, then the focused probe suite passed **14/14**. Existing backup/receipt/freshness/watchdog/workflow-health/Render-monitor suite passed **225/225**; compileall and `git diff --check` passed.
 - The diagnostic patch is on branch `fix/b2-probe-safe-diagnostics-20261223`, based on merge commit `c182371f913990f5b7b7fbb915be6ff0c425c553`. It has not yet been committed, pushed, reviewed, merged, or dispatched. Next: verify exact diff and tests, open a focused PR, merge only after hosted required checks pass, then rerun the manual read-only probe to obtain a safe stage-specific result.
 - No B2 credentials, key capabilities, object contents, object versions, retention settings, database state, or production settings were changed. Receipt reconciliation remains disabled.
+
+
+### 11.53 B2 capability failure classification refinement (2026-12-23 15:12 UTC)
+
+- After PR #265 merged, the second manual probe run `51365258662` failed with the now-specific code **`elevated_capabilities_present`**. This establishes that the existing restore key's authorized capability set includes at least one capability the probe intentionally rejects; it is not an authentication failure, missing object, or rclone read/list failure.
+- The exact capability names were not included in the first safe diagnostic. A minimal follow-up adds only the names of capabilities already classified as unsafe (write/delete or explicitly forbidden) to the diagnostic. These names are permission metadata, not credentials; key IDs, key secrets, tokens, API response bodies and stderr remain suppressed.
+- TDD: the new unsafe-capability metadata test failed before implementation, then the focused probe suite passed **16/16**; the existing backup/receipt/watchdog/monitor suite passed **225/225**; compileall and diff check passed.
+- This refinement is on the existing `fix/b2-probe-safe-diagnostics-20261223` branch after syncing it to main commit `6b0406e531ca58668c029c9063fb884423c0b66a`. It has not yet been committed or pushed. Next: PR review/merge, then rerun the read-only probe to identify the exact excessive permission(s). Do not use the current key for receipt verification until its least-privilege scope is corrected.
+- No B2 key or object was modified; reconciliation remains disabled.

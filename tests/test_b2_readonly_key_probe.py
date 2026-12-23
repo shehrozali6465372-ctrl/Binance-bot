@@ -144,6 +144,15 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
                     probe_b2_restore_key.probe_b2_readonly_key(self.source)
                 run.assert_not_called()
 
+    def test_probe_reports_only_elevated_capability_names(self):
+        payload = self._authorization_payload(capabilities=["listFiles", "readFiles", "writeFiles", "deleteFiles"])
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with self.assertRaises(probe_b2_restore_key.ProbeError) as caught:
+                probe_b2_restore_key.probe_b2_readonly_key(self.source)
+        self.assertEqual(caught.exception.code, "elevated_capabilities_present")
+        self.assertEqual(caught.exception.unsafe_capabilities, ("deleteFiles", "writeFiles"))
+        self.assertNotIn(self.source["B2_RESTORE_APPLICATION_KEY"], str(caught.exception))
+
     def test_probe_rejects_bucket_scope_without_bucket_id(self):
         payload = self._authorization_payload()
         payload["apiInfo"]["storageApi"]["allowed"]["buckets"][0]["id"] = ""
