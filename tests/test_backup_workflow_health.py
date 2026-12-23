@@ -854,8 +854,42 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
             result = recover_missed_hourly_backup("owner/repo", "token", "https://api.github.com", now=now, enabled=True)
 
         self.assertEqual(result["state"], "dispatched")
+        self.assertEqual(result["workflow_id"], 42)
+        self.assertEqual(result["dispatched_at"], now.isoformat())
         self.assertEqual(len(posts), 1)
         self.assertEqual(posts[0][1], {"ref": "main"})
+
+    def test_in_flight_dispatched_hourly_backup_returns_identity_for_bounded_verification(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        now = datetime(2026, 12, 17, 12, 30, tzinfo=timezone.utc)
+        workflows = {"workflows": [{"id": 42, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}]}
+        runs = {"workflow_runs": [{
+            "created_at": "2026-12-17T12:18:00Z",
+            "status": "in_progress",
+            "event": "workflow_dispatch",
+            "html_url": "https://example.test/recovery",
+        }]}
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return workflows
+            if "/42/runs?" in url:
+                return runs
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post"
+        ) as post:
+            result = recover_missed_hourly_backup(
+                "owner/repo", "token", "https://api.github.com", now=now, enabled=True,
+            )
+
+        self.assertEqual(result["state"], "pending")
+        self.assertEqual(result["workflow_id"], 42)
+        self.assertEqual(result["dispatched_at"], "2026-12-17T12:18:00Z")
+        post.assert_not_called()
 
     def test_stale_hourly_backup_requires_owner_enable_flag(self):
         from unittest.mock import patch
