@@ -375,3 +375,28 @@ This entry records the approved governance adjustment. It supersedes the indepen
 - Local full repository test run using the CI-declared dependencies (`Pillow` and `requirements-onchain-postgres.txt`) completed **2,392 tests, 0 failures, 109 skipped**. The focused backup freshness suite was **26/26 PASS**. Hosted PR #242 checks and post-merge main checks were all PASS, including PostgreSQL 16 and 18 isolated integration acceptance.
 - Remaining owner-controlled blockers: independent B2 read-only audit/receipt-verification credentials and explicit receipt keyring/trust configuration are absent; receipt reconciliation remains disabled. Native GitHub scheduled event history remains incomplete despite successful owner-enabled Render/manual recovery coverage. B2 lifecycle/Object Lock still needs a dedicated read-only audit.
 - Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Production publishing, CMS ingestion and media recovery remain disabled. No production database mutation, production restore, B2 lifecycle change or Render deployment occurred.
+
+
+### 11.14 Owner decision: reuse the existing B2 application key pair for read-only verification and audit (2026-12-23)
+
+**Decision — authoritative going forward:** The project will use the existing GitHub repository secrets `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` for the B2 read-only receipt-verification/reconciliation work and the B2 bucket configuration, retention and Object Lock audit. Do not create or require separate `B2_RECEIPT_VERIFY_APPLICATION_KEY_ID`, `B2_RECEIPT_VERIFY_APPLICATION_KEY`, `B2_AUDIT_APPLICATION_KEY_ID`, or `B2_AUDIT_APPLICATION_KEY` secrets for these two read-only workflows.
+
+#### Why this is the chosen design
+- The owner has confirmed that the permissions on the existing B2 application key have already been verified for the required work. This is the user's permission-verification statement; the assistant has not independently inspected the hidden key value or re-tested the live B2 capability set in this checkpoint.
+- One existing key pair is sufficient for both read-only tasks when its effective B2 capabilities and bucket scope cover the union required by the two workflows: `listBuckets`, `listFiles`, `readFiles`, and `readBucketRetentions`, restricted to the backup bucket `binance-w2e-db-backups-2026`.
+- The shared verification/audit use must remain read-only: do not grant or rely on `writeFiles`, `deleteFiles`, `writeBucketRetentions`, `writeBucketEncryption`, or other mutation capabilities for these audit operations.
+- This is a deliberate simplification. Separate credentials are not required merely because there are two different read-only workflows. Existing writer/restore roles remain distinct in purpose; this decision does not authorize changing, revoking, or replacing them.
+
+#### Implementation status
+- PR #247: https://github.com/shehrozali6465372-ctrl/Binance-bot/pull/247
+- Branch: `fix/shared-b2-read-key-20261223`; head commit `329118aced92704c268122bd26aaea1eead39701`.
+- The PR updates `.github/workflows/reconcile-b2-backup-receipts.yml` and `.github/workflows/manual-audit-b2-bucket-config.yml` to inject the existing `B2_APPLICATION_KEY_ID` / `B2_APPLICATION_KEY` secrets, updates their workflow contract tests, and documents the shared-key decision.
+- Hosted PR checks were observed passing for PostgreSQL 16/18 integration, Python Layer 1, mocked Module 9, mocked announcement, mocked safety, PostgreSQL security, and pull-request safety. `run-agent` was skipped by policy.
+- A local full-suite attempt on the remote worktree was not a valid full-suite pass: it ran 2,334 tests with 107 skipped and 63 import errors because that worktree environment lacked `Pillow` and `psycopg`. Focused audit/receipt tests (31), `compileall`, and `git diff --check` passed.
+- PR #247 remains draft/open/unmerged at the time of this note. The code is therefore proposed on its branch and is not yet active on `main`. No production workflow was enabled or dispatched by this change.
+
+#### Explicitly not changed / remaining gates
+- No B2 key was created, rotated, revoked, or modified; no secret value was read or exposed.
+- `BACKUP_RECEIPT_RECONCILIATION_ENABLED` remains unset/false. Do not enable scheduled reconciliation until the PR is reviewed/merged and the existing key's live read-only access is successfully exercised from GitHub Actions against the intended bucket.
+- The existing `BACKUP_MANIFEST_HMAC_KEY` remains the compatibility signing key for receipts under `legacy-manifest-v1` when an explicit receipt keyring is not configured. It is not a B2 credential and is not replaced by this B2 key decision. Do not require `BACKUP_RECEIPT_HMAC_KEYRING_JSON` as a mandatory new secret while the supported legacy-key compatibility path remains in use; explicit key rotation can be handled separately if/when required.
+- This decision does not establish that B2 inventory reconciliation, retention/Object Lock audit, sustained RPO, restore RTO, or production readiness has passed. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Publishing, CMS ingestion, and media recovery remain disabled.
