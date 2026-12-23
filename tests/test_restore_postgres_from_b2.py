@@ -22,6 +22,14 @@ class RestoreConfigTests(unittest.TestCase):
     def test_accepts_pinned_nonproduction_disposable_target_and_timestamped_object(self):
         validate_config(self.config())
 
+    def test_accepts_migration_login_restore_target_with_separate_migrator_role(self):
+        cfg = self.config(
+            dsn='postgresql://binance_publisher_migration_login:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_role='binance_publisher_migration_login',
+        )
+        validate_config(cfg)
+        self.assertEqual(cfg.migration_role, 'binance_publisher_migrator')
+
     def test_rejects_production_host_or_database(self):
         for changes in (
             {'expected_host': 'prod-db.example.neon.tech', 'dsn': 'postgresql://binance_backup_restore:pw@prod-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require'},
@@ -69,6 +77,21 @@ class RestoreConfigTests(unittest.TestCase):
         finally:
             identity.unlink(missing_ok=True)
 
+    def test_fresh_restore_role_bootstrap_is_neon_aware_and_separates_app_from_migrator(self):
+        template = (Path(__file__).parents[1] / 'scripts/provision_fresh_restore_acceptance_roles.sql.template').read_text()
+        self.assertIn("current_user <> 'binance_publisher_owner'", template)
+        self.assertIn('CREATE ROLE binance_publisher_migrator', template)
+        self.assertIn('CREATE ROLE binance_publisher_app', template)
+        self.assertIn('CREATE ROLE binance_publisher_migration_login', template)
+        self.assertIn('WITH INHERIT FALSE, SET TRUE', template)
+        self.assertIn("grantor.rolname = 'cloud_admin'", template)
+        self.assertIn('membership.admin_option IS TRUE', template)
+        self.assertIn('membership.inherit_option IS FALSE', template)
+        self.assertIn('membership.set_option IS FALSE', template)
+        self.assertIn("pg_has_role('binance_publisher_app', 'binance_publisher_migrator', 'MEMBER')", template)
+        self.assertNotIn('PASSWORD', template)
+        self.assertNotIn('AGE-SECRET-KEY', template)
+
     def test_restore_target_check_allows_only_implicit_database_owner_membership(self):
         query = restore_target_check_sql()
         self.assertIn("member_role.rolname <> current_user", query)
@@ -79,6 +102,38 @@ class RestoreConfigTests(unittest.TestCase):
         self.assertIn("has_schema_privilege(current_user, 'public', 'CREATE')", query)
         for catalog in ("pg_proc", "pg_type", "pg_collation", "pg_operator", "pg_opclass", "pg_opfamily", "pg_conversion", "pg_extension", "pg_event_trigger", "pg_publication", "pg_subscription", "pg_foreign_server", "pg_largeobject_metadata", "pg_db_role_setting", "pg_default_acl"):
             self.assertIn(catalog, query)
+
+    def test_migration_login_preflight_requires_exact_neon_memberships_and_separate_schema_owner(self):
+        query = restore_target_check_sql('binance_publisher_migration_login')
+        self.assertIn("r.rolname=current_user", query)
+        self.assertIn("member_role.rolname NOT IN ('pg_database_owner', 'binance_publisher_migrator')", query)
+        self.assertIn("grantor.rolname='binance_publisher_owner'", query)
+        self.assertIn("grantor.rolname='cloud_admin'", query)
+        self.assertIn("membership.admin_option IS TRUE", query)
+        self.assertIn("membership.inherit_option IS FALSE", query)
+        self.assertIn("membership.set_option IS FALSE", query)
+        self.assertIn("membership.set_option IS TRUE", query)
+        self.assertIn("count(*) FILTER (WHERE grantor.rolname='binance_publisher_owner'", query)
+        self.assertIn("count(*) FILTER (WHERE grantor.rolname='cloud_admin'", query)
+        self.assertIn('NOT app.rolinherit', query)
+        self.assertIn('NOT migrator.rolinherit', query)
+        self.assertIn("has_schema_privilege('binance_publisher_migrator', 'public', 'CREATE')", query)
+        self.assertIn("has_schema_privilege('binance_publisher_app', 'public', 'CREATE')", query)
+        self.assertIn("pg_has_role('binance_publisher_app', 'binance_publisher_migrator', 'MEMBER')", query)
+
+    def test_fresh_restore_role_bootstrap_is_least_privilege_and_never_embeds_passwords(self):
+        template = (Path(__file__).parents[1] / 'scripts/provision_fresh_restore_acceptance_roles.sql.template').read_text()
+        self.assertIn('CREATE ROLE binance_publisher_migrator', template)
+        self.assertIn('CREATE ROLE binance_publisher_app', template)
+        self.assertIn('CREATE ROLE binance_publisher_migration_login', template)
+        self.assertIn('CREATE ROLE binance_backup_reader', template)
+        self.assertIn('WITH INHERIT FALSE, SET TRUE', template)
+        self.assertIn("grantor.rolname = 'cloud_admin'", template)
+        self.assertIn("grantor.rolname = 'binance_publisher_owner'", template)
+        self.assertIn("pg_has_role('binance_publisher_app', 'binance_publisher_migrator', 'MEMBER')", template)
+        self.assertIn('GRANT CONNECT ON DATABASE', template)
+        self.assertNotRegex(template, r"(?i)\bPASSWORD\s+(?:'|E')")
+        self.assertNotIn('binance_publisher_app TO binance_publisher_migrator', template)
 
     def test_restore_target_check_allows_only_exact_neon_managed_default_acl_entries(self):
         query = restore_target_check_sql()
@@ -141,6 +196,23 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
                 self.assertIn('select(.type == "required_reviewers")', workflow)
                 self.assertIn('can_admins_bypass == false', workflow)
 
+    def test_pg18_role_restore_workflow_is_manual_owner_only_and_uses_separate_target_secret(self):
+        workflow = (Path(__file__).parents[1] / '.github/workflows/manual-pg18-role-restore-acceptance.yml').read_text()
+        self.assertIn('workflow_dispatch:', workflow)
+        self.assertNotIn('schedule:', workflow)
+        self.assertIn('persist-credentials: false', workflow)
+        self.assertIn('TRIGGERING_ACTOR', workflow)
+        self.assertIn('github.triggering_actor', workflow)
+        self.assertIn('environments/backup-restore', workflow)
+        self.assertIn('BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE', workflow)
+        self.assertIn('binance_pg18_role_restore_acceptance_20261223', workflow)
+        self.assertIn('binance_publisher_migration_login', workflow)
+        self.assertIn('binance_publisher_migrator', workflow)
+        self.assertNotIn('secrets.BACKUP_RESTORE_POSTGRES_DSN }}', workflow)
+        self.assertIn('psycopg[binary]>=3.2,<4', workflow)
+        self.assertIn('python scripts/probe_b2_restore_key.py', workflow)
+        self.assertLess(workflow.index('python scripts/probe_b2_restore_key.py'), workflow.index('python scripts/restore_postgres_from_b2.py'))
+
     def test_scheduled_backup_never_receives_private_age_identity(self):
         workflow = Path('.github/workflows/daily-database-backup.yml').read_text()
         self.assertNotIn('BACKUP_AGE_IDENTITY', workflow)
@@ -175,6 +247,7 @@ class RestoreRunTests(unittest.TestCase):
                 run_restore(cfg)
         self.assertNotIn(password, str(caught.exception))
         self.assertNotIn(cfg.dsn, str(caught.exception))
+        self.assertEqual([command[0] for command in calls], ['age-keygen', 'psql'])
         self.assertFalse(any('--dbname' in command for command in calls))
 
     def test_refuses_restore_role_without_public_schema_create_before_pg_restore(self):
@@ -201,7 +274,7 @@ class RestoreRunTests(unittest.TestCase):
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'CREATE privilege on schema public'):
                 run_restore(cfg)
-        self.assertEqual([command[0] for command in calls], ['age-keygen', 'rclone', 'age', 'pg_restore', 'psql'])
+        self.assertEqual([command[0] for command in calls], ['age-keygen', 'psql'])
 
     def test_refuses_nonempty_database_before_pg_restore_write(self):
         from types import SimpleNamespace
@@ -227,7 +300,7 @@ class RestoreRunTests(unittest.TestCase):
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'empty-database'):
                 run_restore(cfg)
-        self.assertEqual([command[0] for command in calls], ['age-keygen', 'rclone', 'age', 'pg_restore', 'psql'])
+        self.assertEqual([command[0] for command in calls], ['age-keygen', 'psql'])
 
     def test_refuses_nonrelation_user_objects_before_pg_restore(self):
         from types import SimpleNamespace
@@ -253,7 +326,7 @@ class RestoreRunTests(unittest.TestCase):
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'non-relation user objects or database settings'):
                 run_restore(cfg)
-        self.assertFalse(any(command[0] == 'pg_restore' and '--dbname' in command for command in calls))
+        self.assertEqual([command[0] for command in calls], ['age-keygen', 'psql'])
 
     def test_success_path_scopes_credentials_and_restores_without_dsn_arguments(self):
         from types import SimpleNamespace
@@ -284,7 +357,7 @@ class RestoreRunTests(unittest.TestCase):
             return SimpleNamespace(stdout='')
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             self.assertEqual(run_restore(cfg), cfg.filename)
-        self.assertEqual([item[0][0] for item in calls], ['age-keygen', 'rclone', 'age', 'pg_restore', 'psql', 'pg_restore'])
+        self.assertEqual([item[0][0] for item in calls], ['age-keygen', 'psql', 'rclone', 'age', 'pg_restore', 'pg_restore'])
         self.assertIn('--single-transaction', calls[-1][0])
         self.assertNotIn(cfg.dsn, str([item[0] for item in calls]))
     def test_refuses_elevated_restore_role_before_restore(self):
@@ -309,7 +382,7 @@ class RestoreRunTests(unittest.TestCase):
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'least-privilege'):
                 run_restore(cfg)
-        self.assertEqual([command[0] for command in calls], ['age-keygen','rclone','age','pg_restore','psql'])
+        self.assertEqual([command[0] for command in calls], ['age-keygen','psql'])
 
 
     def test_accepts_implicit_pg_database_owner_membership_before_restore(self):
@@ -333,7 +406,7 @@ class RestoreRunTests(unittest.TestCase):
             return SimpleNamespace(stdout='')
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             self.assertEqual(run_restore(cfg), cfg.filename)
-        self.assertEqual([command[0] for command in calls], ['age-keygen','rclone','age','pg_restore','psql','pg_restore'])
+        self.assertEqual([command[0] for command in calls], ['age-keygen','psql','rclone','age','pg_restore','pg_restore'])
 
     def test_refuses_any_unexpected_role_membership_before_restore(self):
         from types import SimpleNamespace
@@ -357,7 +430,7 @@ class RestoreRunTests(unittest.TestCase):
         with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
             with self.assertRaisesRegex(ValueError, 'least-privilege'):
                 run_restore(cfg)
-        self.assertEqual([command[0] for command in calls], ['age-keygen','rclone','age','pg_restore','psql'])
+        self.assertEqual([command[0] for command in calls], ['age-keygen','psql'])
 
     def test_identity_recipient_mismatch_stops_before_b2_download(self):
         from types import SimpleNamespace
@@ -376,6 +449,90 @@ class RestoreRunTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'does not match'):
                 run_restore(cfg)
         self.assertEqual([command[0] for command in calls], ['age-keygen'])
+
+    def test_migration_login_restore_uses_migrator_role_applies_acl_and_runs_read_only_audit(self):
+        from types import SimpleNamespace
+        import json
+        from scripts.restore_postgres_from_b2 import run_restore
+        password = 'do-not-log-this-password'
+        cfg = RestoreConfig(
+            dsn=f'postgresql://binance_publisher_migration_login:{password}@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_database='restore_lab', expected_host='restore-db.example.neon.tech',
+            expected_role='binance_publisher_migration_login', production_database='binance_publisher_production',
+            production_host='prod-db.example.neon.tech', bucket='backup-bucket',
+            filename='binance_publisher_production-20261212T172059Z.dump.age',
+            b2_account='read-account', b2_key='read-key', age_identity='unit-test', age_recipient='age1' + 'a' * 58,
+        )
+        calls = []
+        def fake_run(command, check, env, **kwargs):
+            calls.append((command, env.copy()))
+            if command[0] == 'age-keygen':
+                return SimpleNamespace(stdout='age1' + 'a' * 58 + '\n')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'archive')
+            if command[0] == 'psql' and '-c' in command:
+                fields = [
+                    'restore_lab', 'binance_publisher_migration_login', '0',
+                    'false', 'false', 'false', 'false', 'false', 'true', 'true',
+                    'false', 'false', 'true', 'true', 'binance_publisher_owner',
+                    'true', 'true', 'true', 'true', 'true', 'true', 'false', 'true', 'true',
+                ]
+                return SimpleNamespace(stdout='\t'.join(fields) + '\n')
+            if command[0] == 'python':
+                return SimpleNamespace(stdout=json.dumps({'status': 'PASS', 'tables': [], 'sequences': []}), returncode=0)
+            return SimpleNamespace(stdout='')
+        with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
+            self.assertEqual(run_restore(cfg), cfg.filename)
+        restore_calls = [command for command, _ in calls if command[0] == 'pg_restore' and '--dbname' in command]
+        self.assertEqual(len(restore_calls), 1)
+        self.assertIn('--role=binance_publisher_migrator', restore_calls[0])
+        grant_calls = [command for command, _ in calls if command[0] == 'psql' and '-f' in command]
+        self.assertEqual(len(grant_calls), 1)
+        self.assertIn('fresh_migration_runtime_grants.sql', grant_calls[0][-1])
+        audit_calls = [(command, env) for command, env in calls if command[0] == 'python']
+        self.assertEqual(len(audit_calls), 1)
+        self.assertTrue(any('audit_onchain_postgres_roles.py' in arg for arg in audit_calls[0][0]))
+        self.assertEqual(audit_calls[0][1]['POSTGRES_DSN'], cfg.dsn)
+        self.assertNotIn(password, str([command for command, _ in calls]))
+
+
+    def test_migration_login_restore_fails_closed_when_post_restore_acl_audit_fails(self):
+        from types import SimpleNamespace
+        import json
+        from scripts.restore_postgres_from_b2 import run_restore
+        cfg = RestoreConfig(
+            dsn='postgresql://binance_publisher_migration_login:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full&channel_binding=require',
+            expected_database='restore_lab', expected_host='restore-db.example.neon.tech',
+            expected_role='binance_publisher_migration_login', production_database='binance_publisher_production',
+            production_host='prod-db.example.neon.tech', bucket='backup-bucket',
+            filename='binance_publisher_production-20261212T172059Z.dump.age',
+            b2_account='read-account', b2_key='read-key', age_identity='unit-test', age_recipient='age1' + 'a' * 58,
+        )
+        calls = []
+        def fake_run(command, check, env, **kwargs):
+            calls.append(command)
+            if command[0] == 'age-keygen':
+                return SimpleNamespace(stdout='age1' + 'a' * 58 + '\n')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'archive')
+            if command[0] == 'psql' and '-c' in command:
+                fields = [
+                    'restore_lab', 'binance_publisher_migration_login', '0',
+                    'false', 'false', 'false', 'false', 'false', 'true', 'true',
+                    'false', 'false', 'true', 'true', 'binance_publisher_owner',
+                    'true', 'true', 'true', 'true', 'true', 'true', 'false', 'true', 'true',
+                ]
+                return SimpleNamespace(stdout='\t'.join(fields) + '\n')
+            if command[0] == 'python':
+                return SimpleNamespace(stdout=json.dumps({'status': 'FAIL', 'tables': [], 'sequences': []}), returncode=2)
+            return SimpleNamespace(stdout='')
+        with patch('scripts.restore_postgres_from_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, 'post-restore publisher role/ACL audit failed'):
+                run_restore(cfg)
+        self.assertTrue(any(command[0] == 'pg_restore' and '--role=binance_publisher_migrator' in command for command in calls))
+        self.assertEqual(calls[1][0], 'psql')
+        self.assertEqual(calls[2][0], 'rclone')
+
 
 
 class RestoreCompletionClaimRegressionTests(unittest.TestCase):

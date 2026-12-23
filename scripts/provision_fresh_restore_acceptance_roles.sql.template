@@ -1,0 +1,85 @@
+-- FRESH EMPTY RESTORE TARGET ONLY. Never execute against a populated restore or production database.
+-- Run with SET ROLE binance_publisher_owner (the database owner role provisioned by Neon).
+-- binance_publisher_owner must be NOLOGIN and have CREATEROLE; Neon must retain its
+-- automatic cloud_admin ADMIN-only membership in binance_publisher_migrator:
+--   admin_option=true, inherit_option=false, set_option=false.
+-- The migration login receives only SET (not INHERIT or ADMIN) on the migrator.
+-- The application role must never be a member of the migrator.
+-- Set LOGIN passwords separately through the approved secret manager / Neon console.
+-- Never place passwords or connection URIs in this file.
+
+BEGIN;
+
+DO $$
+BEGIN
+    IF current_user <> 'binance_publisher_owner' THEN
+        RAISE EXCEPTION 'Run this bootstrap as binance_publisher_owner';
+    END IF;
+END
+$$;
+
+CREATE ROLE binance_publisher_migrator
+    NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+
+CREATE ROLE binance_publisher_app
+    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+
+CREATE ROLE binance_publisher_migration_login
+    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+
+CREATE ROLE binance_backup_reader
+    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+
+GRANT USAGE, CREATE ON SCHEMA public TO binance_publisher_migrator;
+GRANT USAGE ON SCHEMA public
+    TO binance_publisher_app, binance_publisher_migration_login, binance_backup_reader;
+
+DO $$
+BEGIN
+    EXECUTE format(
+        'GRANT CONNECT ON DATABASE %I TO binance_publisher_app, binance_publisher_migration_login, binance_backup_reader',
+        current_database()
+    );
+END
+$$;
+
+GRANT binance_publisher_migrator TO binance_publisher_migration_login
+    WITH INHERIT FALSE, SET TRUE;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_auth_members membership
+        JOIN pg_roles grantor ON grantor.oid = membership.grantor
+        WHERE membership.roleid = 'binance_publisher_migrator'::regrole
+          AND membership.member = 'binance_publisher_owner'::regrole
+          AND grantor.rolname = 'cloud_admin'
+          AND membership.admin_option IS TRUE
+          AND membership.inherit_option IS FALSE
+          AND membership.set_option IS FALSE
+    ) THEN
+        RAISE EXCEPTION 'Neon cloud_admin ADMIN-only owner membership is missing or malformed';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_auth_members membership
+        JOIN pg_roles grantor ON grantor.oid = membership.grantor
+        WHERE membership.roleid = 'binance_publisher_migrator'::regrole
+          AND membership.member = 'binance_publisher_migration_login'::regrole
+          AND grantor.rolname = 'binance_publisher_owner'
+          AND membership.admin_option IS FALSE
+          AND membership.inherit_option IS FALSE
+          AND membership.set_option IS TRUE
+    ) THEN
+        RAISE EXCEPTION 'Migration login must have only SET membership to the migrator';
+    END IF;
+
+    IF pg_has_role('binance_publisher_app', 'binance_publisher_migrator', 'MEMBER') THEN
+        RAISE EXCEPTION 'Application role must not be a member of the migrator';
+    END IF;
+END
+$$;
+
+COMMIT;

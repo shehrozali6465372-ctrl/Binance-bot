@@ -29,6 +29,7 @@ class ProbeError(ValueError):
         exit_code: int | None = None,
         object_type: str | None = None,
         unsafe_capabilities: tuple[str, ...] = (),
+        unexpected_capabilities: tuple[str, ...] = (),
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -37,6 +38,7 @@ class ProbeError(ValueError):
         self.exit_code = exit_code
         self.object_type = object_type
         self.unsafe_capabilities = unsafe_capabilities
+        self.unexpected_capabilities = unexpected_capabilities
 
 
 def _rclone_env(source: dict[str, str]) -> dict[str, str]:
@@ -98,12 +100,20 @@ def _validate_allowed_scope(allowed: dict[str, Any], bucket: str) -> tuple[tuple
             "B2 restore key has write/delete capabilities or other elevated access",
             unsafe_capabilities=tuple(sorted(unsafe)),
         )
+    unexpected = capability_set - _REQUIRED_CAPABILITIES
+    if unexpected:
+        raise ProbeError(
+            "unexpected_capabilities_present",
+            "B2 restore key must have exactly listFiles and readFiles capabilities",
+            unexpected_capabilities=tuple(sorted(unexpected)),
+        )
     name_prefix = allowed.get("namePrefix")
     target_prefix = "postgres/daily/"
-    if name_prefix is not None and (
-        not isinstance(name_prefix, str) or (name_prefix and not target_prefix.startswith(name_prefix))
-    ):
-        raise ProbeError("incompatible_name_prefix", "B2 restore key namePrefix does not permit postgres/daily/")
+    if name_prefix != target_prefix:
+        raise ProbeError(
+            "incompatible_name_prefix",
+            "B2 restore key must be restricted to the exact postgres/daily/ prefix",
+        )
     return tuple(sorted(capability_set)), name_prefix
 
 def probe_b2_readonly_key(source: dict[str, str]) -> dict[str, Any]:
@@ -204,6 +214,8 @@ def main() -> int:
             details.append(f"object_type={exc.object_type}")
         if exc.unsafe_capabilities:
             details.append(f"unsafe_capabilities={','.join(exc.unsafe_capabilities)}")
+        if exc.unexpected_capabilities:
+            details.append(f"unexpected_capabilities={','.join(exc.unexpected_capabilities)}")
         print("B2_RESTORE_KEY_READ_LIST_PROBE=FAIL " + " ".join(details))
         return 1
     except Exception as exc:

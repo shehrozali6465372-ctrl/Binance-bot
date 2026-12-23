@@ -104,7 +104,7 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
                 return SimpleNamespace(stdout=json.dumps(self.inventory))
             return SimpleNamespace(stdout="")
 
-        payload = self._authorization_payload(capabilities=["listFiles", "readFiles", "readBucketRetentions"])
+        payload = self._authorization_payload(capabilities=["listFiles", "readFiles"])
         with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)) as urlopen:
             with mock.patch.object(subprocess, "run", side_effect=fake_run):
                 result = probe_b2_restore_key.probe_b2_readonly_key(self.source)
@@ -115,7 +115,7 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(encoded).decode(), "restore-key-id-test:restore-key-secret-test")
         self.assertEqual(result["bucket_name"], self.source["B2_BUCKET_NAME"])
         self.assertEqual(result["name_prefix"], "postgres/daily/")
-        self.assertEqual(result["capabilities"], ("listFiles", "readBucketRetentions", "readFiles"))
+        self.assertEqual(result["capabilities"], ("listFiles", "readFiles"))
         self.assertEqual(result["archive"], self.inventory[0]["Name"])
         self.assertEqual(result["receipt"], self.inventory[1]["Name"])
         self.assertEqual(result["manifest"], self.inventory[2]["Name"])
@@ -180,11 +180,23 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
                             probe_b2_restore_key.probe_b2_readonly_key(self.source)
                         run.assert_not_called()
 
+    def test_probe_requires_exact_daily_prefix_and_exactly_two_capabilities(self):
+        for prefix, capabilities in (
+            (None, ["listFiles", "readFiles"]),
+            ("postgres/", ["listFiles", "readFiles"]),
+            ("postgres/daily/", ["listFiles", "readFiles", "readBucketEncryption"]),
+        ):
+            with self.subTest(prefix=prefix, capabilities=capabilities):
+                payload = self._authorization_payload(name_prefix=prefix, capabilities=capabilities)
+                allowed = payload["apiInfo"]["storageApi"]["allowed"]
+                with self.assertRaises(probe_b2_restore_key.ProbeError):
+                    probe_b2_restore_key._validate_allowed_scope(allowed, self.source["B2_BUCKET_NAME"])
+
     def test_probe_rejects_incompatible_file_name_prefix(self):
         payload = self._authorization_payload(name_prefix="other-prefix/")
         with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
             with mock.patch.object(subprocess, "run") as run:
-                with self.assertRaisesRegex(ValueError, "namePrefix does not permit postgres/daily"):
+                with self.assertRaisesRegex(ValueError, "exact postgres/daily/ prefix"):
                     probe_b2_restore_key.probe_b2_readonly_key(self.source)
                 run.assert_not_called()
 
