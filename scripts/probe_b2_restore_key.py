@@ -28,6 +28,7 @@ class ProbeError(ValueError):
         http_status: int | None = None,
         exit_code: int | None = None,
         object_type: str | None = None,
+        unsafe_capabilities: tuple[str, ...] = (),
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -35,6 +36,7 @@ class ProbeError(ValueError):
         self.http_status = http_status
         self.exit_code = exit_code
         self.object_type = object_type
+        self.unsafe_capabilities = unsafe_capabilities
 
 
 def _rclone_env(source: dict[str, str]) -> dict[str, str]:
@@ -91,7 +93,11 @@ def _validate_allowed_scope(allowed: dict[str, Any], bucket: str) -> tuple[tuple
         raise ProbeError("missing_required_capabilities", "B2 restore key requires listFiles and readFiles capabilities")
     unsafe = {item for item in capability_set if item.startswith(("write", "delete")) or item in _FORBIDDEN_CAPABILITIES}
     if unsafe:
-        raise ProbeError("elevated_capabilities_present", "B2 restore key has write/delete capabilities or other elevated access")
+        raise ProbeError(
+            "elevated_capabilities_present",
+            "B2 restore key has write/delete capabilities or other elevated access",
+            unsafe_capabilities=tuple(sorted(unsafe)),
+        )
     name_prefix = allowed.get("namePrefix")
     target_prefix = "postgres/daily/"
     if name_prefix is not None and (
@@ -196,6 +202,8 @@ def main() -> int:
             details.append(f"exit_code={exc.exit_code}")
         if exc.object_type:
             details.append(f"object_type={exc.object_type}")
+        if exc.unsafe_capabilities:
+            details.append(f"unsafe_capabilities={','.join(exc.unsafe_capabilities)}")
         print("B2_RESTORE_KEY_READ_LIST_PROBE=FAIL " + " ".join(details))
         return 1
     except Exception as exc:
