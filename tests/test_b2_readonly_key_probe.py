@@ -90,6 +90,9 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
         self.assertIn("if: github.ref == 'refs/heads/main'", workflow)
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertIn("persist-credentials: false", workflow)
+        self.assertIn('environment:\n      name: backup-restore', workflow)
+        self.assertIn('github.triggering_actor', workflow)
+        self.assertIn('Only the repository owner may dispatch the B2 verifier probe', workflow)
         self.assertIn("B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_READONLY_VERIFIER_KEY_ID }}", workflow)
         self.assertIn("B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_READONLY_VERIFIER_KEY }}", workflow)
         self.assertNotIn("secrets.B2_APPLICATION_KEY", workflow)
@@ -98,6 +101,8 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
     def test_receipt_reconciliation_uses_dedicated_verifier_and_stays_disabled_by_default(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/reconcile-b2-backup-receipts.yml").read_text()
         self.assertIn("vars.BACKUP_RECEIPT_RECONCILIATION_ENABLED == 'true'", workflow)
+        self.assertIn('environment:\n      name: backup-restore', workflow)
+        self.assertIn('github.triggering_actor', workflow)
         self.assertIn("secrets.B2_READONLY_VERIFIER_KEY_ID", workflow)
         self.assertIn("secrets.B2_READONLY_VERIFIER_KEY", workflow)
         self.assertNotIn("secrets.B2_RESTORE_APPLICATION_KEY_ID", workflow)
