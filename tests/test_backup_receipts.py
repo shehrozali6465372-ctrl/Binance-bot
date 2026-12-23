@@ -354,7 +354,7 @@ class BackupReceiptWorkflowContractTests(unittest.TestCase):
             self.assertIn('concurrency:', source)
             self.assertIn('cancel-in-progress: false', source)
 
-    def test_reconciliation_workflow_is_manual_read_only_and_uses_shared_verified_b2_key(self):
+    def test_reconciliation_workflow_uses_dedicated_read_list_only_restore_key(self):
         root = __import__('pathlib').Path(__file__).resolve().parents[1]
         source = (root / '.github' / 'workflows' / 'reconcile-b2-backup-receipts.yml').read_text()
         self.assertIn('workflow_dispatch:', source)
@@ -364,10 +364,10 @@ class BackupReceiptWorkflowContractTests(unittest.TestCase):
         self.assertIn('group: binance-production-db-backup', source)
         self.assertIn('cancel-in-progress: false', source)
         self.assertIn('contents: read', source)
-        self.assertIn('B2_RECEIPT_VERIFY_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}', source)
-        self.assertIn('B2_RECEIPT_VERIFY_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}', source)
-        self.assertNotIn('secrets.B2_RECEIPT_VERIFY_APPLICATION_KEY_ID', source)
-        self.assertNotIn('secrets.B2_RECEIPT_VERIFY_APPLICATION_KEY }}', source)
+        self.assertIn('B2_RECEIPT_VERIFY_APPLICATION_KEY_ID: ${{ secrets.B2_RESTORE_APPLICATION_KEY_ID }}', source)
+        self.assertIn('B2_RECEIPT_VERIFY_APPLICATION_KEY: ${{ secrets.B2_RESTORE_APPLICATION_KEY }}', source)
+        self.assertNotIn('B2_RECEIPT_VERIFY_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}', source)
+        self.assertNotIn('B2_RECEIPT_VERIFY_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}', source)
         self.assertIn('python scripts/reconcile_backup_receipts.py', source)
 
 class BackupReceiptFailClosedEdgeTests(unittest.TestCase):

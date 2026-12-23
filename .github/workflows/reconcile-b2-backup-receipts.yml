@@ -50,8 +50,9 @@ jobs:
         env:
           B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
           B2_PREFIX: postgres/daily
-          B2_RECEIPT_VERIFY_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
-          B2_RECEIPT_VERIFY_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          # Dedicated read/list-only key; never use the B2 upload writer for verification.
+          B2_RECEIPT_VERIFY_APPLICATION_KEY_ID: ${{ secrets.B2_RESTORE_APPLICATION_KEY_ID }}
+          B2_RECEIPT_VERIFY_APPLICATION_KEY: ${{ secrets.B2_RESTORE_APPLICATION_KEY }}
           BACKUP_MANIFEST_HMAC_KEY: ${{ secrets.BACKUP_MANIFEST_HMAC_KEY }}
           BACKUP_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.BACKUP_RECEIPT_HMAC_KEYRING_JSON }}
           BACKUP_RECEIPT_ACTIVE_KEY_ID: ${{ vars.BACKUP_RECEIPT_ACTIVE_KEY_ID }}
