@@ -21,9 +21,24 @@ jobs:
   reconcile:
     if: vars.BINANCE_BACKUP_ENABLED == 'true' && vars.BACKUP_RECEIPT_RECONCILIATION_ENABLED == 'true'
     name: Reconcile signed receipts against B2 object versions
+    environment:
+      name: backup-restore
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Enforce owner-only manual reconciliation dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_ACTOR,,}" != "${REPOSITORY_OWNER,,}" || "${TRIGGERING_ACTOR,,}" != "${REPOSITORY_OWNER,,}" ]]; then
+            echo "::error::Only the repository owner may dispatch B2 receipt reconciliation"
+            exit 2
+          fi
+
       - name: Restrict manual dispatch to default branch
         env:
           ACTUAL_REF: ${{ github.ref }}
