@@ -860,3 +860,12 @@ No production DB writes, migrations, B2 object/retention/Object Lock changes, cr
 - Work is currently on local branch `fix/postgres-restore-role-acceptance-20261223`, based on the latest main branch. The changes have not yet been committed, pushed, reviewed, or opened as a PR at this checkpoint.
 - Remaining blockers: (1) provision the separate B2 verifier application key with exactly `listFiles`,`readFiles`, bucket `binance-w2e-db-backups-2026`, exact prefix `postgres/daily/`; (2) provision the separate PG18 acceptance DSN secret for the isolated Neon database; (3) run hosted workflow against a selected encrypted backup and verify 54 tables, 10 sequences, 111 indexes, 609 constraints plus complete app role/ACL audit; (4) complete application login/CMS importer/worker acceptance; (5) configure separate receipt keyring and dedicated verifier credential, then prove receipt reconciliation in disabled/staging mode before any enablement. `BACKUP_RECEIPT_RECONCILIATION_ENABLED=false` remains unchanged.
 - No B2 keys or key secrets were printed, logged, or modified. No populated restore database was changed. No production database, deployment, publishing, CMS ingestion, or receipt reconciliation setting was changed.
+
+
+### 11.55 Follow-up secret separation and PR #267 merge (2026-12-23)
+
+- PR #267 was merged after all required hosted checks passed, including PostgreSQL 16 and PostgreSQL 18 integration acceptance, mocked Module 9 validation, Python layer 1 tests, mocked announcement/safety tests, and PostgreSQL security integration. Repository-policy `run-agent` remained skipped.
+- Merge commit: `dab6df4dd4b3c7782be4c539f5a7b9f3cdbdaf3e`.
+- Follow-up discovered that the new PG18 acceptance workflow still referenced the existing `B2_RESTORE_APPLICATION_KEY_ID` and `B2_RESTORE_APPLICATION_KEY` secrets. Those hold the previously probed key with `shareFiles`, so they must not be reused for the new strict verifier.
+- Follow-up branch `fix/separate-b2-verifier-secrets-20261223` changes the new PG18 workflow and the manual B2 probe workflow to source `B2_READONLY_VERIFIER_KEY_ID` and `B2_READONLY_VERIFIER_KEY` environment secrets while preserving the script's existing environment variable interface. Existing restore-key secrets are not overwritten.
+- These two new environment secrets are not configured yet. Do not dispatch the probe or restore workflow until the replacement B2 key has exactly `listFiles` and `readFiles`, is scoped to bucket `binance-w2e-db-backups-2026`, and has exact prefix `postgres/daily/`.
