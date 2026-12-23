@@ -1,0 +1,174 @@
+import base64
+import json
+import subprocess
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from scripts import probe_b2_restore_key
+
+
+class B2RestoreKeyProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.source = {
+            "PATH": "/usr/bin",
+            "B2_BUCKET_NAME": "binance-w2e-db-backups-2026",
+            "B2_RESTORE_APPLICATION_KEY_ID": "restore-key-id-test",
+            "B2_RESTORE_APPLICATION_KEY": "restore-key-secret-test",
+        }
+        self.inventory = [
+            {"Name": "binance_publisher_production-20261223T143145Z.dump.age", "Size": 1024, "IsDir": False},
+            {"Name": "binance_publisher_production-20261223T143145Z.dump.age.receipt.json", "Size": 512, "IsDir": False},
+            {"Name": "backup-rpo-manifest.json", "Size": 2048, "IsDir": False},
+        ]
+
+    def _authorization_payload(self, capabilities=None, bucket_name=None, name_prefix="postgres/daily/"):
+        return {
+            "apiInfo": {
+                "storageApi": {
+                    "allowed": {
+                        "buckets": [{"id": "bucket-id", "name": bucket_name or self.source["B2_BUCKET_NAME"]}],
+                        "capabilities": capabilities or ["listFiles", "readFiles"],
+                        "namePrefix": name_prefix,
+                    }
+                }
+            }
+        }
+
+    def _urlopen_context(self, payload):
+        response = mock.MagicMock()
+        response.read.return_value = json.dumps(payload).encode("utf-8")
+        context = mock.MagicMock()
+        context.__enter__.return_value = response
+        context.__exit__.return_value = False
+        return context
+
+    def test_workflow_is_manual_main_only_and_uses_only_restore_key(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/b2-readonly-key-probe.yml").read_text()
+        self.assertIn("on:\n  workflow_dispatch:", workflow)
+        self.assertNotIn("schedule:", workflow)
+        self.assertIn("if: github.ref == 'refs/heads/main'", workflow)
+        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn("persist-credentials: false", workflow)
+        self.assertIn("B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_RESTORE_APPLICATION_KEY_ID }}", workflow)
+        self.assertIn("B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_RESTORE_APPLICATION_KEY }}", workflow)
+        self.assertNotIn("secrets.B2_APPLICATION_KEY", workflow)
+        self.assertIn("python scripts/probe_b2_restore_key.py", workflow)
+
+    def test_probe_validates_authorized_bucket_scope_before_listing_and_reading(self):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            if command[1] == "lsjson":
+                return SimpleNamespace(stdout=json.dumps(self.inventory))
+            return SimpleNamespace(stdout="")
+
+        payload = self._authorization_payload(capabilities=["listFiles", "readFiles", "readBucketRetentions"])
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)) as urlopen:
+            with mock.patch.object(subprocess, "run", side_effect=fake_run):
+                result = probe_b2_restore_key.probe_b2_readonly_key(self.source)
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, probe_b2_restore_key._AUTHORIZE_URL)
+        encoded = request.get_header("Authorization").split(" ", 1)[1]
+        self.assertEqual(base64.b64decode(encoded).decode(), "restore-key-id-test:restore-key-secret-test")
+        self.assertEqual(result["bucket_name"], self.source["B2_BUCKET_NAME"])
+        self.assertEqual(result["name_prefix"], "postgres/daily/")
+        self.assertEqual(result["capabilities"], ("listFiles", "readBucketRetentions", "readFiles"))
+        self.assertEqual(result["archive"], self.inventory[0]["Name"])
+        self.assertEqual(result["receipt"], self.inventory[1]["Name"])
+        self.assertEqual(result["manifest"], self.inventory[2]["Name"])
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0][0][1], "lsjson")
+        self.assertIn("--b2-versions", calls[0][0])
+        self.assertEqual([call[0][1] for call in calls[1:]], ["cat", "cat"])
+        for _, kwargs in calls:
+            self.assertEqual(kwargs["env"]["RCLONE_CONFIG_B2_ACCOUNT"], "restore-key-id-test")
+            self.assertEqual(kwargs["env"]["RCLONE_CONFIG_B2_KEY"], "restore-key-secret-test")
+            self.assertNotIn("B2_APPLICATION_KEY", kwargs["env"])
+        self.assertTrue(all("copyto" not in call[0] and "delete" not in call[0] for call in calls))
+
+    def test_probe_rejects_any_write_or_delete_capability_before_b2_listing(self):
+        payload = self._authorization_payload(capabilities=["listFiles", "readFiles", "writeFiles"])
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with mock.patch.object(subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "write/delete capabilities"):
+                    probe_b2_restore_key.probe_b2_readonly_key(self.source)
+                run.assert_not_called()
+
+    def test_probe_rejects_bucket_scope_without_bucket_id(self):
+        payload = self._authorization_payload()
+        payload["apiInfo"]["storageApi"]["allowed"]["buckets"][0]["id"] = ""
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with mock.patch.object(subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "not restricted to the expected bucket"):
+                    probe_b2_restore_key.probe_b2_readonly_key(self.source)
+                run.assert_not_called()
+
+    def test_probe_rejects_a_key_not_restricted_to_the_expected_bucket(self):
+        payload = self._authorization_payload(bucket_name="another-bucket")
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with mock.patch.object(subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "not restricted to the expected bucket"):
+                    probe_b2_restore_key.probe_b2_readonly_key(self.source)
+                run.assert_not_called()
+
+    def test_probe_rejects_share_or_bucket_listing_capabilities(self):
+        for capability in ("shareFiles", "listAllBucketNames", "bypassGovernance"):
+            payload = self._authorization_payload(capabilities=["listFiles", "readFiles", capability])
+            with self.subTest(capability=capability):
+                with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+                    with mock.patch.object(subprocess, "run") as run:
+                        with self.assertRaisesRegex(ValueError, "write/delete capabilities or other elevated access"):
+                            probe_b2_restore_key.probe_b2_readonly_key(self.source)
+                        run.assert_not_called()
+
+    def test_probe_rejects_incompatible_file_name_prefix(self):
+        payload = self._authorization_payload(name_prefix="other-prefix/")
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with mock.patch.object(subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "namePrefix does not permit postgres/daily"):
+                    probe_b2_restore_key.probe_b2_readonly_key(self.source)
+                run.assert_not_called()
+
+    def test_probe_rejects_missing_list_or_read_capabilities(self):
+        payload = self._authorization_payload(capabilities=["readFiles"])
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with mock.patch.object(subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "listFiles and readFiles"):
+                    probe_b2_restore_key.probe_b2_readonly_key(self.source)
+                run.assert_not_called()
+
+    def test_probe_fails_closed_when_latest_archive_has_no_receipt(self):
+        inventory = [
+            {"Name": "binance_publisher_production-20261223T143145Z.dump.age", "Size": 1024, "IsDir": False},
+            {"Name": "backup-rpo-manifest.json", "Size": 2048, "IsDir": False},
+        ]
+        payload = self._authorization_payload()
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with mock.patch.object(subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(inventory))):
+                with self.assertRaisesRegex(ValueError, "latest backup receipt is missing"):
+                    probe_b2_restore_key.probe_b2_readonly_key(self.source)
+
+    def test_probe_requires_restore_credentials_and_bucket(self):
+        for key in ("B2_BUCKET_NAME", "B2_RESTORE_APPLICATION_KEY_ID", "B2_RESTORE_APPLICATION_KEY"):
+            source = dict(self.source)
+            source[key] = ""
+            with self.subTest(key=key):
+                with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen") as urlopen:
+                    with self.assertRaisesRegex(ValueError, "dedicated read/list-only B2 restore credentials"):
+                        probe_b2_restore_key.probe_b2_readonly_key(source)
+                    urlopen.assert_not_called()
+
+    def test_probe_rejects_invalid_inventory_json(self):
+        payload = self._authorization_payload()
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with mock.patch.object(subprocess, "run", return_value=SimpleNamespace(stdout="not-json")):
+                with self.assertRaisesRegex(ValueError, "inventory is invalid JSON"):
+                    probe_b2_restore_key.probe_b2_readonly_key(self.source)
+
+
+if __name__ == "__main__":
+    unittest.main()
