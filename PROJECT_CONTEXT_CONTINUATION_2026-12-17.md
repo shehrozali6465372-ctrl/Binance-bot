@@ -756,3 +756,9 @@ This section supersedes the earlier statements in Sections 11.38–11.40 that th
 - This is the documented GitHub resynchronization action: commit a change to the cron schedule so GitHub rebinds the scheduled workflow actor and reactivates a stopped schedule. It is a best-effort scheduler resync, not proof that missing native schedule events are fixed. Root cause remains unproven; high-load schedule drops remain a documented GitHub possibility. The workflow had reported `state=active`, and the associated actor had recent commit and manual-dispatch activity.
 - Post-merge Phase 1 Safety Tests run **51348031192** was triggered by the merge commit and remained **in_progress** at the time of this note. Native schedule recovery must be judged only after observing actual `event=schedule` runs on main at subsequent due slots and verifying the encrypted backup job/upload. Do not count manual dispatches as native schedule proof.
 - No Render deployment/configuration, DB role/DSN, B2 credential/object/retention/Object Lock, publishing, CMS ingestion, or media recovery changes were made. Render's watchdog continues as compensating recovery. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO** until sustained schedule cadence and all other documented gates pass.
+
+### 11.46 PR #259 post-merge safety CI completed (2026-12-23 13:49 UTC)
+
+- Post-merge Phase 1 Safety Tests run **51348031192** for merge commit `3f79e0dfe8e76c37c3d05a723a5d98a406b86af2` completed **SUCCESS** at **13:49:49Z**.
+- The merge-triggered post-merge CI is green. This validates the repository's Phase 1 safety suite on the merge commit; it does not validate native cron delivery. The next due native scheduled backup run must still appear with `event=schedule` and its encrypted off-site backup job/upload must succeed.
+- Current main remains `3f79e0dfe8e76c37c3d05a723a5d98a406b86af2`. No additional production action was taken.
