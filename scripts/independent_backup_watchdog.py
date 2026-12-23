@@ -141,6 +141,123 @@ def wait_for_hourly_backup_recovery(
     }
 
 
+FRESHNESS_RECOVERY_COMPLETION_WAIT_SECONDS = 90
+FRESHNESS_RECOVERY_POLL_INTERVAL_SECONDS = 5
+
+
+def _freshness_readonly_job_succeeded(run: dict[str, Any], token: str) -> bool:
+    """Require the read-only authenticated B2 verification job and its step."""
+    jobs_url = run.get("jobs_url")
+    if not isinstance(jobs_url, str) or not jobs_url.startswith("https://api.github.com/"):
+        return False
+    payload = _github_get(jobs_url, token)
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list):
+        return False
+    job = next(
+        (item for item in jobs if isinstance(item, dict) and item.get("name") == "Read-only authenticated B2 RPO verification"),
+        None,
+    )
+    if not job or job.get("conclusion") != "success":
+        return False
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return False
+    return any(
+        isinstance(step, dict)
+        and step.get("name") == "Verify authenticated encrypted backups without recovery side effects"
+        and step.get("conclusion") == "success"
+        for step in steps
+    )
+
+
+def wait_for_freshness_backup_recovery(
+    repository: str,
+    token: str,
+    api_url: str,
+    dispatch: dict[str, Any],
+    *,
+    timeout_seconds: int = FRESHNESS_RECOVERY_COMPLETION_WAIT_SECONDS,
+    poll_interval_seconds: int = FRESHNESS_RECOVERY_POLL_INTERVAL_SECONDS,
+) -> dict[str, Any]:
+    """Wait for the exact read-only freshness dispatch and verify its B2 job."""
+    if timeout_seconds <= 0 or poll_interval_seconds <= 0:
+        raise ValueError("freshness recovery wait and poll interval must be positive")
+    workflow_id = dispatch.get("workflow_id")
+    dispatched_at = dispatch.get("dispatched_at")
+    slot = dispatch.get("slot")
+    if (
+        not isinstance(workflow_id, int) or workflow_id <= 0
+        or not isinstance(dispatched_at, str) or not isinstance(slot, str)
+    ):
+        return {**dispatch, "state": "failed", "reason": "dispatched freshness recovery lacks verification identity"}
+    try:
+        dispatch_time = _timestamp(dispatched_at)
+    except (TypeError, ValueError):
+        return {**dispatch, "state": "failed", "reason": "dispatched freshness recovery timestamp is invalid"}
+    root = api_url.rstrip("/")
+    runs_url = (
+        f"{root}/repos/{repository}/actions/workflows/{workflow_id}/runs"
+        "?branch=main&event=workflow_dispatch&per_page=20"
+    )
+    expected_title = f"Backup freshness recovery [{slot}]"
+    deadline = time.monotonic() + timeout_seconds
+    latest_run: dict[str, Any] | None = None
+
+    while True:
+        try:
+            payload = _github_get(runs_url, token)
+            runs = payload.get("workflow_runs")
+            if not isinstance(runs, list) or any(not isinstance(item, dict) for item in runs):
+                raise ValueError("GitHub freshness run history response is invalid")
+            matching_runs = [
+                item for item in runs
+                if item.get("event") == "workflow_dispatch"
+                and item.get("display_title") == expected_title
+                and isinstance(item.get("created_at"), str)
+                and _timestamp(item["created_at"]) >= dispatch_time - timedelta(seconds=10)
+            ]
+            if matching_runs:
+                latest_run = max(matching_runs, key=lambda item: _timestamp(item["created_at"]))
+                status = latest_run.get("status")
+                if status == "completed":
+                    if latest_run.get("conclusion") == "success" and _freshness_readonly_job_succeeded(latest_run, token):
+                        return {
+                            **dispatch,
+                            "state": "recovered",
+                            "verified_current_run": True,
+                            "reason": "read-only authenticated B2 freshness job completed and was verified",
+                            "url": str(latest_run.get("html_url") or ""),
+                        }
+                    return {
+                        **dispatch,
+                        "state": "failed",
+                        "reason": "dispatched freshness workflow did not complete its read-only B2 verification job successfully",
+                        "url": str(latest_run.get("html_url") or ""),
+                    }
+                if status not in {"queued", "in_progress", "requested", "waiting", "pending"}:
+                    return {
+                        **dispatch,
+                        "state": "failed",
+                        "reason": f"dispatched freshness workflow reached unexpected status {status or 'unknown'}",
+                        "url": str(latest_run.get("html_url") or ""),
+                    }
+        except Exception as exc:
+            return {**dispatch, "state": "failed", "reason": f"freshness recovery completion verification failed ({type(exc).__name__})"}
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_interval_seconds, remaining))
+
+    return {
+        **dispatch,
+        "state": "failed",
+        "reason": f"dispatched freshness recovery did not reach verified completion within {timeout_seconds} seconds",
+        "url": str(latest_run.get("html_url") or "") if latest_run else "",
+    }
+
+
 def _safe_http_status(exc: Exception) -> int | None:
     """Expose only a bounded HTTP status for diagnosis; never log request URLs."""
     status = getattr(exc, "code", None)
@@ -586,13 +703,29 @@ def main() -> int:
         except Exception as exc:
             freshness_recovery = {"state": "dispatch_failed", "reason": f"freshness recovery check failed ({type(exc).__name__})"}
         freshness_state = str(freshness_recovery.get("state", "unknown"))
+        if (
+            freshness_state in {"dispatched", "pending"}
+            and isinstance(freshness_recovery.get("workflow_id"), int)
+            and isinstance(freshness_recovery.get("dispatched_at"), str)
+            and isinstance(freshness_recovery.get("slot"), str)
+        ):
+            freshness_recovery = wait_for_freshness_backup_recovery(
+                repository, token, api_url, freshness_recovery,
+            )
+            freshness_state = str(freshness_recovery.get("state", "unknown"))
         print(
             f"BACKUP_FRESHNESS_RECOVERY={freshness_state.upper()} "
             f"slot={freshness_recovery.get('slot', '')} reason={freshness_recovery.get('reason', '')}"
         )
         freshness_result = next((item for item in results if item["workflow"] == "monitor-database-backup-freshness.yml"), None)
         if freshness_result and freshness_state == "recovered":
-            if freshness_result.get("latest_run_healthy", False):
+            if freshness_recovery.get("verified_current_run", False):
+                freshness_result.update(
+                    healthy=True,
+                    latest_run_healthy=True,
+                    reason=freshness_recovery.get("reason", "verified current read-only freshness run"),
+                )
+            elif freshness_result.get("latest_run_healthy", False):
                 # A recovery for an older slot cannot override a stale latest
                 # monitor run; only clear slot-coverage alerts when the latest
                 # monitor execution itself remains inside its freshness SLO.
