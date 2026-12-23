@@ -95,7 +95,11 @@ def audit_bucket(key_id: str, key_secret: str, bucket_name: str) -> dict:
     if not isinstance(capabilities, list) or "listBuckets" not in capabilities:
         raise ValueError("B2 application key lacks listBuckets capability")
     if "readBucketRetentions" not in capabilities:
-        raise ValueError("B2 application key lacks readBucketRetentions capability")
+        safe_capabilities = sorted(item for item in capabilities if isinstance(item, str))
+        raise ValueError(
+            "B2 application key lacks readBucketRetentions capability; "
+            f"effective_capabilities={safe_capabilities}"
+        )
     payload = _list_bucket(auth, bucket_name)
     buckets = payload.get("buckets")
     if not isinstance(buckets, list):

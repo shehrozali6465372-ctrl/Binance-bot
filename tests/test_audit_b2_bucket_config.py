@@ -34,7 +34,7 @@ class B2BucketAuditTests(unittest.TestCase):
 
     def test_fails_closed_when_key_cannot_read_bucket_retention(self):
         with patch("scripts.audit_b2_bucket_config._authorize", return_value={"accountId": "acct", "apiUrl": "https://api.example", "authorizationToken": "token", "capabilities": ["listBuckets"]}), patch("scripts.audit_b2_bucket_config._list_bucket", return_value={"buckets": [{"bucketName": "b", "fileLockConfiguration": {"isClientAuthorizedToRead": False, "value": None}, "lifecycleRules": []}]}):
-            with self.assertRaisesRegex(ValueError, "readBucketRetentions"):
+            with self.assertRaisesRegex(ValueError, r"readBucketRetentions.*effective_capabilities=.*listBuckets"):
                 audit_bucket("id", "secret", "b")
 
     def test_rejects_missing_or_duplicate_bucket(self):
