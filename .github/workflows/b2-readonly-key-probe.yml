@@ -14,8 +14,22 @@ jobs:
   probe:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment:
+      name: backup-restore
     timeout-minutes: 10
     steps:
+      - name: Enforce owner-only manual probe dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_ACTOR,,}" != "${REPOSITORY_OWNER,,}" || "${TRIGGERING_ACTOR,,}" != "${REPOSITORY_OWNER,,}" ]]; then
+            echo "::error::Only the repository owner may dispatch the B2 verifier probe"
+            exit 2
+          fi
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
