@@ -1374,6 +1374,19 @@ class RenderWatchdogLatestStateRegressionTests(unittest.TestCase):
         self.assertEqual(result["failed_count"], 1)
         self.assertEqual(result["alert_count"], 1)
 
+    def test_latest_pending_watchdog_state_is_incomplete_not_healthy_even_at_same_timestamp(self):
+        from scripts.check_backup_workflow_health import summarize_render_backup_watchdog_logs
+
+        logs = [
+            {"timestamp": "2026-12-23T13:00:00Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=PASS workflow=daily-database-backup.yml"},
+            {"timestamp": "2026-12-23T13:00:00Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=PENDING workflow=hourly-database-backup.yml reason=backup still running"},
+            {"timestamp": "2026-12-23T13:00:00Z", "message": "INDEPENDENT_BACKUP_WATCHDOG=HEALTHY"},
+        ]
+        result = summarize_render_backup_watchdog_logs(logs)
+        self.assertFalse(result["healthy"])
+        self.assertEqual(result["status"], "INCOMPLETE")
+        self.assertEqual(result["pending_count"], 1)
+
     def test_newer_incomplete_watchdog_invocation_fails_closed(self):
         from scripts.check_backup_workflow_health import summarize_render_backup_watchdog_logs
 

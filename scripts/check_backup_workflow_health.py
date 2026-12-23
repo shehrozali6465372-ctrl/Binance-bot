@@ -997,6 +997,7 @@ def summarize_render_backup_watchdog_logs(logs: list[dict[str, Any]]) -> dict[st
     """Evaluate the newest complete watchdog result; retain older alerts as diagnostics."""
     failed = 0
     alert_count = 0
+    pending_count = 0
     pass_count = 0
     status_records: list[tuple[datetime, str]] = []
     untimestamped_status_count = 0
@@ -1008,12 +1009,14 @@ def summarize_render_backup_watchdog_logs(logs: list[dict[str, Any]]) -> dict[st
         if marker not in message:
             continue
         status = message.split(marker, 1)[1].split(None, 1)[0].strip()
-        if status not in {"FAILED", "ALERT", "PASS", "HEALTHY"}:
+        if status not in {"FAILED", "ALERT", "PENDING", "PASS", "HEALTHY"}:
             continue
         if status == "FAILED":
             failed += 1
         elif status == "ALERT":
             alert_count += 1
+        elif status == "PENDING":
+            pending_count += 1
         elif status == "PASS":
             pass_count += 1
         timestamp_value = entry.get("timestamp")
@@ -1030,9 +1033,17 @@ def summarize_render_backup_watchdog_logs(logs: list[dict[str, Any]]) -> dict[st
     ]
     latest_status_at = max((item[0] for item in status_records), default=None)
     latest_terminal_at = max((item[0] for item in terminal_records), default=None)
+    latest_alert_or_pending_at = max(
+        (timestamp for timestamp, value in status_records if value in {"ALERT", "PENDING"}),
+        default=None,
+    )
     if not status_records or not terminal_records:
         status = "NO_EVIDENCE" if not status_records else "INCOMPLETE"
-    elif untimestamped_status_count or latest_status_at > latest_terminal_at:
+    elif (
+        untimestamped_status_count
+        or latest_status_at > latest_terminal_at
+        or (latest_alert_or_pending_at is not None and latest_alert_or_pending_at >= latest_terminal_at)
+    ):
         # A newer partial invocation without its terminal result is not a PASS.
         status = "INCOMPLETE"
     else:
@@ -1050,6 +1061,7 @@ def summarize_render_backup_watchdog_logs(logs: list[dict[str, Any]]) -> dict[st
         "healthy": status == "HEALTHY",
         "failed_count": failed,
         "alert_count": alert_count,
+        "pending_count": pending_count,
         "pass_count": pass_count,
         "latest_status_at": latest_status_at.isoformat() if latest_status_at else None,
         "latest_terminal_at": latest_terminal_at.isoformat() if latest_terminal_at else None,

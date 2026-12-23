@@ -14,6 +14,8 @@ import sys
 REPOSITORY = "shehrozali6465372-ctrl/Binance-bot"
 MEDIA_MONITOR_TIMEOUT_SECONDS = 90
 BACKUP_WATCHDOG_TIMEOUT_SECONDS = 240
+# The child watchdog uses EX_TEMPFAIL (75) for a verified in-flight/pending state.
+BACKUP_WATCHDOG_PENDING_EXIT_CODE = 75
 BASE_CHILD_ENV_KEYS = ("PATH", "PYTHONPATH", "TMPDIR", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE")
 MEDIA_CHILD_ENV_KEYS = (
     "POSTGRES_DSN", "POSTGRES_ALLOWED_HOST", "POSTGRES_ALLOWED_DATABASE",
@@ -84,9 +86,12 @@ def main() -> int:
             label="backup_watchdog",
         )
 
-    if media_status != 0 or backup_status != 0:
+    if media_status != 0 or backup_status not in {0, BACKUP_WATCHDOG_PENDING_EXIT_CODE}:
         print("RENDER_BACKUP_MONITOR=FAILED media_monitor=" + str(media_status) + " backup_watchdog=" + str(backup_status))
         return 1
+    if backup_status == BACKUP_WATCHDOG_PENDING_EXIT_CODE:
+        print("RENDER_BACKUP_MONITOR=PENDING media_monitor=0 backup_watchdog=75 recovery_disabled=true")
+        return 0
     print("RENDER_BACKUP_MONITOR=HEALTHY recovery_disabled=true")
     return 0
 
