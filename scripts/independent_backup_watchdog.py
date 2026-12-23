@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -50,6 +51,94 @@ except ModuleNotFoundError:
 # slots before this baseline remain in the audit trail but do not keep the
 # repaired watchdog permanently unhealthy.
 WATCHDOG_ENFORCEMENT_START_UTC = datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)
+HOURLY_RECOVERY_COMPLETION_WAIT_SECONDS = 90
+HOURLY_RECOVERY_POLL_INTERVAL_SECONDS = 5
+
+
+def wait_for_hourly_backup_recovery(
+    repository: str,
+    token: str,
+    api_url: str,
+    dispatch: dict[str, Any],
+    *,
+    timeout_seconds: int = HOURLY_RECOVERY_COMPLETION_WAIT_SECONDS,
+    poll_interval_seconds: int = HOURLY_RECOVERY_POLL_INTERVAL_SECONDS,
+) -> dict[str, Any]:
+    """Wait briefly for the exact dispatched backup job to finish and verify.
+
+    GitHub's dispatch endpoint returns before the workflow completes. Without
+    this bounded read-only verification, Render exits non-zero while a valid
+    recovery is still running, then only discovers success on its next cron.
+    This function never dispatches or retries a backup.
+    """
+    if timeout_seconds <= 0 or poll_interval_seconds <= 0:
+        raise ValueError("hourly recovery wait and poll interval must be positive")
+    workflow_id = dispatch.get("workflow_id")
+    dispatched_at = dispatch.get("dispatched_at")
+    if not isinstance(workflow_id, int) or workflow_id <= 0 or not isinstance(dispatched_at, str):
+        return {**dispatch, "state": "failed", "reason": "dispatched hourly recovery lacks verification identity"}
+    try:
+        dispatch_time = _timestamp(dispatched_at)
+    except (TypeError, ValueError):
+        return {**dispatch, "state": "failed", "reason": "dispatched hourly recovery timestamp is invalid"}
+    root = api_url.rstrip("/")
+    runs_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/runs?branch=main&per_page=20"
+    deadline = time.monotonic() + timeout_seconds
+    latest_run: dict[str, Any] | None = None
+
+    while True:
+        try:
+            payload = _github_get(runs_url, token)
+            runs = payload.get("workflow_runs")
+            if not isinstance(runs, list) or any(not isinstance(item, dict) for item in runs):
+                raise ValueError("GitHub hourly backup run history response is invalid")
+            matching_runs = [
+                item for item in runs
+                if item.get("event") == "workflow_dispatch"
+                and isinstance(item.get("created_at"), str)
+                and _timestamp(item["created_at"]) >= dispatch_time - timedelta(seconds=10)
+            ]
+            if matching_runs:
+                latest_run = max(matching_runs, key=lambda item: _timestamp(item["created_at"]))
+                status = latest_run.get("status")
+                if status == "completed":
+                    if latest_run.get("conclusion") == "success" and _hourly_backup_job_succeeded(latest_run, token):
+                        return {
+                            **dispatch,
+                            "state": "recovered",
+                            "reason": "dispatched encrypted backup job completed and was verified",
+                            "url": str(latest_run.get("html_url") or ""),
+                        }
+                    return {
+                        **dispatch,
+                        "state": "failed",
+                        "reason": "dispatched hourly recovery did not complete the encrypted backup job successfully",
+                        "url": str(latest_run.get("html_url") or ""),
+                    }
+                if status not in {"queued", "in_progress", "requested", "waiting", "pending"}:
+                    return {
+                        **dispatch,
+                        "state": "failed",
+                        "reason": f"dispatched hourly recovery reached unexpected status {status or 'unknown'}",
+                        "url": str(latest_run.get("html_url") or ""),
+                    }
+        except Exception as exc:
+            return {**dispatch, "state": "failed", "reason": f"hourly recovery completion verification failed ({type(exc).__name__})"}
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_interval_seconds, remaining))
+
+    return {
+        **dispatch,
+        "state": "failed",
+        "reason": (
+            "dispatched hourly recovery did not reach verified completion "
+            f"within {timeout_seconds} seconds"
+        ),
+        "url": str(latest_run.get("html_url") or "") if latest_run else "",
+    }
 
 
 def _safe_http_status(exc: Exception) -> int | None:
@@ -427,6 +516,15 @@ def main() -> int:
     except Exception as exc:
         recovery = {"state": "dispatch_failed", "reason": f"hourly recovery check failed ({type(exc).__name__})"}
     recovery_state = str(recovery.get("state", "unknown"))
+    if (
+        recovery_state in {"dispatched", "pending"}
+        and isinstance(recovery.get("workflow_id"), int)
+        and isinstance(recovery.get("dispatched_at"), str)
+    ):
+        recovery = wait_for_hourly_backup_recovery(
+            repository, token, api_url, recovery,
+        )
+        recovery_state = str(recovery.get("state", "unknown"))
     print(
         f"BACKUP_HOURLY_RECOVERY={recovery_state.upper()} "
         f"slot={recovery.get('slot', '')} next_slot={recovery.get('next_slot', '')} "
