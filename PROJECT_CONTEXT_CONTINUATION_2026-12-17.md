@@ -566,3 +566,12 @@ This entry records the approved governance adjustment. It supersedes the indepen
 - Receipt reconciliation remains disabled. Do not enable it until capability gap is resolved and a successful audit/reconciliation evidence chain is obtained.
 - PR #244 is now based on current main content, documentation-only, and retains the prior chronological evidence without replaying already-merged code changes.
 - Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Publishing, CMS ingestion and media recovery remain disabled.
+
+## 2026-12-23 continuation — B2 key verification and log secrecy
+
+- PR #249 was merged normally (no admin bypass) as `0f5c11c3aad62b3f1f003dbba6a1ff565e7c6ca7` after rebasing on current `main` and passing required checks. Focused local B2 audit tests passed 5/5.
+- User confirmed the Backblaze Master Application Key has `readBucketRetentions` enabled and updated GitHub repository secrets `B2_APPLICATION_KEY_ID` / `B2_APPLICATION_KEY` with the matching pair.
+- Read-only manual B2 bucket audit run `51221510419` passed on `main` (`2026-12-23T01:46:12Z`). It authenticated and read bucket lifecycle and Object Lock configuration. Bucket `binance-w2e-db-backups-2026` is private (`allPrivate`); Object Lock is disabled with no default retention; daily prefix lifecycle hides after 14 days and deletes 1 day after hiding.
+- **User's explicit security requirement:** B2 Master Application Key ID and secret must never be printed or logged anywhere. This includes workflow logs, Python diagnostics, exceptions, debug output, shell tracing, tests, and tool output. Only non-secret capability names and status may be emitted. Maintain regression tests for leakage prevention. Previous audit logs masked both credential fields; no key value was exposed.
+- No B2 settings, objects, keys, permissions, restore credentials, production database, Render deployment, publishing, or CMS ingestion were changed by the audit.
+- Production status remains **NO-GO**. Continue the 22 December backup reliability plan; do not treat a successful bucket read as proof of Object Lock protection or full backup reliability.
