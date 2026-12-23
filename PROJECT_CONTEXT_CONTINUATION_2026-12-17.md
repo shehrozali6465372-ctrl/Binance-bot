@@ -409,3 +409,12 @@ This entry records the approved governance adjustment. It supersedes the indepen
 - PR #247 was rebased onto the new main and pushed as `eb4410d70fe57ef61db26fd70b0dd7d681dae32a`; it is now ready for review. Fresh hosted checks were queued/in progress at this checkpoint. No B2 key values, B2 configuration, production data, or reconciliation flags were changed.
 - The owner-selected B2 key remains broader than read-only at the credential level; the audit/reconciliation workflows use read/list API operations only. Live runner verification remains pending.
 - Production readiness remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Publishing, CMS ingestion, and media recovery remain disabled.
+
+
+### 11.16 Live B2 bucket audit after PR #247 merge: capability blocker verified (2026-12-23)
+
+- PR #247 was squash-merged into `main` at `eb4de5ed0d7b09d910ed041f72f6be1c04e23f40` after all four current PR checks passed. The workflow change now uses the existing `B2_APPLICATION_KEY_ID` / `B2_APPLICATION_KEY` secrets.
+- The default-branch manual read-only bucket audit was dispatched as GitHub Actions run **51211657558**. The workflow successfully loaded the configured repository secrets (values remained masked) and reached the B2 API, but failed closed with `B2_BUCKET_CONFIGURATION_AUDIT=UNVERIFIED reason=B2 application key lacks readBucketRetentions capability`. This is direct live evidence that the existing key, as currently effective in GitHub Actions, cannot perform the full lifecycle/retention/Object Lock audit.
+- No key values, capabilities, B2 objects, lifecycle settings, Object Lock settings, secrets, or repository variables were changed. Do not retry by changing or widening the key without a separate owner-approved credential change. Do not claim the bucket retention/Object Lock audit passed.
+- PR #247's code path is on `main`, but live audit acceptance remains blocked by missing `readBucketRetentions`. Receipt reconciliation remains gated off; do not set `BACKUP_RECEIPT_RECONCILIATION_ENABLED=true` as part of this continuation.
+- Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Publishing, CMS ingestion, and media recovery remain disabled.
