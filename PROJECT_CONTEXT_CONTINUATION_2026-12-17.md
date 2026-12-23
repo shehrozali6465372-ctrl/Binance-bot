@@ -611,3 +611,21 @@ This entry records the approved governance adjustment. It supersedes the indepen
 - The Render monitor's configured source host `ep-aged-breeze-bi2hrvmm.c-5.ap-southeast-1.aws.neon.tech` still does not match any endpoint in the currently connected Neon project inventory. This remains an unresolved endpoint/account mapping issue; do not infer that the Render DSN is wrong or change it without owner confirmation and authoritative mapping evidence.
 - No role membership, Neon database, branch, endpoint, credential, or privilege was modified. Production remains **NO-GO**.
 
+### 11.32 Neon managed-role semantics correction and least-privilege verification (2026-12-23)
+
+This entry supersedes the security-blocker conclusion in Section 11.31. It is based on Neon documentation updated 2026-12-22 and fresh read-only SQL verification on the publisher production database. No database role, membership, credential, or privilege was changed.
+
+- Official Neon documentation explicitly states that project-owner roles receive `neon_superuser` membership from Neon with grantor `cloud_admin`; customer roles do not have the ADMIN option on `neon_superuser`, and `REVOKE neon_superuser FROM <role>` therefore fails with SQLSTATE 42501. This is documented managed-platform behavior, not a customer-removable unauthorized grant. Reference: https://neon.com/docs/manage/roles
+- Neon further documents PostgreSQL 16+ automatic creator membership: when a `neon_superuser` role creates another role using SQL, PostgreSQL records the creator's membership in the created role with `ADMIN=true, INHERIT=false, SET=false`, with `cloud_admin` as grantor. The creator cannot revoke or change this platform-generated grant. This membership adds no privileges beyond those the creator already has. Reference: https://neon.com/docs/manage/database-access
+- Fresh read-only query against project `withered-cherry-74978567`, branch `br-dry-sun-azrjwevu`, database `binance_publisher_production`, PostgreSQL 16.16 reconfirmed:
+  - `binance_publisher_owner -> neon_superuser`: grantor `cloud_admin`, ADMIN=false, INHERIT=true, SET=true. This is the Neon-managed owner baseline.
+  - `binance_publisher_owner -> binance_publisher_migrator`: grantor `cloud_admin`, ADMIN=true, INHERIT=false, SET=false. This matches the documented PostgreSQL 16 creator-membership behavior; it does not make the owner inherit or SET ROLE to migrator.
+  - `binance_publisher_migration_login -> binance_publisher_migrator`: grantor `binance_publisher_owner`, ADMIN=false, INHERIT=false, SET=true. This is the intended explicit migration-login path.
+- Role attribute verification:
+  - `binance_publisher_app`: LOGIN=true; SUPERUSER=false; CREATEDB=false; CREATEROLE=false; REPLICATION=false; BYPASSRLS=false.
+  - `binance_publisher_migration_login`: LOGIN=true; SUPERUSER=false; CREATEDB=false; CREATEROLE=false; REPLICATION=false; BYPASSRLS=false; INHERIT=false.
+  - `binance_publisher_migrator`: LOGIN=false; SUPERUSER=false; CREATEDB=false; CREATEROLE=false; REPLICATION=false; BYPASSRLS=false.
+  - `binance_publisher_owner`: Neon-managed administrative owner role; its effective elevated attributes are expected from its `neon_superuser` membership and must not be used as the application runtime identity.
+- Correct disposition: close the alleged `neon_superuser` revoke blocker as **documented Neon-managed behavior**. Do not ask a Neon admin to revoke it; do not attempt to delete/recreate the owner or migrator roles; do not change role memberships as a workaround. Keep the application runtime on `binance_publisher_app` and migrations on the existing `binance_publisher_migration_login -> binance_publisher_migrator` path. Continue to verify the actual Render runtime principal without exposing connection strings or secrets.
+- This correction does **not** certify all application grants, object ownership/ACLs, Render endpoint mapping, backup/restore, PITR, RPO continuity, or production readiness. Those remain separate acceptance gates. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**; publishing, CMS ingestion, and media recovery remain disabled.
+
