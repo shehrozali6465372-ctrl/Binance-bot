@@ -211,6 +211,10 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
         self.assertNotIn('secrets.BACKUP_RESTORE_POSTGRES_DSN }}', workflow)
         self.assertIn('psycopg[binary]>=3.2,<4', workflow)
         self.assertIn('python scripts/probe_b2_restore_key.py', workflow)
+        self.assertIn('secrets.B2_READONLY_VERIFIER_KEY_ID', workflow)
+        self.assertIn('secrets.B2_READONLY_VERIFIER_KEY', workflow)
+        self.assertNotIn('secrets.B2_RESTORE_APPLICATION_KEY_ID', workflow)
+        self.assertNotIn('secrets.B2_RESTORE_APPLICATION_KEY }}', workflow)
         self.assertLess(workflow.index('python scripts/probe_b2_restore_key.py'), workflow.index('python scripts/restore_postgres_from_b2.py'))
 
     def test_scheduled_backup_never_receives_private_age_identity(self):
