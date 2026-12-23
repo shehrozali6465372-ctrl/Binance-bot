@@ -3,7 +3,7 @@ run-name: Hourly encrypted PostgreSQL backup
 
 on:
   schedule:
-    - cron: "7,37 * * * *"
+    - cron: "37,7 * * * *"
   workflow_dispatch:
 
 permissions:

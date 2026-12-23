@@ -19,7 +19,7 @@ class HourlyBackupRpoTests(unittest.TestCase):
 
     def test_hourly_backup_workflow_uses_unique_timestamped_archives_and_bypasses_daily_marker(self):
         workflow = Path(".github/workflows/hourly-database-backup.yml").read_text()
-        self.assertIn('cron: "7,37 * * * *"', workflow)
+        self.assertIn('cron: "37,7 * * * *"', workflow)
         self.assertIn('BACKUP_RECOVERY_DISPATCH: "true"', workflow)
         self.assertIn("python scripts/backup_postgres_to_b2.py", workflow)
         self.assertIn("secrets.BACKUP_POSTGRES_DSN", workflow)
