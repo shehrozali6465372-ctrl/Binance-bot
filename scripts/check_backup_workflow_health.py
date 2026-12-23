@@ -347,18 +347,25 @@ def recover_missed_freshness_slot(
     valid_runs = [item for item in all_runs if isinstance(item.get("created_at"), str)]
     max_age = timedelta(hours=WORKFLOWS["monitor-database-backup-freshness.yml"])
     in_flight_states = {"queued", "in_progress", "requested", "waiting", "pending"}
+    recovery_title = f"Backup freshness recovery [{slot_text}]"
 
     latest = max(valid_runs, key=lambda item: _timestamp(item["created_at"])) if valid_runs else None
     if latest is not None:
         latest_age = max(timedelta(0), current - _timestamp(latest["created_at"]))
         latest_status = latest.get("status")
         if latest_status in in_flight_states and latest_age <= max_age:
-            return {
+            result = {
                 "state": "pending",
                 "slot": slot_text,
                 "reason": "the latest freshness monitor run is already in flight",
                 "url": str(latest.get("html_url") or ""),
             }
+            if latest.get("event") == "workflow_dispatch" and latest.get("display_title") == recovery_title:
+                result.update(
+                    workflow_id=workflow_id_value,
+                    dispatched_at=str(latest["created_at"]),
+                )
+            return result
         if (
             latest_status == "completed"
             and latest.get("conclusion") == "success"
@@ -382,7 +389,6 @@ def recover_missed_freshness_slot(
     # An old successful recovery must not mask a stale latest monitor run.
     # Keep exact-slot identity for deduplication, but accept an existing run
     # only while it is inside the one-hour health window.
-    recovery_title = f"Backup freshness recovery [{slot_text}]"
     eligible_recoveries = [
         item for item in recovery_runs
         if isinstance(item.get("created_at"), str)
@@ -420,15 +426,21 @@ def recover_missed_freshness_slot(
             state = "pending"
         else:
             state = "failed"
-        return {
+        result = {
             "state": state,
             "slot": slot_text,
             "reason": f"recovery run {status}/{existing.get('conclusion') or 'in-flight'}",
             "url": str(existing.get("html_url") or ""),
         }
+        if state == "pending" and existing.get("event") == "workflow_dispatch" and existing.get("display_title") == recovery_title:
+            result.update(
+                workflow_id=workflow_id_value,
+                dispatched_at=str(existing["created_at"]),
+            )
+        return result
 
     dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
-    payload = {"ref": "main", "inputs": {"expected_slot_utc": slot_text}}
+    payload = {"ref": "main", "inputs": {"expected_slot_utc": slot_text, "read_only_check": True}}
     try:
         _github_post(dispatch_url, token, payload)
     except Exception as exc:
@@ -436,6 +448,8 @@ def recover_missed_freshness_slot(
     return {
         "state": "dispatched",
         "slot": slot_text,
+        "workflow_id": workflow_id_value,
+        "dispatched_at": current.isoformat(),
         "reason": "latest freshness monitor run is stale or failed; read-only freshness check dispatched",
     }
 
