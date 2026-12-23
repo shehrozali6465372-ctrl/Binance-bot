@@ -281,6 +281,20 @@ class BackupFreshnessCredentialIsolationTests(unittest.TestCase):
 
 
 class BackupFreshnessWorkflowTests(unittest.TestCase):
+    def test_manual_read_only_rpo_check_uses_job_scoped_read_permissions(self):
+        workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
+        self.assertIn("read_only_check:", workflow)
+        self.assertIn("type: boolean", workflow)
+        self.assertIn("default: false", workflow)
+        self.assertIn("verify-offsite-backup-readonly:", workflow)
+        readonly_job = workflow.split("  verify-offsite-backup-readonly:", 1)[1]
+        self.assertIn("permissions:\n      contents: read", readonly_job)
+        self.assertNotIn("actions: write", readonly_job)
+        self.assertIn("python scripts/check_backup_freshness.py", readonly_job)
+        self.assertNotIn("recover_hourly_backup_if_stale.py", readonly_job)
+        self.assertNotIn("GITHUB_TOKEN:", readonly_job)
+        self.assertNotIn("GITHUB_API_URL:", readonly_job)
+
     def test_monitor_is_read_only_by_default_and_owner_gated_for_dispatch(self):
         workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
         self.assertIn('cron: "*/15 * * * *"', workflow)

@@ -72,6 +72,12 @@ class HourlyBackupRecoveryStepTests(unittest.TestCase):
             workflow.index("python scripts/check_backup_freshness.py"),
         )
 
+    def test_manual_read_only_rpo_mode_skips_entire_recovery_job(self):
+        workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
+        self.assertIn("if: github.event_name != 'workflow_dispatch' || inputs.read_only_check != true", workflow)
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.read_only_check == true", workflow)
+        self.assertIn("verify-offsite-backup-readonly:", workflow)
+
     def test_script_entrypoint_runs_from_repository_root(self):
         root = Path(__file__).resolve().parents[1]
         env = dict(os.environ, BACKUP_AUTO_RECOVERY_ENABLED="false")
