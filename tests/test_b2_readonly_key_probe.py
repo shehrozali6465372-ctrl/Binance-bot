@@ -95,6 +95,14 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
         self.assertNotIn("secrets.B2_APPLICATION_KEY", workflow)
         self.assertIn("python scripts/probe_b2_restore_key.py", workflow)
 
+    def test_receipt_reconciliation_uses_dedicated_verifier_and_stays_disabled_by_default(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/reconcile-b2-backup-receipts.yml").read_text()
+        self.assertIn("vars.BACKUP_RECEIPT_RECONCILIATION_ENABLED == 'true'", workflow)
+        self.assertIn("secrets.B2_READONLY_VERIFIER_KEY_ID", workflow)
+        self.assertIn("secrets.B2_READONLY_VERIFIER_KEY", workflow)
+        self.assertNotIn("secrets.B2_RESTORE_APPLICATION_KEY_ID", workflow)
+        self.assertNotIn("secrets.B2_RESTORE_APPLICATION_KEY }}", workflow)
+
     def test_probe_validates_authorized_bucket_scope_before_listing_and_reading(self):
         calls = []
 
