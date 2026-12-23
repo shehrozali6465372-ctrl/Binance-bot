@@ -45,6 +45,27 @@ class RenderIndependentBackupMonitorTests(unittest.TestCase):
         self.assertIn("recover_media_upload_tickets.py", run.call_args_list[0].args[0][1])
         self.assertIn("independent_backup_watchdog.py", run.call_args_list[1].args[0][1])
 
+    def test_pending_backup_watchdog_is_reported_as_pending_not_monitor_failure(self):
+        import contextlib
+        import io
+        env = self.valid_env()
+        output = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch(
+            "scripts.run_render_backup_monitor.subprocess.run",
+            side_effect=[SimpleNamespace(returncode=0), SimpleNamespace(returncode=75)],
+        ), contextlib.redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertIn("RENDER_BACKUP_MONITOR=PENDING", output.getvalue())
+        self.assertNotIn("RENDER_BACKUP_MONITOR=HEALTHY", output.getvalue())
+
+    def test_pending_backup_watchdog_does_not_mask_media_monitor_failure(self):
+        env = self.valid_env()
+        with patch.dict(os.environ, env, clear=True), patch(
+            "scripts.run_render_backup_monitor.subprocess.run",
+            side_effect=[SimpleNamespace(returncode=1), SimpleNamespace(returncode=75)],
+        ):
+            self.assertEqual(main(), 1)
+
     def test_returns_failure_if_either_monitor_fails(self):
         env = self.valid_env()
         with patch.dict(os.environ, env, clear=True):
