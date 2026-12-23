@@ -663,3 +663,14 @@ This entry supersedes the security-blocker conclusion in Section 11.31. It is ba
 - PR **#254** remains OPEN / DRAFT / UNMERGED with the latest continuation document update. Its hosted checks were queued/in progress after the latest push.
 - The latest 12:50 Render run was healthy, but it only observed the already-completed freshness run; it is not a live test of the new bounded wait. A real Render validation must occur only after separately authorized deployment, then must exercise a dispatch that remains in flight long enough to prove the monitor waits and exits success after the required job/step verification.
 - Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Historical native scheduler gaps, PITR RPO, sustained RPO cadence, B2 least-privilege audit/receipt verification, Object Lock/retention posture, full restore ACL/application validation and RTO proof remain separate gates. Publishing, CMS ingestion and media recovery remain disabled.
+
+### 11.36 Final PR and post-merge status reconciliation (2026-12-23 13:01 UTC)
+
+This section supersedes any earlier statements in Sections 11.31–11.35 that described PR #253 or #254 as open/draft/unmerged, or their post-merge Phase 1 Safety Tests as queued/in progress.
+
+- PR **#255** (hourly backup dispatch completion wait) is merged at `78127377031a0823a5e3b9cd708a126648f2a079`; post-merge Phase 1 Safety Tests run **51336281964** completed SUCCESS at 12:50:21Z.
+- PR **#253** (read-only freshness dispatch completion wait) is merged at `eb2667cace44d3502676086b2d6ff6cb84c8e9fe`; post-merge Phase 1 Safety Tests run **51337663974** completed SUCCESS at 12:57:34Z.
+- PR **#254** (this continuation context update) is merged at `b59668596a0243e27c09c9544d7e7e88da20c6f5`; post-merge Phase 1 Safety Tests run **51338331581** completed SUCCESS at 13:01:15Z.
+- Current `main` is `b59668596a0243e27c09c9544d7e7e88da20c6f5`. Both watchdog dispatch/completion fixes and the updated context document are now merged. Their PR check suites passed; `run-agent` was intentionally skipped by repository policy.
+- Render service `binance-media-upload-recovery` remains `autoDeploy=no` and `autoDeployTrigger=off`. The last verified Render cron event is the 12:50:49Z success, running the pre-fix deployed code. No deployment was triggered. The merged fixes are **not live on Render** until an explicitly authorized deployment is performed and then verified.
+- The two Render dispatch races are fixed in GitHub `main`, but this does not close the remaining production gates: sustained native schedule cadence, PITR RPO, B2 least-privilege audit/receipt verification, retention/Object Lock posture, complete application-role/ACL restore acceptance, measured RTO, and Render-to-Neon endpoint mapping remain open. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Publishing, CMS ingestion and media recovery remain disabled.
