@@ -638,3 +638,118 @@ class BackupReceiptFailureSafetyTests(unittest.TestCase):
         self.assertTrue(any(destination.endswith('.receipt.json') for destination in destinations))
         self.assertFalse(any(destination.endswith('backup-rpo-manifest.json') for destination in destinations))
         self.assertFalse(any('backup-complete-' in destination for destination in destinations))
+
+
+class BackupArchiveUploadFailureInjectionTests(unittest.TestCase):
+    def _config(self):
+        return BackupConfig(
+            dsn='postgresql://binance_backup_reader:secret@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='key-secret', manifest_hmac_key='ab' * 32,
+        )
+
+    def test_archive_upload_failure_never_writes_receipt_manifest_or_completion_marker(self):
+        import subprocess
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from scripts.backup_postgres_to_b2 import run_backup
+
+        commands = []
+        def fake_run(command, check, env, **kwargs):
+            commands.append(command)
+            if command[0] == 'rclone' and command[1] == 'lsf':
+                return SimpleNamespace(stdout='')
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout=valid_live_backup_role_json())
+            if command[0] == 'pg_dump':
+                Path(command[command.index('--file') + 1]).write_bytes(b'dump-bytes')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'encrypted-bytes')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('.dump.age'):
+                raise subprocess.CalledProcessError(1, command)
+            return SimpleNamespace(stdout='')
+
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaises(subprocess.CalledProcessError):
+                run_backup(self._config(), now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc))
+
+        destinations = [command[-1] for command in commands if command[0] == 'rclone' and command[1] == 'copyto']
+        self.assertTrue(any(destination.endswith('.dump.age') for destination in destinations))
+        self.assertFalse(any(destination.endswith('.receipt.json') for destination in destinations))
+        self.assertFalse(any(destination.endswith('backup-rpo-manifest.json') for destination in destinations))
+        self.assertFalse(any('backup-complete-' in destination for destination in destinations))
+
+    def test_corrupted_b2_readback_never_writes_receipt_manifest_or_completion_marker(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from scripts.backup_postgres_to_b2 import run_backup
+
+        commands = []
+        def fake_run(command, check, env, **kwargs):
+            commands.append(command)
+            if command[0] == 'rclone' and command[1] == 'lsf':
+                return SimpleNamespace(stdout='')
+            if command[0] == 'rclone' and command[1] == 'lsjson':
+                name = command[command.index('--include') + 1]
+                return SimpleNamespace(stdout=json.dumps([{
+                    'Name': name, 'Size': len(b'encrypted-bytes'), 'ID': '4_corrupt_readback_test_version'
+                }]))
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('.b2-readback'):
+                Path(command[-1]).write_bytes(b'corrupted-encrypted-bytes')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout=valid_live_backup_role_json())
+            if command[0] == 'pg_dump':
+                Path(command[command.index('--file') + 1]).write_bytes(b'dump-bytes')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'encrypted-bytes')
+            return SimpleNamespace(stdout='')
+
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaisesRegex(ValueError, 'downloaded B2 archive bytes do not match'):
+                run_backup(self._config(), now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc))
+
+        destinations = [command[-1] for command in commands if command[0] == 'rclone' and command[1] == 'copyto']
+        self.assertTrue(any(destination.endswith('.dump.age') for destination in destinations))
+        self.assertTrue(any(destination.endswith('.b2-readback') for destination in destinations))
+        self.assertFalse(any(destination.endswith('.receipt.json') for destination in destinations))
+        self.assertFalse(any(destination.endswith('backup-rpo-manifest.json') for destination in destinations))
+        self.assertFalse(any('backup-complete-' in destination for destination in destinations))
+
+
+    def test_interrupted_archive_upload_never_writes_receipt_manifest_or_completion_marker(self):
+        import subprocess
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from scripts.backup_postgres_to_b2 import run_backup
+
+        commands = []
+        def fake_run(command, check, env, **kwargs):
+            commands.append(command)
+            if command[0] == 'rclone' and command[1] == 'lsf':
+                return SimpleNamespace(stdout='')
+            if command[0] == 'psql':
+                return SimpleNamespace(stdout=valid_live_backup_role_json())
+            if command[0] == 'pg_dump':
+                Path(command[command.index('--file') + 1]).write_bytes(b'dump-bytes')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'age':
+                Path(command[command.index('--output') + 1]).write_bytes(b'encrypted-bytes')
+                return SimpleNamespace(stdout='')
+            if command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('.dump.age'):
+                raise subprocess.TimeoutExpired(command, timeout=900)
+            return SimpleNamespace(stdout='')
+
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_backup(self._config(), now=datetime(2026, 12, 22, 16, 0, tzinfo=timezone.utc))
+
+        destinations = [command[-1] for command in commands if command[0] == 'rclone' and command[1] == 'copyto']
+        self.assertTrue(any(destination.endswith('.dump.age') for destination in destinations))
+        self.assertFalse(any(destination.endswith('.receipt.json') for destination in destinations))
+        self.assertFalse(any(destination.endswith('backup-rpo-manifest.json') for destination in destinations))
+        self.assertFalse(any('backup-complete-' in destination for destination in destinations))
