@@ -30,6 +30,6 @@ jobs:
       - name: Verify B2 list/read capabilities without mutation
         env:
           B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME }}
-          B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_RESTORE_APPLICATION_KEY_ID }}
-          B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_RESTORE_APPLICATION_KEY }}
+          B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_READONLY_VERIFIER_KEY_ID }}
+          B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_READONLY_VERIFIER_KEY }}
         run: python scripts/probe_b2_restore_key.py
