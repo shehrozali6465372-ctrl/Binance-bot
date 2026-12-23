@@ -16,6 +16,27 @@ _REQUIRED_CAPABILITIES = {"listFiles", "readFiles"}
 _FORBIDDEN_CAPABILITIES = {"bypassGovernance", "shareFiles", "listKeys", "listAllBucketNames"}
 
 
+class ProbeError(ValueError):
+    """A fail-closed probe error with safe, non-secret diagnostic metadata."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        error_type: str | None = None,
+        http_status: int | None = None,
+        exit_code: int | None = None,
+        object_type: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.error_type = error_type
+        self.http_status = http_status
+        self.exit_code = exit_code
+        self.object_type = object_type
+
+
 def _rclone_env(source: dict[str, str]) -> dict[str, str]:
     allowed = ("PATH", "HOME", "TMPDIR", "TEMP", "LANG", "LC_ALL", "TZ")
     env = {name: source[name] for name in allowed if name in source}
@@ -36,12 +57,20 @@ def _authorize_allowed_scope(account: str, key: str) -> dict[str, Any]:
         with urllib.request.urlopen(request, timeout=30) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception as exc:
-        raise ValueError(f"B2 restore-key authorization failed (error_type={type(exc).__name__})") from None
-    allowed = payload.get("apiInfo", {}).get("storageApi", {}).get("allowed")
+        raise ProbeError(
+            "authorization_request_failed",
+            "B2 restore-key authorization failed",
+            error_type=type(exc).__name__,
+            http_status=(getattr(exc, "code", None) if isinstance(getattr(exc, "code", None), int) else None),
+        ) from None
+    if not isinstance(payload, dict):
+        raise ProbeError("invalid_authorization_response", "B2 authorization response is invalid")
+    api_info = payload.get("apiInfo")
+    storage_api = api_info.get("storageApi") if isinstance(api_info, dict) else None
+    allowed = storage_api.get("allowed") if isinstance(storage_api, dict) else None
     if not isinstance(allowed, dict):
-        raise ValueError("B2 restore-key authorization response has no storage allowed scope")
+        raise ProbeError("authorization_scope_missing", "B2 authorization response has no storage allowed scope")
     return allowed
-
 
 def _validate_allowed_scope(allowed: dict[str, Any], bucket: str) -> tuple[tuple[str, ...], str | None]:
     buckets = allowed.get("buckets")
@@ -53,20 +82,22 @@ def _validate_allowed_scope(allowed: dict[str, Any], bucket: str) -> tuple[tuple
         or not buckets[0].get("id")
         or buckets[0].get("name") != bucket
     ):
-        raise ValueError("B2 restore key is not restricted to the expected bucket")
+        raise ProbeError("bucket_scope_mismatch", "B2 restore key is not restricted to the expected bucket")
     capabilities = allowed.get("capabilities")
     if not isinstance(capabilities, list) or not all(isinstance(item, str) for item in capabilities):
-        raise ValueError("B2 restore key capability list is invalid")
+        raise ProbeError("invalid_capability_list", "B2 restore key capability list is invalid")
     capability_set = set(capabilities)
     if not _REQUIRED_CAPABILITIES.issubset(capability_set):
-        raise ValueError("B2 restore key requires listFiles and readFiles capabilities")
+        raise ProbeError("missing_required_capabilities", "B2 restore key requires listFiles and readFiles capabilities")
     unsafe = {item for item in capability_set if item.startswith(("write", "delete")) or item in _FORBIDDEN_CAPABILITIES}
     if unsafe:
-        raise ValueError("B2 restore key has write/delete capabilities or other elevated access")
+        raise ProbeError("elevated_capabilities_present", "B2 restore key has write/delete capabilities or other elevated access")
     name_prefix = allowed.get("namePrefix")
     target_prefix = "postgres/daily/"
-    if name_prefix and (not isinstance(name_prefix, str) or not target_prefix.startswith(name_prefix)):
-        raise ValueError("B2 restore key namePrefix does not permit postgres/daily/")
+    if name_prefix is not None and (
+        not isinstance(name_prefix, str) or (name_prefix and not target_prefix.startswith(name_prefix))
+    ):
+        raise ProbeError("incompatible_name_prefix", "B2 restore key namePrefix does not permit postgres/daily/")
     return tuple(sorted(capability_set)), name_prefix
 
 def probe_b2_readonly_key(source: dict[str, str]) -> dict[str, Any]:
@@ -74,9 +105,9 @@ def probe_b2_readonly_key(source: dict[str, str]) -> dict[str, Any]:
     account = source.get("B2_RESTORE_APPLICATION_KEY_ID", "").strip()
     key = source.get("B2_RESTORE_APPLICATION_KEY", "").strip()
     if not all((bucket, account, key)):
-        raise ValueError("dedicated read/list-only B2 restore credentials and bucket are required")
+        raise ProbeError("missing_configuration", "dedicated read/list-only B2 restore credentials and bucket are required")
     if not re.fullmatch(r"[a-z0-9-]+", bucket):
-        raise ValueError("B2 bucket name is invalid")
+        raise ProbeError("invalid_bucket_name", "B2 bucket name is invalid")
 
     allowed = _authorize_allowed_scope(account, key)
     capabilities, name_prefix = _validate_allowed_scope(allowed, bucket)
@@ -94,13 +125,18 @@ def probe_b2_readonly_key(source: dict[str, str]) -> dict[str, Any]:
             text=True,
         )
     except Exception as exc:
-        raise ValueError(f"B2 read-only version listing failed (error_type={type(exc).__name__})") from None
+        raise ProbeError(
+            "version_listing_failed",
+            "B2 read-only version listing failed",
+            error_type=type(exc).__name__,
+            exit_code=getattr(exc, "returncode", None),
+        ) from None
     try:
         inventory = json.loads(result.stdout)
     except json.JSONDecodeError:
-        raise ValueError("B2 read-only version inventory is invalid JSON") from None
+        raise ProbeError("invalid_inventory_json", "B2 read-only version inventory is invalid JSON", error_type="JSONDecodeError") from None
     if not isinstance(inventory, list):
-        raise ValueError("B2 read-only version inventory must be a JSON array")
+        raise ProbeError("invalid_inventory_shape", "B2 read-only version inventory must be a JSON array")
 
     names = {
         item.get("Name") or item.get("Path")
@@ -109,15 +145,15 @@ def probe_b2_readonly_key(source: dict[str, str]) -> dict[str, Any]:
     }
     archives = [name for name in names if isinstance(name, str) and _ARCHIVE_NAME.fullmatch(name)]
     if not archives:
-        raise ValueError("no encrypted production backup archive was listed")
+        raise ProbeError("encrypted_archive_missing", "no encrypted production backup archive was listed")
     latest_archive = max(archives, key=lambda name: _ARCHIVE_NAME.fullmatch(name).group("stamp"))
     receipt_name = latest_archive + ".receipt.json"
     if receipt_name not in names:
-        raise ValueError("latest backup receipt is missing from the B2 listing")
+        raise ProbeError("latest_receipt_missing", "latest backup receipt is missing from the B2 listing")
     if _MANIFEST_NAME not in names:
-        raise ValueError("backup RPO manifest is missing from the B2 listing")
+        raise ProbeError("rpo_manifest_missing", "backup RPO manifest is missing from the B2 listing")
 
-    for name in (receipt_name, _MANIFEST_NAME):
+    for object_type, name in (("receipt", receipt_name), ("manifest", _MANIFEST_NAME)):
         try:
             subprocess.run(
                 ["rclone", "cat", f"{remote}/{name}"],
@@ -128,7 +164,13 @@ def probe_b2_readonly_key(source: dict[str, str]) -> dict[str, Any]:
                 text=True,
             )
         except Exception as exc:
-            raise ValueError(f"B2 read-only object read failed for {name} (error_type={type(exc).__name__})") from None
+            raise ProbeError(
+                "object_read_failed",
+                f"B2 read-only {object_type} read failed",
+                error_type=type(exc).__name__,
+                exit_code=getattr(exc, "returncode", None),
+                object_type=object_type,
+            ) from None
 
     return {
         "bucket_name": bucket,
@@ -144,8 +186,20 @@ def probe_b2_readonly_key(source: dict[str, str]) -> dict[str, Any]:
 def main() -> int:
     try:
         result = probe_b2_readonly_key(dict(os.environ))
+    except ProbeError as exc:
+        details = [f"error_code={exc.code}"]
+        if exc.error_type:
+            details.append(f"error_type={exc.error_type}")
+        if exc.http_status is not None:
+            details.append(f"http_status={exc.http_status}")
+        if exc.exit_code is not None:
+            details.append(f"exit_code={exc.exit_code}")
+        if exc.object_type:
+            details.append(f"object_type={exc.object_type}")
+        print("B2_RESTORE_KEY_READ_LIST_PROBE=FAIL " + " ".join(details))
+        return 1
     except Exception as exc:
-        print(f"B2_RESTORE_KEY_READ_LIST_PROBE=FAIL error_type={type(exc).__name__}")
+        print(f"B2_RESTORE_KEY_READ_LIST_PROBE=FAIL error_code=unexpected_probe_error error_type={type(exc).__name__}")
         return 1
     prefix = result["name_prefix"] or "<bucket-wide>"
     capabilities = ",".join(result["capabilities"])

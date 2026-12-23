@@ -1,9 +1,12 @@
 import base64
+import contextlib
+import io
 import json
 import subprocess
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import HTTPError
 from unittest import mock
 
 from scripts import probe_b2_restore_key
@@ -43,6 +46,42 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
         context.__enter__.return_value = response
         context.__exit__.return_value = False
         return context
+
+    def test_probe_exposes_safe_authorization_failure_code_and_http_status(self):
+        error = HTTPError("https://api.backblazeb2.com", 401, "sensitive response body", {}, None)
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", side_effect=error):
+            with self.assertRaises(probe_b2_restore_key.ProbeError) as caught:
+                probe_b2_restore_key.probe_b2_readonly_key(self.source)
+        self.assertEqual(caught.exception.code, "authorization_request_failed")
+        self.assertEqual(caught.exception.http_status, 401)
+
+    def test_main_reports_only_safe_error_metadata(self):
+        output = io.StringIO()
+        with mock.patch.dict(probe_b2_restore_key.os.environ, self.source, clear=True):
+            with mock.patch.object(
+                probe_b2_restore_key, "probe_b2_readonly_key",
+                side_effect=probe_b2_restore_key.ProbeError(
+                    "bucket_scope_mismatch", "B2 restore key is not restricted to the expected bucket",
+                    error_type="ValueError",
+                ),
+            ):
+                with contextlib.redirect_stdout(output):
+                    result = probe_b2_restore_key.main()
+        self.assertEqual(result, 1)
+        self.assertIn("error_code=bucket_scope_mismatch", output.getvalue())
+        self.assertNotIn(self.source["B2_RESTORE_APPLICATION_KEY_ID"], output.getvalue())
+        self.assertNotIn(self.source["B2_RESTORE_APPLICATION_KEY"], output.getvalue())
+
+    def test_probe_reports_rclone_listing_failure_without_stderr(self):
+        payload = self._authorization_payload()
+        failure = subprocess.CalledProcessError(23, ["rclone", "lsjson"], stderr="sensitive credential diagnostic")
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with mock.patch.object(subprocess, "run", side_effect=failure):
+                with self.assertRaises(probe_b2_restore_key.ProbeError) as caught:
+                    probe_b2_restore_key.probe_b2_readonly_key(self.source)
+        self.assertEqual(caught.exception.code, "version_listing_failed")
+        self.assertEqual(caught.exception.exit_code, 23)
+        self.assertNotIn("sensitive credential diagnostic", str(caught.exception))
 
     def test_workflow_is_manual_main_only_and_uses_only_restore_key(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/b2-readonly-key-probe.yml").read_text()
@@ -89,6 +128,13 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
             self.assertEqual(kwargs["env"]["RCLONE_CONFIG_B2_KEY"], "restore-key-secret-test")
             self.assertNotIn("B2_APPLICATION_KEY", kwargs["env"])
         self.assertTrue(all("copyto" not in call[0] and "delete" not in call[0] for call in calls))
+
+    def test_probe_rejects_malformed_authorization_scope_without_traceback(self):
+        payload = {"apiInfo": []}
+        with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
+            with self.assertRaises(probe_b2_restore_key.ProbeError) as caught:
+                probe_b2_restore_key.probe_b2_readonly_key(self.source)
+        self.assertEqual(caught.exception.code, "authorization_scope_missing")
 
     def test_probe_rejects_any_write_or_delete_capability_before_b2_listing(self):
         payload = self._authorization_payload(capabilities=["listFiles", "readFiles", "writeFiles"])
