@@ -90,8 +90,8 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
         self.assertIn("if: github.ref == 'refs/heads/main'", workflow)
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertIn("persist-credentials: false", workflow)
-        self.assertIn("B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_RESTORE_APPLICATION_KEY_ID }}", workflow)
-        self.assertIn("B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_RESTORE_APPLICATION_KEY }}", workflow)
+        self.assertIn("B2_RESTORE_APPLICATION_KEY_ID: ${{ secrets.B2_READONLY_VERIFIER_KEY_ID }}", workflow)
+        self.assertIn("B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_READONLY_VERIFIER_KEY }}", workflow)
         self.assertNotIn("secrets.B2_APPLICATION_KEY", workflow)
         self.assertIn("python scripts/probe_b2_restore_key.py", workflow)
 
