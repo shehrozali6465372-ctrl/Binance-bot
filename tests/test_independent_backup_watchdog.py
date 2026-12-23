@@ -1189,5 +1189,59 @@ class ExistingPendingHourlyRecoveryCompletionTests(unittest.TestCase):
         self.assertIn("BACKUP_HOURLY_RECOVERY=RECOVERED", output.getvalue())
 
 
+
+
+class HourlyRecoveryVerificationFailureTests(unittest.TestCase):
+    def test_successful_workflow_with_unverified_backup_job_fails_closed(self):
+        from scripts.independent_backup_watchdog import wait_for_hourly_backup_recovery
+
+        dispatch = {
+            "state": "dispatched",
+            "workflow_id": 42,
+            "dispatched_at": "2026-12-23T12:30:48Z",
+        }
+        run = {
+            "event": "workflow_dispatch",
+            "created_at": "2026-12-23T12:30:48Z",
+            "status": "completed",
+            "conclusion": "success",
+            "jobs_url": "https://api.github.com/repos/example/repo/actions/runs/1/jobs",
+            "html_url": "https://github.com/example/repo/actions/runs/1",
+        }
+        with patch(
+            "scripts.independent_backup_watchdog._github_get",
+            return_value={"workflow_runs": [run]},
+        ), patch(
+            "scripts.independent_backup_watchdog._hourly_backup_job_succeeded",
+            return_value=False,
+        ):
+            result = wait_for_hourly_backup_recovery(
+                "example/repo", "token", "https://api.github.com", dispatch,
+            )
+
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("did not complete the encrypted backup job successfully", result["reason"])
+
+    def test_github_api_error_fails_closed_without_exposing_exception_text(self):
+        from scripts.independent_backup_watchdog import wait_for_hourly_backup_recovery
+
+        dispatch = {
+            "state": "dispatched",
+            "workflow_id": 42,
+            "dispatched_at": "2026-12-23T12:30:48Z",
+        }
+        with patch(
+            "scripts.independent_backup_watchdog._github_get",
+            side_effect=RuntimeError("sensitive-token-and-url-must-not-be-logged"),
+        ):
+            result = wait_for_hourly_backup_recovery(
+                "example/repo", "token", "https://api.github.com", dispatch,
+            )
+
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("RuntimeError", result["reason"])
+        self.assertNotIn("sensitive-token-and-url-must-not-be-logged", result["reason"])
+
+
 if __name__ == "__main__":
     unittest.main()
