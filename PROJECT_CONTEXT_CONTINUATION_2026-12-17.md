@@ -389,14 +389,23 @@ This entry records the approved governance adjustment. It supersedes the indepen
 
 #### Implementation status
 - PR #247: https://github.com/shehrozali6465372-ctrl/Binance-bot/pull/247
-- Branch: `fix/shared-b2-read-key-20261223`; current head `fca0f789796b78dac087e80bd469c39d5159dd33` at the latest review checkpoint.
+- Branch: `fix/shared-b2-read-key-20261223`; rebased current head `eb4410d70fe57ef61db26fd70b0dd7d681dae32a` after PR #246 merged into main.
 - The PR updates `.github/workflows/reconcile-b2-backup-receipts.yml` and `.github/workflows/manual-audit-b2-bucket-config.yml` to inject the existing secrets and updates workflow contract tests.
-- Current hosted checks on `fca0f789796b78dac087e80bd469c39d5159dd33`: all 9 required checks completed successfully; `run-agent` is skipped by repository policy.
+- The pre-rebase head passed all 9 required hosted checks; `run-agent` was skipped by repository policy. The rebased head `eb4410d70fe57ef61db26fd70b0dd7d681dae32a` has fresh hosted checks running; do not merge until they all reach SUCCESS (except the policy-skipped `run-agent`).
 - Focused audit/receipt suite: 31 passed; `compileall` and `git diff --check` passed. A local full-suite attempt on an environment missing `Pillow` and `psycopg` is not a valid full-suite pass (63 import errors); do not represent it as clean.
-- PR #247 remains draft/open/unmerged. Its workflow changes are not active on `main`. The default-branch-only live B2 audit cannot be run against this PR branch without changing that policy; run it after the PR is merged with owner approval.
+- PR #247 was marked ready for review after the rebase and remains open/unmerged pending fresh hosted checks. Its workflow changes are not active on `main`. The default-branch-only live B2 audit cannot be run against this PR branch without changing that policy; run it after the PR is merged.
 
 #### Explicitly not changed / remaining gates
 - No B2 key was created, rotated, revoked, or modified; no B2 configuration or production object was changed.
 - `BACKUP_RECEIPT_RECONCILIATION_ENABLED` remains unset/false. Do not enable scheduled reconciliation until the code is on `main`, the manual read-only bucket audit succeeds, and the reconciliation configuration is reviewed.
 - `BACKUP_MANIFEST_HMAC_KEY` remains the supported compatibility signing key for `legacy-manifest-v1` receipts when an explicit receipt keyring is not configured. Do not make `BACKUP_RECEIPT_HMAC_KEYRING_JSON` a mandatory new secret while the legacy compatibility path is supported.
 - This decision does not establish successful inventory reconciliation, retention/Object Lock audit, sustained RPO, restore RTO, or production readiness. Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Publishing, CMS ingestion, and media recovery remain disabled.
+
+
+### 11.15 PR #246 merged; shared B2 key workflow rebase checkpoint (2026-12-23)
+
+- PR #246 passed the four current PR workflow suites and was squash-merged after code review at `23d57a12e162172c48af5178e0ae452bf86e8f64`. The post-merge `Phase 1 Safety Tests` run **51211076686** completed SUCCESS on that exact main commit.
+- PR #246 adds orphan receipt deduplication and failure-injection tests proving that archive upload rejection, upload timeout, and corrupted B2 read-back do not create a receipt, signed manifest, or completion marker.
+- PR #247 was rebased onto the new main and pushed as `eb4410d70fe57ef61db26fd70b0dd7d681dae32a`; it is now ready for review. Fresh hosted checks were queued/in progress at this checkpoint. No B2 key values, B2 configuration, production data, or reconciliation flags were changed.
+- The owner-selected B2 key remains broader than read-only at the credential level; the audit/reconciliation workflows use read/list API operations only. Live runner verification remains pending.
+- Production readiness remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Publishing, CMS ingestion, and media recovery remain disabled.
