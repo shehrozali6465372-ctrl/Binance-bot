@@ -338,7 +338,7 @@ class BackupFreshnessRecoveryTests(unittest.TestCase):
         self.assertEqual(result["state"], "dispatched")
         self.assertEqual(result["slot"], "2026-12-13T06:07:00Z")
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][1], {"ref": "main", "inputs": {"expected_slot_utc": "2026-12-13T06:07:00Z"}})
+        self.assertEqual(calls[0][1], {"ref": "main", "inputs": {"expected_slot_utc": "2026-12-13T06:07:00Z", "read_only_check": True}})
 
     def test_successful_recovery_run_satisfies_only_its_exact_missed_slot(self):
         from unittest.mock import patch

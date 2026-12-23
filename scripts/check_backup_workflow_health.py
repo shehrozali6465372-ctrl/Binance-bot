@@ -428,7 +428,7 @@ def recover_missed_freshness_slot(
         }
 
     dispatch_url = f"{root}/repos/{repository}/actions/workflows/{workflow_id}/dispatches"
-    payload = {"ref": "main", "inputs": {"expected_slot_utc": slot_text}}
+    payload = {"ref": "main", "inputs": {"expected_slot_utc": slot_text, "read_only_check": True}}
     try:
         _github_post(dispatch_url, token, payload)
     except Exception as exc:
