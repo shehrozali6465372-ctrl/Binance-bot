@@ -13,7 +13,8 @@ _ARCHIVE_NAME = re.compile(r"^binance_publisher_production-(?P<stamp>\d{8}T\d{6}
 _MANIFEST_NAME = "backup-rpo-manifest.json"
 _AUTHORIZE_URL = "https://api.backblazeb2.com/b2api/v4/b2_authorize_account"
 _REQUIRED_CAPABILITIES = {"listFiles", "readFiles"}
-_FORBIDDEN_CAPABILITIES = {"bypassGovernance", "shareFiles", "listKeys", "listAllBucketNames"}
+_ALLOWED_EXTRA_CAPABILITIES = {"shareFiles"}
+_FORBIDDEN_CAPABILITIES = {"bypassGovernance", "listKeys", "listAllBucketNames"}
 
 
 class ProbeError(ValueError):
@@ -100,11 +101,11 @@ def _validate_allowed_scope(allowed: dict[str, Any], bucket: str) -> tuple[tuple
             "B2 restore key has write/delete capabilities or other elevated access",
             unsafe_capabilities=tuple(sorted(unsafe)),
         )
-    unexpected = capability_set - _REQUIRED_CAPABILITIES
+    unexpected = capability_set - _REQUIRED_CAPABILITIES - _ALLOWED_EXTRA_CAPABILITIES
     if unexpected:
         raise ProbeError(
             "unexpected_capabilities_present",
-            "B2 restore key must have exactly listFiles and readFiles capabilities",
+            "B2 restore key may have only listFiles, readFiles, and the approved shareFiles exception",
             unexpected_capabilities=tuple(sorted(unexpected)),
         )
     name_prefix = allowed.get("namePrefix")
