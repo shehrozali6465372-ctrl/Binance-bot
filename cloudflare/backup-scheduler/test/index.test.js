@@ -1095,5 +1095,8 @@ test("staging probe workflow synchronizes only the existing probe key to the sco
   assert.match(workflow, /STAGING_PROBE_KEY:\s*\$\{\{\s*secrets\.STAGING_PROBE_KEY\s*\}\}/);
   assert.match(workflow, /wrangler secret put STAGING_PROBE_KEY[\s\S]*?--name binance-backup-fallback-scheduler-staging[\s\S]*?--config wrangler\.staging\.toml/);
   assert.match(workflow, /working-directory:\s*cloudflare\/backup-scheduler/);
+  assert.match(workflow, /for attempt in 1 2 3 4 5 6; do/);
+  assert.ok(workflow.includes('if [[ "$http_status" == "200" ]]; then break; fi'));
+  assert.match(workflow, /sleep 10/);
   assert.doesNotMatch(workflow, /wrangler deploy(?! --dry-run)/);
 });

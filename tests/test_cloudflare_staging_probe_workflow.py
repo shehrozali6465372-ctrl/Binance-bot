@@ -41,6 +41,10 @@ class CloudflareStagingProbeWorkflowTests(unittest.TestCase):
         self.assertIn("(.claim_statuses | sort) == [204, 409]", self.text)
         self.assertIn("released", self.text)
         self.assertNotIn("wrangler deploy", self.text)
+        self.assertIn("for attempt in 1 2 3 4 5 6; do", self.text)
+        self.assertIn('if [[ "$http_status" == "200" ]]; then break; fi', self.text)
+        self.assertIn('if [[ "$http_status" != "404" ]]; then', self.text)
+        self.assertIn('sleep 10', self.text)
         self.assertNotIn("binance-backup-fallback-scheduler.workers.dev", self.text)
 
     def test_only_github_read_permission_is_granted(self):

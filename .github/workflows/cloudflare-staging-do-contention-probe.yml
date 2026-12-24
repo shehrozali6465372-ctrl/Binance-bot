@@ -73,15 +73,27 @@ jobs:
           printf 'x-staging-probe-key: %s\n' "$STAGING_PROBE_KEY" > "$RUNNER_TEMP/staging-probe-header"
           unset STAGING_PROBE_KEY
           trap 'rm -f "$RUNNER_TEMP/staging-probe-header" "$RUNNER_TEMP/staging-probe-response.json"' EXIT
-          http_status="$(curl --silent --show-error --max-time 30 --user-agent 'Binance-Square-Staging-Probe/1.0' --request POST \
-            --header "@$RUNNER_TEMP/staging-probe-header" \
-            --output "$RUNNER_TEMP/staging-probe-response.json" \
-            --write-out '%{http_code}' \
-            https://binance-backup-fallback-scheduler-staging.shehrozjavedjaved542.workers.dev/__staging/lock-contention)"
-          echo "HTTP_STATUS=$http_status"
+          http_status="000"
+          for attempt in 1 2 3 4 5 6; do
+            http_status="$(curl --silent --show-error --max-time 30 --user-agent 'Binance-Square-Staging-Probe/1.0' --request POST \
+              --header "@$RUNNER_TEMP/staging-probe-header" \
+              --output "$RUNNER_TEMP/staging-probe-response.json" \
+              --write-out '%{http_code}' \
+              https://binance-backup-fallback-scheduler-staging.shehrozjavedjaved542.workers.dev/__staging/lock-contention)"
+            echo "HTTP_STATUS=$http_status attempt=$attempt"
+            if [[ "$http_status" == "200" ]]; then break; fi
+            if [[ "$http_status" != "404" ]]; then
+              echo "::error::Staging probe returned unexpected HTTP status $http_status"
+              exit 1
+            fi
+            if [[ "$attempt" -lt 6 ]]; then sleep 10; fi
+          done
+          if [[ "$http_status" != "200" ]]; then
+            echo "::error::Staging Worker did not accept the synchronized probe key after 60 seconds"
+            exit 1
+          fi
           jq -e '.ok == true and (.claim_statuses | sort) == [204, 409] and .released == true' \
             "$RUNNER_TEMP/staging-probe-response.json" >/dev/null
-          test "$http_status" = "200"
 
       - name: Verify staging GitHub token authentication and repository access
         env:
