@@ -11136,6 +11136,43 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - Separate restore credentials remain `B2_RESTORE_APPLICATION_KEY_ID` / `B2_RESTORE_APPLICATION_KEY`; they are used by the manual disposable restore workflow and must not be conflated with the main backup/audit pair.
 - Production remains **NO-GO**. A successful configuration read does not mean Object Lock is enabled or backup reliability targets are met. Receipt reconciliation, historical unindexed archive findings, freshness/monitor reliability, least-privilege key design, and disposable restore/RPO/RTO evidence remain separate gates. Do not enable CMS ingestion, publishing, or automatic recovery as part of this update.
 
+
+
+## 2026-12-24 — Remote continuation: B2 verifier, Cloudflare probe diagnosis, watchdog retry
+
+Checkpoint: 2026-12-24 13:20 Pakistan time. Remote Commander localhost was online. Worktree: `/tmp/Binance-bot-main-worktree`; branch `codex/backup-wiring-hardening`.
+
+### Confirmed merged code and live B2 probe
+- PR #269 (`shareFiles` as sole scoped read-only verifier exception), PR #270 (exact-scope verifier key provisioning), PR #271 (rclone refresh), PR #272 (verified pinned rclone release) are merged. PR #273 (`Fix transient GitHub API disconnects in backup watchdog`) is also MERGED at `1dd285262ff679e7e39f65f309ce1a811887683c`; exact head `15807f4a84127137e3ed2ea64363f63ca5559e00`. All required hosted checks on PR #273 passed; `run-agent` was skipped by repository policy.
+- GitHub API reports `main=1dd285262ff679e7e39f65f309ce1a811887683c`. GitHub compare confirms main is ahead of old `b45f000` by the two commits `6970a91` (PR #272) and `1dd2852` (PR #273). Local `origin/main` remained stale at `b45f000` despite `git fetch`; do not treat that remote-tracking ref as authoritative until refreshed separately.
+- Live B2 probe run `51498485140` on commit `6970a914cefe79943e303fe93f0103f04cd94331` completed SUCCESS. It verified exact bucket `binance-w2e-db-backups-2026`, exact prefix `postgres/daily/`, capabilities `listFiles,readFiles,shareFiles`, 530 listed versions, latest encrypted archive, its receipt, and `backup-rpo-manifest.json`; `rclone cat` read receipt and manifest successfully. No B2 mutation occurred.
+- Earlier run `51485463413` failed because the rclone installation step failed; PR #272 replaced distro rclone install/selfupdate with pinned `1.76.1` verified against the release signing fingerprint and signed SHA256SUMS. The latest probe after that fix passed.
+- Focused local tests: `tests.test_b2_readonly_key_probe` **19/19 PASS**; `tests.test_backup_receipts` **27/27 PASS**; backup watchdog and HTTP retry/Render groups **144/144 PASS**. Exact PR #273 hosted required checks all SUCCESS; `run-agent` SKIPPED by policy.
+
+### Cloudflare staging 404 — interpretation
+- Current source intentionally returns 404 unless all staging guard conditions hold: POST method, exact `STAGING_PROBE_KEY` match (minimum 32 bytes), `GITHUB_DEFAULT_BRANCH=staging`, and `GITHUB_BACKUP_WORKFLOW_ID=0`.
+- `wrangler.staging.toml` deliberately sets workflow ID `0`, branch `staging`, no Cron; production `wrangler.toml` describes workflow ID `441503108`, branch `main`, Cron `*/15 * * * *`.
+- The prior curl POST probes to `__staging/github-auth` and `__staging/github-repo-access` returned 404. This does NOT prove `GITHUB_TOKEN` is invalid; first prove the staging probe-key matches and that deployed staging route/version matches current route guards. The Worker 404 is intentionally non-distinguishing for wrong path/method/guard/probe key.
+- Latest deployment/runtime inventory has not been refreshed here. Do not deploy or activate production Worker/Cron without explicit approval. Staging POST probes are read-only GitHub GETs; they prove `/user` authentication and repository read access, not Actions workflow-dispatch write permission.
+
+### Remaining B2 receipt reconciliation and restore blockers
+- `BACKUP_RECEIPT_RECONCILIATION_ENABLED=false` (read-only repository variable query); scheduled receipt reconciliation run `51494660905` was SKIPPED by design. Do not enable this flag as part of this continuation.
+- Latest prior manual reconciliation run `51308534367` (main SHA `183f682a7e7fd748b0267810d5ce39eb0b926d5e`) failed in step “Reconcile per-archive receipts with B2 object versions”; setup, owner-only guard, branch guard, checkout and rclone install passed. `gh run view --log-failed`/job log did not expose step output in this environment, so exact live reconciliation failure code remains UNKNOWN. Do not invent the cause or enable reconciliation to probe it.
+- Local reconciliation contract tests `tests.test_backup_receipts` passed 27/27. B2 listing/read is independently proven by run `51498485140`, but this is not signed receipt HMAC reconciliation acceptance.
+- `backup-restore` Environment currently lists only `B2_READONLY_VERIFIER_KEY`, `B2_READONLY_VERIFIER_KEY_ID`, `BACKUP_AGE_IDENTITY_PROTECTED`, `BACKUP_RESTORE_POSTGRES_DSN`; required `BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE` is absent. The protected PG18 restore workflow has no successful recent run. Do not dispatch restore until isolated target DSN identity/emptiness and approval requirements are verified.
+- `BACKUP_RECEIPT_RECONCILIATION_ENABLED=false`; receipt keyring secrets/active/trusted IDs need fresh inventory before any attempt. No credentials or secret values were read.
+- B2 master key ID/secret MUST never be printed, echoed or logged. No secret values were read. No secrets, Environment settings, variables, B2 objects, retention settings, DB state, Cloudflare configuration, or production deployments were mutated.
+
+### Current continuation sequence
+1. Reconfirm current GitHub main SHA through API (not stale local tracking ref) and update only a clean isolated worktree to that exact SHA.
+2. Refresh Cloudflare deployed Worker inventory/version and staging probe configuration metadata without retrieving secret values. If safe, verify the authenticated staging key guard through a controlled POST only after matching the key configuration.
+3. Keep the production Worker/Cron disabled. Do not enable B2 receipt reconciliation.
+4. Retrieve actual failure output for run `51308534367` using a supported Actions job-log endpoint if available; do not broaden logs or print secrets. Then assess missing receipt-keyring configuration and reconcile failures separately.
+5. Obtain the PG18 acceptance DSN and any required owner/environment approval before attempting isolated restore. Never use production DSN as restore target.
+6. Continue RPO/backup verification and full DR readiness gates; no publishing, CMS ingestion, or media recovery activation.
+
+Overall status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
+
 ## 2026-12-24 — B2 read-only verifier `shareFiles` exception (owner-approved)
 
 - Owner explicitly approved allowing the existing Backblaze application key's `shareFiles` capability as the sole additional capability exception for the read-only verifier. This approval is limited to verifier policy; it does not authorize backup restore, B2 mutation, production activation, CMS ingestion, or publishing.
