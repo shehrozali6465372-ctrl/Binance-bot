@@ -25,6 +25,40 @@ jobs:
     steps:
       - name: Checkout workflow repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js for pinned Wrangler
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.19.0"
+          cache: npm
+          cache-dependency-path: cloudflare/backup-scheduler/package-lock.json
+
+      - name: Install pinned Wrangler
+        run: npm ci
+        working-directory: cloudflare/backup-scheduler
+
+      - name: Synchronize the existing staging probe key to the staging Worker
+        working-directory: cloudflare/backup-scheduler
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN }}
+          STAGING_PROBE_KEY: ${{ secrets.STAGING_PROBE_KEY }}
+        run: |
+          set -euo pipefail
+          set +x
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "::error::CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN is not configured"
+            exit 1
+          fi
+          if [[ ! "${STAGING_PROBE_KEY:-}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::STAGING_PROBE_KEY must be a configured 256-bit hexadecimal secret"
+            exit 1
+          fi
+          printf '%s' "$STAGING_PROBE_KEY" | npx wrangler secret put STAGING_PROBE_KEY \
+            --name binance-backup-fallback-scheduler-staging \
+            --config wrangler.staging.toml
+          unset STAGING_PROBE_KEY CLOUDFLARE_API_TOKEN
 
       - name: Exercise the deployed staging Durable Object concurrently
         env:
