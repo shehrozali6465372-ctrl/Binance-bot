@@ -1,0 +1,65 @@
+name: Provision minimal B2 read-only verifier key
+
+on:
+  workflow_dispatch:
+    inputs:
+      transfer_public_key:
+        description: Base64 DER RSA public key for one-time encrypted key transfer
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: b2-verifier-key-provisioning
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: backup-restore
+    timeout-minutes: 5
+    steps:
+      - name: Enforce owner-only main-branch dispatch
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_ACTOR,,}" != "${REPOSITORY_OWNER,,}" || "${TRIGGERING_ACTOR,,}" != "${REPOSITORY_OWNER,,}" ]]; then
+            echo "::error::Only the repository owner may provision the B2 verifier key"
+            exit 2
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install encryption dependency
+        run: python -m pip install --disable-pip-version-check 'cryptography==44.0.2'
+      - name: Create exact-scope child key and encrypt one-time response
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          TRANSFER_PUBLIC_KEY: ${{ inputs.transfer_public_key }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python scripts/provision_b2_readonly_key.py > "$RUNNER_TEMP/b2-key-result.txt"
+          grep -q '^B2_VERIFIER_KEY_CIPHERTEXT=' "$RUNNER_TEMP/b2-key-result.txt"
+          sed 's/^B2_VERIFIER_KEY_CIPHERTEXT=//' "$RUNNER_TEMP/b2-key-result.txt" > "$RUNNER_TEMP/b2-verifier-key.enc"
+          test -s "$RUNNER_TEMP/b2-verifier-key.enc"
+          rm -f "$RUNNER_TEMP/b2-key-result.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: b2-verifier-key-encrypted-once
+          path: ${{ runner.temp }}/b2-verifier-key.enc
+          if-no-files-found: error
+          retention-days: 1
