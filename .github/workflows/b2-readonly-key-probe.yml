@@ -36,12 +36,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install rclone
+      - name: Install verified rclone release
+        shell: bash
         run: |
           set -euo pipefail
+          RCLONE_VERSION=1.76.1
+          RCLONE_SIGNING_FINGERPRINT=FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA
+          RCLONE_ARCHIVE="rclone-v${RCLONE_VERSION}-linux-amd64.zip"
           sudo apt-get update
-          sudo apt-get install -y rclone
-          sudo rclone selfupdate
+          sudo apt-get install -y ca-certificates curl gnupg unzip
+          install -d -m 0700 /tmp/rclone-verify "$HOME/.gnupg"
+          cd /tmp/rclone-verify
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            "https://downloads.rclone.org/v${RCLONE_VERSION}/SHA256SUMS" -o SHA256SUMS
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            "https://downloads.rclone.org/v${RCLONE_VERSION}/${RCLONE_ARCHIVE}" -o "$RCLONE_ARCHIVE"
+          gpg --batch --keyserver hkps://keys.openpgp.org --recv-keys "$RCLONE_SIGNING_FINGERPRINT"
+          ACTUAL_FINGERPRINT="$(gpg --batch --with-colons --fingerprint "$RCLONE_SIGNING_FINGERPRINT" | awk -F: '$1 == "fpr" { print $10; exit }')"
+          test "$ACTUAL_FINGERPRINT" = "$RCLONE_SIGNING_FINGERPRINT"
+          gpg --batch --verify SHA256SUMS
+          gpg --batch --decrypt SHA256SUMS | grep -E "  ${RCLONE_ARCHIVE}\$" | sha256sum --check --status
+          unzip -q "$RCLONE_ARCHIVE" -d extracted
+          sudo install -m 0755 "extracted/rclone-v${RCLONE_VERSION}-linux-amd64/rclone" /usr/local/bin/rclone
           rclone version
       - name: Verify B2 list/read capabilities without mutation
         env:
