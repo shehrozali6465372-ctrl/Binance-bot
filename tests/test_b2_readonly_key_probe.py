@@ -97,8 +97,13 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
         self.assertIn("B2_RESTORE_APPLICATION_KEY: ${{ secrets.B2_READONLY_VERIFIER_KEY }}", workflow)
         self.assertNotIn("secrets.B2_APPLICATION_KEY", workflow)
         self.assertIn("python scripts/probe_b2_restore_key.py", workflow)
-        self.assertIn("sudo rclone selfupdate", workflow)
+        self.assertIn('RCLONE_ARCHIVE="rclone-v${RCLONE_VERSION}-linux-amd64.zip"', workflow)
+        self.assertIn('"https://downloads.rclone.org/v${RCLONE_VERSION}/SHA256SUMS"', workflow)
+        self.assertIn("gpg --batch --verify SHA256SUMS", workflow)
+        self.assertIn("sha256sum --check --status", workflow)
+        self.assertIn("FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA", workflow)
         self.assertIn("rclone version", workflow)
+        self.assertNotIn("rclone selfupdate", workflow)
 
     def test_receipt_reconciliation_uses_dedicated_verifier_and_stays_disabled_by_default(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/reconcile-b2-backup-receipts.yml").read_text()
