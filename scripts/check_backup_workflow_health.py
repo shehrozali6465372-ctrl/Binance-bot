@@ -1,10 +1,13 @@
 """Alert when scheduled encrypted-backup workflows stop running or fail."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import smtplib
 import ssl
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -246,8 +249,19 @@ def _github_get(url: str, token: str) -> dict[str, Any]:
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    with urllib.request.urlopen(request, timeout=20) as response:
-        payload = json.loads(response.read().decode("utf-8"))
+    # GET requests are safe to retry after transient transport failures. Do not
+    # retry HTTP responses (especially 401/403/429), which need explicit handling.
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError:
+            raise
+        except (http.client.HTTPException, OSError, TimeoutError, urllib.error.URLError):
+            if attempt == 2:
+                raise
+            time.sleep(0.25 * (2 ** attempt))
     if not isinstance(payload, dict):
         raise ValueError("GitHub API returned an unexpected response")
     return payload
