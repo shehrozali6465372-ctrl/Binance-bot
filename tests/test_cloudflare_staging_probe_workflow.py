@@ -16,28 +16,31 @@ class CloudflareStagingProbeWorkflowTests(unittest.TestCase):
         self.assertIn("if: github.ref == 'refs/heads/main' && inputs.confirm_staging_only", self.text)
         self.assertNotRegex(self.text, re.compile(r"(?m)^\s+(pull_request|pull_request_target|push):"))
 
-    def test_workflow_does_not_check_out_code_or_mutate_worker(self):
+    def test_workflow_checks_out_code_and_installs_pinned_wrangler(self):
         self.assertEqual(self.text.count("actions/checkout@"), 1)
-        self.assertNotIn("actions/setup-node", self.text)
-        self.assertNotIn("npm ci", self.text)
-        self.assertNotIn("wrangler", self.text.lower())
+        self.assertIn("actions/setup-node@", self.text)
+        self.assertIn('node-version: "22.19.0"', self.text)
+        self.assertIn("npm ci", self.text)
+        self.assertIn("persist-credentials: false", self.text)
 
-    def test_existing_staging_secret_is_used_without_cloudflare_mutation(self):
+    def test_existing_probe_key_is_synchronized_without_printing_or_generating_it(self):
         self.assertIn("secrets.STAGING_PROBE_KEY", self.text)
+        self.assertIn("secrets.CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN", self.text)
         self.assertIn('x-staging-probe-key: %s', self.text)
-        self.assertIn('STAGING_PROBE_KEY', self.text)
+        self.assertIn("printf '%s' \"$STAGING_PROBE_KEY\" | npx wrangler secret put STAGING_PROBE_KEY", self.text)
+        self.assertIn("set +x", self.text)
+        self.assertIn("unset STAGING_PROBE_KEY CLOUDFLARE_API_TOKEN", self.text)
         self.assertNotIn("openssl rand", self.text)
-        self.assertNotIn("wrangler secret put", self.text)
-        self.assertNotIn("wrangler deploy", self.text)
-        self.assertNotIn("CLOUDFLARE_API_TOKEN", self.text)
-        self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", self.text)
         self.assertNotIn("echo \"$STAGING_PROBE_KEY\"", self.text)
+        self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", self.text)
 
-    def test_only_staging_worker_is_targeted_and_response_is_verified(self):
-        self.assertNotIn("wrangler.staging.toml", self.text)
+    def test_secret_sync_and_probe_are_limited_to_staging_worker(self):
+        self.assertIn("--name binance-backup-fallback-scheduler-staging", self.text)
+        self.assertIn("--config wrangler.staging.toml", self.text)
         self.assertIn("binance-backup-fallback-scheduler-staging.shehrozjavedjaved542.workers.dev/__staging/lock-contention", self.text)
         self.assertIn("(.claim_statuses | sort) == [204, 409]", self.text)
         self.assertIn("released", self.text)
+        self.assertNotIn("wrangler deploy", self.text)
         self.assertNotIn("binance-backup-fallback-scheduler.workers.dev", self.text)
 
     def test_only_github_read_permission_is_granted(self):

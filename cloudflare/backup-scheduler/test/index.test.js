@@ -1088,3 +1088,12 @@ test("staging GitHub identity probe classifies HTTP 429 as rate limiting", async
     globalThis.fetch = originalFetch;
   }
 });
+
+test("staging probe workflow synchronizes only the existing probe key to the scoped staging Worker before probing", () => {
+  const workflow = readFileSync(new URL("../../../.github/workflows/cloudflare-staging-do-contention-probe.yml", import.meta.url), "utf8");
+  assert.match(workflow, /CLOUDFLARE_API_TOKEN:\s*\$\{\{\s*secrets\.CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN\s*\}\}/);
+  assert.match(workflow, /STAGING_PROBE_KEY:\s*\$\{\{\s*secrets\.STAGING_PROBE_KEY\s*\}\}/);
+  assert.match(workflow, /wrangler secret put STAGING_PROBE_KEY[\s\S]*?--name binance-backup-fallback-scheduler-staging[\s\S]*?--config wrangler\.staging\.toml/);
+  assert.match(workflow, /working-directory:\s*cloudflare\/backup-scheduler/);
+  assert.doesNotMatch(workflow, /wrangler deploy(?! --dry-run)/);
+});
