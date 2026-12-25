@@ -417,6 +417,40 @@ test("fails closed when GitHub run history cannot be verified", async () => {
   assert.equal(dispatches, 0);
 });
 
+test("captures sanitized GitHub diagnostics when public workflow history is forbidden", async () => {
+  let dispatches = 0;
+  await assert.rejects(
+    runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async (_url, init = {}) => {
+        if (init.method === "POST") dispatches += 1;
+        return new Response(JSON.stringify({ message: "API rate limit exceeded for shared egress" }), {
+          status: 403,
+          headers: {
+            "content-type": "application/json",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": "1798183040",
+            "x-github-request-id": "ABC123:DEF456:123456:ABCDEF:12345678",
+          },
+        });
+      },
+    }),
+    (error) => {
+      assert.equal(error.status, 403);
+      assert.equal(error.endpoint, "/repos/owner/repo/actions/workflows/441503108/runs");
+      assert.equal(error.githubDiagnostics.reason, "github_rate_limited");
+      assert.equal(error.githubDiagnostics.rate_limit_remaining, "0");
+      assert.equal(error.githubDiagnostics.rate_limit_reset, "1798183040");
+      assert.match(error.githubDiagnostics.github_request_id, /^ABC123:/);
+      assert.equal(JSON.stringify(error.githubDiagnostics).includes("shared egress"), false);
+      return true;
+    },
+  );
+  assert.equal(dispatches, 0);
+});
+
 test("fails closed when GitHub returns malformed run history", async () => {
   let dispatches = 0;
   await assert.rejects(

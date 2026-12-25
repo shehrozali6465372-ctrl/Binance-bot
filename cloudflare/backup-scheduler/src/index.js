@@ -59,8 +59,18 @@ async function githubRequest(url, token, fetchImpl, init = {}) {
     },
   });
   if (!response.ok) {
+    let upstreamMessage = "";
+    try { upstreamMessage = String((await response.clone().json())?.message || ""); } catch {}
     const error = new Error("GitHub API request failed with status " + response.status);
     error.status = response.status;
+    error.endpoint = new URL(url).pathname;
+    error.githubDiagnostics = githubFailureDiagnostics(response, upstreamMessage);
+    console.error(JSON.stringify({
+      event: "github_api_request_failed",
+      endpoint: error.endpoint,
+      status: response.status,
+      ...error.githubDiagnostics,
+    }));
     throw error;
   }
   return response;
