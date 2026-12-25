@@ -109,8 +109,8 @@ class RestoreConfigTests(unittest.TestCase):
 
         source = (Path(__file__).parents[1] / 'scripts/restore_postgres_from_b2.py').read_text()
         template = (Path(__file__).parents[1] / 'scripts/provision_fresh_restore_acceptance_roles.sql.template').read_text()
-        self.assertRegex(template, r"CREATE ROLE binance_publisher_migration_login\\s+LOGIN NOINHERIT")
-        match = re.search(r"expected_tail = (\\[[^\\]]+\\])", source, re.DOTALL)
+        self.assertRegex(template, r"CREATE ROLE binance_publisher_migration_login\s+LOGIN NOINHERIT")
+        match = re.search(r"expected_tail = (\[[^\]]+\])", source, re.DOTALL)
         self.assertIsNotNone(match, "migration-login preflight expectations must remain explicit")
         expected_tail = ast.literal_eval(match.group(1))
         self.assertEqual(expected_tail[0:2], ["true", "false"])
