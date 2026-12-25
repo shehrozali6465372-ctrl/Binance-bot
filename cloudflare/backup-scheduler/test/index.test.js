@@ -1415,3 +1415,76 @@ test("production probes reject missing or invalid probe keys and do not run unde
     assert.equal(calls, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+test("durable rate-limit state preserves the longest cooldown and expires at its deadline", async () => {
+  const values = new Map();
+  const state = { storage: {
+    get: async (key) => values.get(key),
+    put: async (key, value) => values.set(key, value),
+    transaction: async (callback) => callback({
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      delete: async (key) => values.delete(key),
+    }),
+  } };
+  const lock = new BackupDispatchLock(state);
+  const save = (until) => lock.fetch(new Request("https://lock/rate-limit", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ blocked_until: until }),
+  }));
+  assert.equal((await save(5000)).status, 204);
+  assert.equal((await save(3000)).status, 204);
+  const active = await lock.fetch(new Request("https://lock/rate-limit?now=4000"));
+  assert.deepEqual(await active.json(), { blocked_until: 5000 });
+  const expired = await lock.fetch(new Request("https://lock/rate-limit?now=5000"));
+  assert.deepEqual(await expired.json(), { blocked_until: 0 });
+});
+
+test("durable rate-limit state rejects invalid deadlines", async () => {
+  const lock = new BackupDispatchLock({ storage: {
+    get: async () => undefined, put: async () => {}, transaction: async (callback) => callback({ get: async () => undefined, put: async () => {} }),
+  } });
+  const response = await lock.fetch(new Request("https://lock/rate-limit", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ blocked_until: -1 }),
+  }));
+  assert.equal(response.status, 400);
+});
+
+test("persists GitHub quota exhaustion across Cron invocations and suppresses API traffic during cooldown", async () => {
+  const objects = new Map();
+  const namespace = {
+    idFromName: (name) => name,
+    get: (id) => {
+      if (!objects.has(id)) {
+        const values = new Map();
+        const state = { storage: {
+          get: async (key) => values.get(key),
+          put: async (key, value) => values.set(key, value),
+          delete: async (key) => values.delete(key),
+          transaction: async (callback) => callback({
+            get: async (key) => values.get(key),
+            put: async (key, value) => values.set(key, value),
+            delete: async (key) => values.delete(key),
+          }),
+        } };
+        objects.set(id, new BackupDispatchLock(state));
+      }
+      return objects.get(id);
+    },
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: namespace };
+  const firstNow = Date.parse("2026-12-08T22:00:00.000Z");
+  const resetSeconds = Math.floor((firstNow + 30 * 60_000) / 1000);
+  let githubCalls = 0;
+  const fetchImpl = async () => {
+    githubCalls += 1;
+    return jsonResponse({ workflow_runs: [] }, 200, {
+      "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(resetSeconds),
+    });
+  };
+  await assert.rejects(runBackupFallback({ env: guardedEnv, scheduledTime, now: firstNow, fetchImpl }), /rate limit exhausted/);
+  assert.equal(githubCalls, 1);
+  await assert.rejects(runBackupFallback({
+    env: guardedEnv, scheduledTime, now: firstNow + 15 * 60_000, fetchImpl,
+  }), /rate-limit cooldown active/);
+  assert.equal(githubCalls, 1, "a later Cron invocation must not contact GitHub during the persisted cooldown");
+});
