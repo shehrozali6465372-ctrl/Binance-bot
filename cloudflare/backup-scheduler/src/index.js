@@ -18,9 +18,25 @@ function githubFailureDiagnostics(response, upstreamMessage = "") {
   const retryAfter = response.headers.get("retry-after");
   const requestId = response.headers.get("x-github-request-id");
   const ssoHeader = response.headers.get("x-github-sso") || "";
+  const contentType = response.headers.get("content-type") || "";
+  const serverHeader = response.headers.get("server") || "";
+  const cloudflareRayPresent = Boolean(response.headers.get("cf-ray"));
+  const normalizedMessage = upstreamMessage.trim();
   const rateLimited = remaining === "0" || /^\d+$/.test(retryAfter || "") || /rate limit|secondary rate limit|abuse detection/i.test(upstreamMessage);
   const ssoRequired = /(?:^|[,; ])required(?:$|[,; ])/i.test(ssoHeader);
   const safe = {};
+  if (response.status === 403 || response.status === 429) {
+    safe.upstream_content_type = !contentType ? "missing" : /application\/json/i.test(contentType) ? "json" : "non_json";
+    safe.upstream_server_class = cloudflareRayPresent || /cloudflare/i.test(serverHeader)
+      ? "cloudflare_edge"
+      : requestId || /github/i.test(serverHeader) ? "github"
+        : serverHeader ? "other" : "missing";
+    safe.upstream_message_class = !normalizedMessage ? "missing"
+      : /^forbidden\.?$/i.test(normalizedMessage) ? "generic_forbidden"
+        : /rate limit|secondary rate limit|abuse detection/i.test(normalizedMessage) ? "rate_limit"
+          : /resource not accessible|requires authentication|bad credentials|authentication required|not found/i.test(normalizedMessage) ? "known_rejection"
+            : "unclassified";
+  }
   if (requestId && /^[A-Za-z0-9:-]{1,100}$/.test(requestId)) safe.github_request_id = requestId;
   if (remaining && /^\d{1,10}$/.test(remaining)) safe.rate_limit_remaining = remaining;
   if (reset && /^\d{1,12}$/.test(reset)) safe.rate_limit_reset = reset;

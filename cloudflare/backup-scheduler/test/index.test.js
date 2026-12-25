@@ -478,6 +478,35 @@ test("classifies GitHub 403 response messages without logging upstream text", as
   }
 });
 
+test("classifies upstream 403 origin and content type without exposing response content", async () => {
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    await assert.rejects(runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async () => new Response("<html>Access denied: private edge detail</html>", {
+        status: 403,
+        headers: { "content-type": "text/html", server: "cloudflare", "cf-ray": "safe-ray-id" },
+      }),
+    }), (error) => {
+      assert.equal(error.githubDiagnostics.reason, "github_forbidden_other");
+      assert.equal(error.githubDiagnostics.upstream_content_type, "non_json");
+      assert.equal(error.githubDiagnostics.upstream_server_class, "cloudflare_edge");
+      assert.equal(error.githubDiagnostics.upstream_message_class, "missing");
+      return true;
+    });
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].includes("Access denied"), false);
+    assert.equal(logged[0].includes("private edge detail"), false);
+    assert.equal(logged[0].includes("safe-ray-id"), false);
+  } finally {
+    console.error = originalError;
+  }
+});
+
 test("fails closed when GitHub returns malformed run history", async () => {
   let dispatches = 0;
   await assert.rejects(
