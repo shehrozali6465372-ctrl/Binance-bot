@@ -272,7 +272,7 @@ def run_restore(cfg: RestoreConfig) -> str:
         fields = probe.stdout.strip().split("\t")
         if migration_mode:
             expected_tail = [
-                "true", "false", "false", "false", "true", "true", "binance_publisher_owner",
+                "true", "true", "false", "false", "true", "true", "binance_publisher_owner",
                 "true", "true", "true", "true", "true", "true", "false", "true", "true",
             ]
             if (len(fields) != 24 or fields[0] != cfg.expected_database or fields[1] != cfg.expected_role
