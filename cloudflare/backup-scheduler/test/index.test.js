@@ -110,6 +110,7 @@ test("dispatches fallback only when the scheduled backup is absent after grace",
   assert.equal(result.action, "dispatched");
   assert.equal(calls.length, 2);
   assert.match(calls[0].url, /actions\/workflows\/441503108\/runs\?branch=main/);
+  assert.equal(calls[0].init.headers.Authorization, undefined, "public workflow history reads must not use the dispatch token");
   assert.match(calls[1].url, /actions\/workflows\/441503108\/dispatches$/);
   assert.deepEqual(JSON.parse(calls[1].init.body), { ref: "main", inputs: { recovery_run: true, recovery_slot_utc: "2026-12-08T03:30:00Z" } });
   assert.equal(calls[1].init.headers.Authorization, "Bearer test-token");
@@ -315,6 +316,7 @@ test("dispatches recovery when the scheduled workflow failed", async () => {
 
 test("counts a completed run only after its encrypted backup job is verified", async () => {
   let jobChecks = 0;
+  let jobReadAuthorization;
   let dispatches = 0;
   const result = await runBackupFallback({
     env,
@@ -327,6 +329,7 @@ test("counts a completed run only after its encrypted backup job is verified", a
       }
       if (String(url).includes("/actions/runs/7001/jobs")) {
         jobChecks += 1;
+        jobReadAuthorization = init.headers?.Authorization;
         return jsonResponse({ jobs: [{ name: "Read-only encrypted off-site backup", conclusion: "success" }] });
       }
       return jsonResponse({ workflow_runs: [{
@@ -341,6 +344,7 @@ test("counts a completed run only after its encrypted backup job is verified", a
   });
   assert.equal(result.action, "already_started");
   assert.equal(jobChecks, 1);
+  assert.equal(jobReadAuthorization, undefined, "public backup-job reads must not use the dispatch token");
   assert.equal(dispatches, 0);
 });
 
