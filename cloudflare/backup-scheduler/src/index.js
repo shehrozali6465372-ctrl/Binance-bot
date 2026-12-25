@@ -28,6 +28,12 @@ function githubFailureDiagnostics(response, upstreamMessage = "") {
   if (ssoHeader) safe.sso_authorization_required = ssoRequired;
   if ((response.status === 403 || response.status === 429) && rateLimited) safe.reason = "github_rate_limited";
   else if (response.status === 403 && ssoRequired) safe.reason = "github_sso_authorization_required";
+  else if (/resource not accessible by personal access token/i.test(upstreamMessage)) safe.reason = "github_token_lacks_repository_permission";
+  else if (/resource not accessible by integration/i.test(upstreamMessage)) safe.reason = "github_resource_not_accessible";
+  else if (/requires authentication|bad credentials|authentication required/i.test(upstreamMessage)) safe.reason = "github_authentication_required";
+  else if ((response.status === 403 || response.status === 404) && /not found/i.test(upstreamMessage)) safe.reason = "github_not_found_or_private";
+  else if (response.status === 403) safe.reason = "github_forbidden_other";
+  else if ((response.status === 403 || response.status === 404 || response.status === 429) && !safe.reason) safe.reason = "github_response_unclassified";
   return safe;
 }
 
