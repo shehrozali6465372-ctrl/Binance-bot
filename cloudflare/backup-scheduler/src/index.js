@@ -3,6 +3,7 @@ const FALLBACK_GRACE_MS = 18 * 60 * 60 * 1000;
 const EXPECTED_BACKUP_HOUR_UTC = 3;
 const EXPECTED_BACKUP_MINUTE_UTC = 30;
 const MAX_HISTORY_PAGES = 10;
+const MAX_GITHUB_REQUESTS_PER_INVOCATION = 20;
 
 
 function githubFetchFailure(endpoint, error) {
@@ -213,6 +214,21 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   const branch = requiredEnv(env, "GITHUB_DEFAULT_BRANCH");
   const currentTime = typeof now === "number" ? now : new Date(now).getTime();
   if (!Number.isFinite(currentTime)) throw new Error("now must be a valid timestamp");
+  let githubRequestCount = 0;
+  let githubRateLimitRemaining = null;
+  const budgetedFetch = async (url, init) => {
+    if (githubRateLimitRemaining === 0) {
+      throw new Error("GitHub API rate limit exhausted; stopping this invocation until the provider reset window");
+    }
+    if (githubRequestCount >= MAX_GITHUB_REQUESTS_PER_INVOCATION) {
+      throw new Error("GitHub API request budget exceeded for this invocation");
+    }
+    githubRequestCount += 1;
+    const response = await fetchImpl(url, init);
+    const remaining = response.headers.get("x-ratelimit-remaining");
+    if (remaining !== null && /^\d+$/.test(remaining)) githubRateLimitRemaining = Number(remaining);
+    return response;
+  };
   const lockNamespace = env.BACKUP_DISPATCH_LOCK;
   if (!lockNamespace || typeof lockNamespace.idFromName !== "function" || typeof lockNamespace.get !== "function") {
     throw new Error("BACKUP_DISPATCH_LOCK durable binding is required before dispatch");
@@ -272,7 +288,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   let inFlightBackupObserved = false;
   const observedRunIds = new Set();
   for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
-    const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
+    const historyResponse = await githubRequest(pageUrl, token, budgetedFetch);
     const history = await historyResponse.json();
     if (
       !Array.isArray(history?.workflow_runs) ||
@@ -305,7 +321,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
       throw new Error("GitHub workflow run history response is inconsistent");
     }
     for (const run of history.workflow_runs) {
-      const coverage = await backupRunCoverage(run, branch, window, currentTime, base, token, fetchImpl);
+      const coverage = await backupRunCoverage(run, branch, window, currentTime, base, token, budgetedFetch);
       if (coverage === "covered") {
         const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
         await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
@@ -347,7 +363,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   const dispatchUrl = base + "/actions/workflows/" + workflow + "/dispatches";
   try {
     const recoverySlotUtc = window.start.toISOString().replace(".000Z", "Z");
-    await githubRequest(dispatchUrl, token, fetchImpl, {
+    await githubRequest(dispatchUrl, token, budgetedFetch, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

@@ -118,6 +118,43 @@ test("dispatches fallback only when the scheduled backup is absent after grace",
   assert.equal(calls[1].init.headers["User-Agent"], "Binance-Square-Backup-Scheduler");
 });
 
+test("enforces a hard per-invocation GitHub API request budget and never dispatches after exhaustion", async () => {
+  let githubCalls = 0;
+  let dispatchCalls = 0;
+  const runs = Array.from({ length: 21 }, () => ({
+    head_branch: "main", event: "schedule", created_at: "2026-12-08T04:00:00.000Z",
+    status: "completed", conclusion: "success",
+  }));
+  const fetchImpl = async (url, init = {}) => {
+    githubCalls += 1;
+    if (init.method === "POST") { dispatchCalls += 1; return new Response(null, { status: 204 }); }
+    if (String(url).includes("/jobs?")) return jsonResponse({ jobs: [] });
+    return jsonResponse({ workflow_runs: runs });
+  };
+  await assert.rejects(
+    runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl }),
+    /GitHub API request budget exceeded/,
+  );
+  assert.equal(githubCalls, 20);
+  assert.equal(dispatchCalls, 0);
+});
+
+test("stops making GitHub API calls immediately when provider remaining quota reaches zero", async () => {
+  let githubCalls = 0;
+  const fetchImpl = async () => {
+    githubCalls += 1;
+    return jsonResponse({ workflow_runs: [{
+      head_branch: "main", event: "schedule", created_at: "2026-12-08T04:00:00.000Z",
+      status: "completed", conclusion: "success",
+    }] }, 200, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1798183040" });
+  };
+  await assert.rejects(
+    runBackupFallback({ env, scheduledTime, now: Date.parse("2026-12-08T22:00:00.000Z"), fetchImpl }),
+    /GitHub API rate limit exhausted/,
+  );
+  assert.equal(githubCalls, 1);
+});
+
 test("fallback dispatch includes the explicit recovery slot contract required by the daily backup workflow", async () => {
   let dispatchPayload;
   const fetchImpl = async (_url, init = {}) => {
