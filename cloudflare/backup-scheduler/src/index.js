@@ -3,6 +3,7 @@ const FALLBACK_GRACE_MS = 18 * 60 * 60 * 1000;
 const EXPECTED_BACKUP_HOUR_UTC = 3;
 const EXPECTED_BACKUP_MINUTE_UTC = 30;
 const MAX_HISTORY_PAGES = 10;
+const MAX_GITHUB_REQUESTS_PER_INVOCATION = 20;
 
 
 function githubFetchFailure(endpoint, error) {
@@ -213,9 +214,62 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   const branch = requiredEnv(env, "GITHUB_DEFAULT_BRANCH");
   const currentTime = typeof now === "number" ? now : new Date(now).getTime();
   if (!Number.isFinite(currentTime)) throw new Error("now must be a valid timestamp");
+  let githubRequestCount = 0;
+  let githubRateLimitRemaining = null;
+  const budgetedFetch = async (url, init) => {
+    if (githubRateLimitRemaining === 0) {
+      throw new Error("GitHub API rate limit exhausted; stopping this invocation until the provider reset window");
+    }
+    if (githubRequestCount >= MAX_GITHUB_REQUESTS_PER_INVOCATION) {
+      throw new Error("GitHub API request budget exceeded for this invocation");
+    }
+    githubRequestCount += 1;
+    const response = await fetchImpl(url, init);
+    const remaining = response.headers.get("x-ratelimit-remaining");
+    if (remaining !== null && /^\d+$/.test(remaining)) githubRateLimitRemaining = Number(remaining);
+    const retryAfter = response.headers.get("retry-after");
+    const reset = response.headers.get("x-ratelimit-reset");
+    let secondaryRateLimit = response.status === 429;
+    if (response.status === 403) {
+      try {
+        const message = String((await response.clone().json())?.message || "");
+        secondaryRateLimit = /rate limit|secondary rate limit|abuse detection/i.test(message);
+      } catch {}
+    }
+    const deadlines = [];
+    if (githubRateLimitRemaining === 0 && reset && /^\d{1,12}$/.test(reset)) deadlines.push(Number(reset) * 1000 + 3000);
+    if (retryAfter && /^\d{1,6}$/.test(retryAfter)) deadlines.push(currentTime + Number(retryAfter) * 1000 + 3000);
+    else if (retryAfter && Number.isFinite(Date.parse(retryAfter))) deadlines.push(Date.parse(retryAfter) + 3000);
+    const futureDeadlines = deadlines.filter((deadline) => Number.isSafeInteger(deadline) && deadline > currentTime);
+    if (secondaryRateLimit && futureDeadlines.length === 0) futureDeadlines.push(currentTime + 60_000);
+    if (githubRateLimitRemaining === 0 && futureDeadlines.length === 0) futureDeadlines.push(currentTime + 60_000);
+    if (futureDeadlines.length) {
+      const blockedUntil = Math.max(...futureDeadlines);
+      const persisted = await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blocked_until: blockedUntil }),
+      }));
+      if (!persisted.ok) throw new Error("Could not persist GitHub API rate-limit cooldown");
+    }
+    return response;
+  };
   const lockNamespace = env.BACKUP_DISPATCH_LOCK;
   if (!lockNamespace || typeof lockNamespace.idFromName !== "function" || typeof lockNamespace.get !== "function") {
     throw new Error("BACKUP_DISPATCH_LOCK durable binding is required before dispatch");
+  }
+  const rateCoordinator = lockNamespace.get(lockNamespace.idFromName("github-api-rate-limit"));
+  const rateStateResponse = await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit?now=" + encodeURIComponent(String(currentTime))));
+  if (!rateStateResponse.ok || rateStateResponse.status !== 200) {
+    throw new Error("Could not read durable GitHub API rate-limit state");
+  }
+  let rateState;
+  try { rateState = await rateStateResponse.json(); }
+  catch { throw new Error("Durable GitHub API rate-limit state is malformed"); }
+  if (!Number.isSafeInteger(rateState?.blocked_until) || rateState.blocked_until < 0) {
+    throw new Error("Durable GitHub API rate-limit state is invalid");
+  }
+  if (rateState.blocked_until > currentTime) {
+    throw new Error("GitHub API rate-limit cooldown active until " + new Date(rateState.blocked_until).toISOString());
   }
   const activeCoordinator = lockNamespace.get(lockNamespace.idFromName("active-backup-slot"));
   const activeResponse = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/active", { method: "GET" }));
@@ -272,7 +326,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   let inFlightBackupObserved = false;
   const observedRunIds = new Set();
   for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
-    const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
+    const historyResponse = await githubRequest(pageUrl, token, budgetedFetch);
     const history = await historyResponse.json();
     if (
       !Array.isArray(history?.workflow_runs) ||
@@ -305,7 +359,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
       throw new Error("GitHub workflow run history response is inconsistent");
     }
     for (const run of history.workflow_runs) {
-      const coverage = await backupRunCoverage(run, branch, window, currentTime, base, token, fetchImpl);
+      const coverage = await backupRunCoverage(run, branch, window, currentTime, base, token, budgetedFetch);
       if (coverage === "covered") {
         const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
         await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
@@ -347,7 +401,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   const dispatchUrl = base + "/actions/workflows/" + workflow + "/dispatches";
   try {
     const recoverySlotUtc = window.start.toISOString().replace(".000Z", "Z");
-    await githubRequest(dispatchUrl, token, fetchImpl, {
+    await githubRequest(dispatchUrl, token, budgetedFetch, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -380,7 +434,32 @@ export class BackupDispatchLock {
   }
 
   async fetch(request) {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path === "/rate-limit" && request.method === "GET") {
+      const now = Number(url.searchParams.get("now"));
+      if (!Number.isFinite(now)) return new Response("Invalid clock", { status: 400 });
+      const blockedUntil = await this.state.storage.transaction(async (txn) => {
+        const current = await txn.get("github_rate_limit_blocked_until") || 0;
+        if (current <= now) {
+          if (current) await txn.delete("github_rate_limit_blocked_until");
+          return 0;
+        }
+        return current;
+      });
+      return Response.json({ blocked_until: blockedUntil });
+    }
+    if (path === "/rate-limit" && request.method === "POST") {
+      const payload = await request.json();
+      if (!Number.isSafeInteger(payload?.blocked_until) || payload.blocked_until <= 0) {
+        return new Response("Invalid rate-limit deadline", { status: 400 });
+      }
+      await this.state.storage.transaction(async (txn) => {
+        const existing = await txn.get("github_rate_limit_blocked_until") || 0;
+        await txn.put("github_rate_limit_blocked_until", Math.max(existing, payload.blocked_until));
+      });
+      return new Response(null, { status: 204 });
+    }
     if (path === "/active" && request.method === "GET") {
       return Response.json({
         active_slot: await this.state.storage.get("active_slot") || null,
@@ -642,7 +721,31 @@ export default {
       const release = await lock.fetch(new Request("https://backup-dispatch-lock/release", { method: "POST" }));
       released = release.status === 204;
     }
-    const ok = winnerCount === 1 && claimStatuses.filter((status) => status === 409).length === 1 && released;
-    return Response.json({ ok, claim_statuses: claimStatuses, released }, { status: ok ? 200 : 503 });
+    const lockOk = winnerCount === 1 && claimStatuses.filter((status) => status === 409).length === 1 && released;
+    const now = Date.now();
+    const blockedUntil = now + 30_000;
+    const rateCoordinator = namespace.get(namespace.idFromName("staging-rate-limit-probe-" + crypto.randomUUID()));
+    const saved = await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ blocked_until: blockedUntil }),
+    }));
+    const active = saved.status === 204
+      ? await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit?now=" + now))
+      : null;
+    let activeState;
+    try { activeState = active?.ok ? await active.json() : null; } catch {}
+    const expired = activeState?.blocked_until === blockedUntil
+      ? await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit?now=" + blockedUntil))
+      : null;
+    let expiredState;
+    try { expiredState = expired?.ok ? await expired.json() : null; } catch {}
+    const rateLimitOk = saved.status === 204 && activeState?.blocked_until === blockedUntil && expiredState?.blocked_until === 0;
+    const ok = lockOk && rateLimitOk;
+    return Response.json({
+      ok, claim_statuses: claimStatuses, released,
+      rate_limit_persisted: saved.status === 204,
+      rate_limit_active_cooldown: activeState?.blocked_until === blockedUntil,
+      rate_limit_expiry_cleared: expiredState?.blocked_until === 0,
+    }, { status: ok ? 200 : 503 });
   },
 };
