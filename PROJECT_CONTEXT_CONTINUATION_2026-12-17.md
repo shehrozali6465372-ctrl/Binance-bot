@@ -871,3 +871,66 @@ No production DB writes, migrations, B2 object/retention/Object Lock changes, cr
 - These two new environment secrets are not configured yet. Do not dispatch the probe or restore workflow until the replacement B2 key has exactly `listFiles` and `readFiles`, is scoped to bucket `binance-w2e-db-backups-2026`, and has exact prefix `postgres/daily/`.
 
 - Focused post-fix verification on the final secret-mapping branch: `tests.test_backup_receipts.BackupReceiptWorkflowContractTests.test_reconciliation_workflow_uses_dedicated_read_list_only_restore_key`, all `tests.test_b2_readonly_key_probe`, and all `tests.test_restore_postgres_from_b2` passed **49/49**; `compileall` and `git diff --check` passed. The hosted checks for the pre-empty-commit code revision also passed the formerly failing `python-layer1-tests` and `mocked-safety-tests`; final branch-head CI is being re-triggered by this context update.
+
+---
+## 2026-12-25 — GitHub API rate-limit guard, production deployment, and natural Cron verification
+
+### Incident and root-cause separation
+- Do not conflate the earlier GitHub API 403 with a confirmed rate-limit event. The earlier authenticated-history/backup-job verification 403 was traced to the relevant GitHub GET requests not carrying the configured authentication; PR #284 fixed those requests to use the configured GITHUB_TOKEN.
+- PR #285 addressed a separate reliability gap: the scheduler had no explicit per-invocation GitHub API request budget and no durable cross-invocation cooldown protection for primary/secondary rate limiting. This was preventative hardening. No production 429 or actual quota-exhaustion event has been intentionally induced or observed.
+- PR #285 root cause: absent request-budget enforcement, immediate stop-on-zero-quota behavior, and persistent cooldown coordination meant repeated scheduled invocations could continue making GitHub API calls without a shared cooldown guard when GitHub reported primary/secondary rate limiting.
+
+### PR #285 implementation and exact policy
+- PR: https://github.com/shehrozali6465372-ctrl/Binance-bot/pull/285
+- Title: Add GitHub API request budget and quota guard.
+- Merged 2026-12-25 09:46:08 UTC (14:46:08 PKT) as merge commit 3ca0a27d6ed06b9166af86b115816b1d0828f92e. PR state verified closed/merged.
+- Reviewed source branch head: 03a8df05ba170a54b4c8b0762ebe8cca6103aa2a.
+- Production main source file: cloudflare/backup-scheduler/src/index.js, blob SHA 775f1e703ea5dc371d7898c51395c8b4bc607136.
+- Exact rate-limit controls:
+  1. Hard cap: 20 GitHub API requests per scheduler invocation. Stop issuing additional GitHub API requests when this budget is reached.
+  2. Immediate quota stop: if X-RateLimit-Remaining is 0, issue no subsequent GitHub API request during that invocation.
+  3. Primary reset cooldown: use X-RateLimit-Reset (Unix epoch seconds), convert to milliseconds, and add a 3-second safety buffer.
+  4. Retry-After cooldown: accept numeric seconds or an HTTP-date, then add a 3-second safety buffer.
+  5. Fallback cooldown: if a rate-limit response has no usable future deadline, persist a conservative 60-second cooldown.
+  6. Shared persistence: persist cooldown in the existing Durable Object namespace/class under separate identity github-api-rate-limit; separate from active backup-slot/dispatch-lock state.
+  7. Fail closed: if durable cooldown state cannot be read, is malformed, or invalid, scheduler execution fails closed rather than continuing GitHub API calls.
+  8. No cooldown shortening: updates only extend the stored deadline. Expiry read and conditional deletion are atomic in a Durable Object storage transaction, preventing an old expiry read from deleting a concurrently extended cooldown.
+- 20 is the scheduler's own request-count cap, not a GitHub quota limit.
+
+### Verification before production deployment
+- Scheduler test suite: 64 passed, 0 failed, 0 skipped.
+- git diff --check: PASS.
+- Latest PR-head GitHub Actions: 10 applicable checks successful; run-agent skipped by workflow conditions (not a failed check).
+- Live staging probe succeeded and exercised Durable Object contention plus rate-limit cooldown persistence, active cooldown, and expiry. Staging Worker version: 16dd7db7-4598-4645-8dce-69cb3751dcba.
+- Staging GitHub token identity and repository access were verified without exposing the token. Staging remained isolated and has no production Cron.
+- No deliberate production quota exhaustion or fake GitHub 429 was performed.
+
+### Production deployment — verified
+- Production Worker: binance-backup-fallback-scheduler.
+- Deployed version 16: b168e971-a509-4ae1-9731-dac66e706e61.
+- Deployment ID: 9248322f-66e0-442a-9265-69a077f8d1c4; deployment list verified 100% traffic on version 16.
+- Exact scheduler source from merged main was deployed. Existing Durable Object namespace/class, environment configuration, plain-text binding names, secret binding names, and observability configuration were preserved.
+- Existing Cron remains */15 * * * * (every 15 minutes).
+- Secret values were not read, copied, printed, or exposed. Never reveal GitHub tokens, probe keys, or B2 Master Application Key material.
+- No manual backup workflow dispatch was issued as part of deployment or verification.
+
+### First natural production Cron after version 16 deployment — PASS
+Cloudflare production observability query for 2026-12-25 10:00:00–10:02:00 UTC returned:
+- Scheduled event timestamp: 2026-12-25 10:00:31.652 UTC (15:00:31.652 PKT).
+- Cron trigger */15 * * * *; event type scheduled; origin scheduled.
+- Executing version b168e971-a509-4ae1-9731-dac66e706e61 (deployed version 16).
+- Worker outcome ok; wall time 488 ms; CPU time 2 ms.
+- Same invocation/version recorded successful Durable Object calls:
+  - GET /rate-limit at 10:00:31.446 UTC, outcome ok.
+  - GET /active at 10:00:31.567 UTC, outcome ok.
+- This proves the natural Cron event ran on version 16 and both Durable Object read paths returned successfully. It does not prove a GitHub API request occurred: no GitHub API call or backup workflow dispatch was present in this invocation's correlated logs. The next eligible backup-window path still requires separate runtime evidence.
+
+### Current status and remaining gates (2026-12-25)
+- Rate-limit guard implementation: merged, deployed to production version 16, and its first natural Cron plus both DO read paths verified.
+- Live GitHub rate-limit response handling: not directly observed in production; no quota exhaustion/429 was induced. Unit tests and staging persistence/expiry probe are the available evidence.
+- GitHub API/backup-window path: still needs a naturally eligible invocation with evidence of authenticated GitHub API calls and the expected safe dispatch/skip result. Do not manually dispatch a backup workflow to manufacture this evidence.
+- Backup RPO/schedule reliability: sustained native hourly schedule reliability and ongoing RPO compliance remain separate gates. A point-in-time successful RPO check does not prove future uninterrupted cadence or remove the scheduler reliability gate.
+- Disaster recovery: end-to-end encrypted B2 archive AGE decryption, isolated PostgreSQL restore, application-role/ACL recovery, application acceptance, and measured RTO <= 4 hours remain unproven.
+- B2 retention/Object Lock: latest recorded read-only bucket audit (2026-12-23) observed Object Lock disabled and no default retention; daily-prefix lifecycle hides after 14 days and deletes one day after hiding. These are observed settings, not a PASS for immutable retention. Dedicated read-only audit evidence/credential and an owner-approved retention design remain separate work.
+- Production publishing, CMS ingestion, and media recovery remain disabled. Overall project status remains PARTIAL / NOT PRODUCTION-READY / NO-GO until every production gate is evidenced and the user explicitly approves activation.
+- Continue from this checkpoint without redesigning architecture, duplicating completed work, weakening fail-closed checks, or exposing secrets.
