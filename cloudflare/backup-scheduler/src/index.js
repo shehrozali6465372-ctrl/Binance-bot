@@ -173,7 +173,7 @@ async function backupRunCoverage(run, branch, window, now, base, token, fetchImp
     throw new Error("GitHub workflow run ID is invalid for backup job verification");
   }
   const jobsUrl = base + "/actions/runs/" + encodeURIComponent(String(run.id)) + "/jobs?per_page=100";
-  const jobsResponse = await githubRequest(jobsUrl, null, fetchImpl);
+  const jobsResponse = await githubRequest(jobsUrl, token, fetchImpl);
   const jobsPayload = await jobsResponse.json();
   if (!Array.isArray(jobsPayload?.jobs)) {
     throw new Error("GitHub backup job verification response is invalid");
@@ -272,7 +272,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   let inFlightBackupObserved = false;
   const observedRunIds = new Set();
   for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
-    const historyResponse = await githubRequest(pageUrl, null, fetchImpl);
+    const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
     const history = await historyResponse.json();
     if (
       !Array.isArray(history?.workflow_runs) ||

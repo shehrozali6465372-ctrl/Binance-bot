@@ -110,7 +110,7 @@ test("dispatches fallback only when the scheduled backup is absent after grace",
   assert.equal(result.action, "dispatched");
   assert.equal(calls.length, 2);
   assert.match(calls[0].url, /actions\/workflows\/441503108\/runs\?branch=main/);
-  assert.equal(calls[0].init.headers.Authorization, undefined, "public workflow history reads must not use the dispatch token");
+  assert.equal(calls[0].init.headers.Authorization, "Bearer test-token", "workflow history reads must use the configured Actions read token");
   assert.equal(calls[0].init.headers["User-Agent"], "Binance-Square-Backup-Scheduler");
   assert.match(calls[1].url, /actions\/workflows\/441503108\/dispatches$/);
   assert.deepEqual(JSON.parse(calls[1].init.body), { ref: "main", inputs: { recovery_run: true, recovery_slot_utc: "2026-12-08T03:30:00Z" } });
@@ -348,7 +348,7 @@ test("counts a completed run only after its encrypted backup job is verified", a
   });
   assert.equal(result.action, "already_started");
   assert.equal(jobChecks, 1);
-  assert.equal(jobReadAuthorization, undefined, "public backup-job reads must not use the dispatch token");
+  assert.equal(jobReadAuthorization, "Bearer test-token", "backup-job reads must use the configured Actions read token");
   assert.equal(jobReadUserAgent, "Binance-Square-Backup-Scheduler");
   assert.equal(dispatches, 0);
 });
