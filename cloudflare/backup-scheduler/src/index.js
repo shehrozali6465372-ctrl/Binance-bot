@@ -237,11 +237,12 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
       } catch {}
     }
     const deadlines = [];
-    if (remaining === "0" && reset && /^\d{1,12}$/.test(reset)) deadlines.push(Number(reset) * 1000 + 3000);
+    if (githubRateLimitRemaining === 0 && reset && /^\d{1,12}$/.test(reset)) deadlines.push(Number(reset) * 1000 + 3000);
     if (retryAfter && /^\d{1,6}$/.test(retryAfter)) deadlines.push(currentTime + Number(retryAfter) * 1000 + 3000);
+    else if (retryAfter && Number.isFinite(Date.parse(retryAfter))) deadlines.push(Date.parse(retryAfter) + 3000);
     const futureDeadlines = deadlines.filter((deadline) => Number.isSafeInteger(deadline) && deadline > currentTime);
     if (secondaryRateLimit && futureDeadlines.length === 0) futureDeadlines.push(currentTime + 60_000);
-    if (remaining === "0" && futureDeadlines.length === 0) futureDeadlines.push(currentTime + 60_000);
+    if (githubRateLimitRemaining === 0 && futureDeadlines.length === 0) futureDeadlines.push(currentTime + 60_000);
     if (futureDeadlines.length) {
       const blockedUntil = Math.max(...futureDeadlines);
       const persisted = await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit", {
@@ -258,12 +259,17 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   }
   const rateCoordinator = lockNamespace.get(lockNamespace.idFromName("github-api-rate-limit"));
   const rateStateResponse = await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit?now=" + encodeURIComponent(String(currentTime))));
-  if (rateStateResponse.status !== 204 && rateStateResponse.body) {
-    if (!rateStateResponse.ok) throw new Error("Could not read durable GitHub API rate-limit state");
-    const rateState = await rateStateResponse.json();
-    if (Number.isFinite(rateState?.blocked_until) && rateState.blocked_until > currentTime) {
-      throw new Error("GitHub API rate-limit cooldown active until " + new Date(rateState.blocked_until).toISOString());
-    }
+  if (!rateStateResponse.ok || rateStateResponse.status !== 200) {
+    throw new Error("Could not read durable GitHub API rate-limit state");
+  }
+  let rateState;
+  try { rateState = await rateStateResponse.json(); }
+  catch { throw new Error("Durable GitHub API rate-limit state is malformed"); }
+  if (!Number.isSafeInteger(rateState?.blocked_until) || rateState.blocked_until < 0) {
+    throw new Error("Durable GitHub API rate-limit state is invalid");
+  }
+  if (rateState.blocked_until > currentTime) {
+    throw new Error("GitHub API rate-limit cooldown active until " + new Date(rateState.blocked_until).toISOString());
   }
   const activeCoordinator = lockNamespace.get(lockNamespace.idFromName("active-backup-slot"));
   const activeResponse = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/active", { method: "GET" }));

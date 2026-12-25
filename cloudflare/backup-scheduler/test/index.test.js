@@ -15,6 +15,7 @@ const env = {
     get: (id) => ({
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
+        if (id === "github-api-rate-limit" && path === "/rate-limit" && request.method === "GET") return Response.json({ blocked_until: 0 });
         if (id === "active-backup-slot" && path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
         if (id === "active-backup-slot" && path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
         return new Response(null, { status: 204 });
@@ -174,9 +175,10 @@ test("does not dispatch the same slot twice while an accepted dispatch is not ye
   let dispatches = 0;
   const lock = {
     idFromName: (name) => name,
-    get: () => ({
+    get: (id) => ({
       fetch: async (request) => {
         const path = new URL(typeof request === "string" ? request : request.url).pathname;
+        if (id === "github-api-rate-limit" && path === "/rate-limit") return Response.json({ blocked_until: 0 });
         if (path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
         if (path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
         if (path === "/claim") {
@@ -240,7 +242,9 @@ test("retains an overdue backup slot across midnight when GitHub history is temp
   const lockBySlot = new Map();
   const durable = {
     idFromName: (name) => name,
-    get: (id) => id === "active-backup-slot" ? activeObject : {
+    get: (id) => id === "active-backup-slot" ? activeObject : id === "github-api-rate-limit" ? {
+      fetch: async () => Response.json({ blocked_until: 0 }),
+    } : {
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
         if (path === "/claim") {
@@ -1487,4 +1491,52 @@ test("persists GitHub quota exhaustion across Cron invocations and suppresses AP
     env: guardedEnv, scheduledTime, now: firstNow + 15 * 60_000, fetchImpl,
   }), /rate-limit cooldown active/);
   assert.equal(githubCalls, 1, "a later Cron invocation must not contact GitHub during the persisted cooldown");
+});
+
+test("persists HTTP 429 Retry-After cooldown and blocks later Cron invocations", async () => {
+  const objects = new Map();
+  const namespace = {
+    idFromName: (name) => name,
+    get: (id) => {
+      if (!objects.has(id)) {
+        const values = new Map();
+        const state = { storage: {
+          get: async (key) => values.get(key), put: async (key, value) => values.set(key, value),
+          delete: async (key) => values.delete(key),
+          transaction: async (callback) => callback({
+            get: async (key) => values.get(key), put: async (key, value) => values.set(key, value),
+            delete: async (key) => values.delete(key),
+          }),
+        } };
+        objects.set(id, new BackupDispatchLock(state));
+      }
+      return objects.get(id);
+    },
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: namespace };
+  const firstNow = Date.parse("2026-12-08T22:00:00.000Z");
+  let githubCalls = 0;
+  const fetchImpl = async () => {
+    githubCalls += 1;
+    return jsonResponse({ message: "secondary rate limit" }, 429, { "retry-after": "120" });
+  };
+  await assert.rejects(runBackupFallback({ env: guardedEnv, scheduledTime, now: firstNow, fetchImpl }), /GitHub API/);
+  assert.equal(githubCalls, 1);
+  await assert.rejects(runBackupFallback({ env: guardedEnv, scheduledTime, now: firstNow + 60_000, fetchImpl }), /rate-limit cooldown active/);
+  assert.equal(githubCalls, 1);
+});
+
+test("fails closed when durable GitHub rate-limit state is malformed", async () => {
+  let githubCalls = 0;
+  const namespace = {
+    idFromName: (name) => name,
+    get: (name) => ({ fetch: async () => name === "github-api-rate-limit"
+      ? new Response(null, { status: 200 })
+      : Response.json({ active_slot: null }) }),
+  };
+  await assert.rejects(runBackupFallback({
+    env: { ...env, BACKUP_DISPATCH_LOCK: namespace }, scheduledTime,
+    fetchImpl: async () => { githubCalls += 1; return jsonResponse({ workflow_runs: [] }); },
+  }), /rate-limit state is malformed/);
+  assert.equal(githubCalls, 0);
 });
