@@ -438,12 +438,15 @@ export class BackupDispatchLock {
     const path = url.pathname;
     if (path === "/rate-limit" && request.method === "GET") {
       const now = Number(url.searchParams.get("now"));
-      const blockedUntil = await this.state.storage.get("github_rate_limit_blocked_until") || 0;
       if (!Number.isFinite(now)) return new Response("Invalid clock", { status: 400 });
-      if (blockedUntil <= now) {
-        if (blockedUntil) await this.state.storage.transaction(async (txn) => txn.delete("github_rate_limit_blocked_until"));
-        return Response.json({ blocked_until: 0 });
-      }
+      const blockedUntil = await this.state.storage.transaction(async (txn) => {
+        const current = await txn.get("github_rate_limit_blocked_until") || 0;
+        if (current <= now) {
+          if (current) await txn.delete("github_rate_limit_blocked_until");
+          return 0;
+        }
+        return current;
+      });
       return Response.json({ blocked_until: blockedUntil });
     }
     if (path === "/rate-limit" && request.method === "POST") {
@@ -632,7 +635,7 @@ export default {
     }
 
     if (
-      !["/__staging/lock-contention", "/__staging/github-auth", "/__staging/github-repo-access"].includes(pathname) ||
+      !["/__staging/lock-contention", "/__staging/rate-limit-persistence", "/__staging/github-auth", "/__staging/github-repo-access"].includes(pathname) ||
       request.method !== "POST" ||
       env?.GITHUB_DEFAULT_BRANCH !== "staging" ||
       env?.GITHUB_BACKUP_WORKFLOW_ID !== "0" ||
@@ -703,6 +706,28 @@ export default {
     const namespace = env.BACKUP_DISPATCH_LOCK;
     if (!namespace || typeof namespace.idFromName !== "function" || typeof namespace.get !== "function") {
       return new Response("Staging probe unavailable", { status: 503 });
+    }
+
+    if (pathname === "/__staging/rate-limit-persistence") {
+      const now = Date.now();
+      const blockedUntil = now + 30_000;
+      const rateCoordinator = namespace.get(namespace.idFromName("staging-rate-limit-probe-" + crypto.randomUUID()));
+      const saved = await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ blocked_until: blockedUntil }),
+      }));
+      if (saved.status !== 204) return Response.json({ ok: false, stage: "persist" }, { status: 503 });
+      const active = await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit?now=" + now));
+      if (!active.ok) return Response.json({ ok: false, stage: "read_active" }, { status: 503 });
+      let activeState;
+      try { activeState = await active.json(); } catch { return Response.json({ ok: false, stage: "parse_active" }, { status: 503 }); }
+      if (activeState?.blocked_until !== blockedUntil) return Response.json({ ok: false, stage: "verify_active" }, { status: 503 });
+      const expired = await rateCoordinator.fetch(new Request("https://backup-dispatch-lock/rate-limit?now=" + blockedUntil));
+      if (!expired.ok) return Response.json({ ok: false, stage: "read_expired" }, { status: 503 });
+      let expiredState;
+      try { expiredState = await expired.json(); } catch { return Response.json({ ok: false, stage: "parse_expired" }, { status: 503 }); }
+      const ok = expiredState?.blocked_until === 0;
+      return Response.json({ ok, persisted: true, active_cooldown: true, expired_cooldown_cleared: ok }, { status: ok ? 200 : 503 });
     }
 
     const probeId = namespace.idFromName("staging-contention-probe-" + crypto.randomUUID());

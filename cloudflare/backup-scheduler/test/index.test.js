@@ -1339,6 +1339,40 @@ test("staging GitHub identity probe classifies HTTP 429 as rate limiting", async
   }
 });
 
+test("authenticated staging rate-limit probe verifies real Durable Object persistence and expiry", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "r".repeat(40);
+  const valuesById = new Map();
+  const namespace = {
+    idFromName: (name) => name,
+    get: (id) => {
+      if (!valuesById.has(id)) {
+        const values = new Map();
+        const state = { storage: {
+          get: async (name) => values.get(name),
+          transaction: async (callback) => callback({
+            get: async (name) => values.get(name),
+            put: async (name, value) => values.set(name, value),
+            delete: async (name) => values.delete(name),
+          }),
+        } };
+        valuesById.set(id, new BackupDispatchLock(state));
+      }
+      return valuesById.get(id);
+    },
+  };
+  const response = await worker.fetch(new Request("https://staging.example/__staging/rate-limit-persistence", {
+    method: "POST", headers: { "x-staging-probe-key": key },
+  }), {
+    ...env, BACKUP_DISPATCH_LOCK: namespace, GITHUB_BACKUP_WORKFLOW_ID: "0",
+    GITHUB_DEFAULT_BRANCH: "staging", STAGING_PROBE_KEY: key,
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    ok: true, persisted: true, active_cooldown: true, expired_cooldown_cleared: true,
+  });
+});
+
 test("staging probe workflow synchronizes only the existing probe key to the scoped staging Worker before probing", () => {
   const workflow = readFileSync(new URL("../../../.github/workflows/cloudflare-staging-do-contention-probe.yml", import.meta.url), "utf8");
   assert.match(workflow, /CLOUDFLARE_API_TOKEN:\s*\$\{\{\s*secrets\.CLOUDFLARE_STAGING_WORKER_EDIT_TOKEN\s*\}\}/);
@@ -1441,6 +1475,29 @@ test("durable rate-limit state preserves the longest cooldown and expires at its
   assert.deepEqual(await active.json(), { blocked_until: 5000 });
   const expired = await lock.fetch(new Request("https://lock/rate-limit?now=5000"));
   assert.deepEqual(await expired.json(), { blocked_until: 0 });
+});
+
+test("expiring an old cooldown cannot delete a concurrently extended cooldown", async () => {
+  const values = new Map([["github_rate_limit_blocked_until", 5000]]);
+  let injectedConcurrentExtension = false;
+  const state = { storage: {
+    get: async (key) => values.get(key),
+    transaction: async (callback) => {
+      if (!injectedConcurrentExtension) {
+        injectedConcurrentExtension = true;
+        values.set("github_rate_limit_blocked_until", 9000);
+      }
+      return callback({
+        get: async (key) => values.get(key),
+        put: async (key, value) => values.set(key, value),
+        delete: async (key) => values.delete(key),
+      });
+    },
+  } };
+  const lock = new BackupDispatchLock(state);
+  const response = await lock.fetch(new Request("https://lock/rate-limit?now=6000"));
+  assert.deepEqual(await response.json(), { blocked_until: 9000 });
+  assert.equal(values.get("github_rate_limit_blocked_until"), 9000);
 });
 
 test("durable rate-limit state rejects invalid deadlines", async () => {
