@@ -113,7 +113,7 @@ class RestoreConfigTests(unittest.TestCase):
         match = re.search(r"expected_tail = (\[[^\]]+\])", source, re.DOTALL)
         self.assertIsNotNone(match, "migration-login preflight expectations must remain explicit")
         expected_tail = ast.literal_eval(match.group(1))
-        self.assertEqual(expected_tail[0:2], ["true", "false"])
+        self.assertEqual(expected_tail[1:3], ["true", "false"])
 
     def test_migration_login_preflight_requires_exact_neon_memberships_and_separate_schema_owner(self):
         query = restore_target_check_sql('binance_publisher_migration_login')
