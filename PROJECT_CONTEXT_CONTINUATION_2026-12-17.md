@@ -934,3 +934,14 @@ Cloudflare production observability query for 2026-12-25 10:00:00–10:02:00 UTC
 - B2 retention/Object Lock: latest recorded read-only bucket audit (2026-12-23) observed Object Lock disabled and no default retention; daily-prefix lifecycle hides after 14 days and deletes one day after hiding. These are observed settings, not a PASS for immutable retention. Dedicated read-only audit evidence/credential and an owner-approved retention design remain separate work.
 - Production publishing, CMS ingestion, and media recovery remain disabled. Overall project status remains PARTIAL / NOT PRODUCTION-READY / NO-GO until every production gate is evidenced and the user explicitly approves activation.
 - Continue from this checkpoint without redesigning architecture, duplicating completed work, weakening fail-closed checks, or exposing secrets.
+
+
+### 2026-12-25 17:30 UTC — workflow_dispatch attribution follow-up
+
+- Re-fetched GitHub Actions run `51822194066` (run number 345) and run `51818514216` (run number 344). Both are now terminal `completed/success`, on `main` at head SHA `4bd163024609549adb64f06e955a92348fcd6234`.
+- Both runs have event `workflow_dispatch`, actor and triggering_actor `shehrozali6465372-ctrl`. Their job `Read-only encrypted off-site backup` completed successfully. Sanitized job-log inspection confirms encrypted backup upload and verification for timestamped archives `binance_publisher_production-20261225T170107Z.dump.age` and `binance_publisher_production-20261225T173045Z.dump.age` respectively. No credential values were read or recorded.
+- Run 345 was created at `2026-12-25T17:30:25Z`, six seconds before the observed natural Cloudflare Cron event at approximately `17:30:31Z`. Run 344 was created at `17:00:39Z`.
+- Both run creation times are before the 25 December expected-backup grace deadline `21:30Z`. The production fallback source returns `not_due` before that deadline. Therefore neither run is attributable to the Cloudflare fallback scheduler based on the available timing and source evidence.
+- GitHub run metadata establishes the event type and actor account but does not identify whether the dispatch originated from a human, another automation, or another system. Workflow job logs do not provide that caller attribution. Exact origin remains UNKNOWN; do not infer human initiation from the actor field.
+- The workflow definition supports both `schedule` and `workflow_dispatch`; these two runs are not native schedule evidence and must not count toward scheduled RPO reliability.
+- Next: continue observing natural production Cron events and correlate the first invocation at/after `2026-12-26T21:30:00Z` (`02:30 PKT`) with scheduler decision, Durable Object state, GitHub API request and any resulting workflow run. Do not manually dispatch a backup to manufacture evidence.
