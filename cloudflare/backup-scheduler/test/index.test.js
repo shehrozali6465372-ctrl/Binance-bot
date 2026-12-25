@@ -1021,10 +1021,23 @@ test("accepted dispatch acknowledgement is idempotent when the run was already o
 
 test("authenticated staging-only HTTP probe proves one winner under concurrent Durable Object claims", async () => {
   const values = new Map();
+  const durableObjects = new Map();
   const namespace = {
     idFromName: (name) => name,
-    get: (id) => ({
-      fetch: async (request) => {
+    get: (id) => {
+      if (id.startsWith("staging-rate-limit-probe-") && !durableObjects.has(id)) {
+        const rateValues = new Map();
+        durableObjects.set(id, new BackupDispatchLock({ storage: {
+          get: async (key) => rateValues.get(key),
+          transaction: async (callback) => callback({
+            get: async (key) => rateValues.get(key),
+            put: async (key, value) => rateValues.set(key, value),
+            delete: async (key) => rateValues.delete(key),
+          }),
+        } }));
+      }
+      if (id.startsWith("staging-rate-limit-probe-")) return durableObjects.get(id);
+      return { fetch: async (request) => {
         const path = new URL(request.url).pathname;
         if (path === "/claim") {
           await Promise.resolve();
@@ -1038,8 +1051,8 @@ test("authenticated staging-only HTTP probe proves one winner under concurrent D
           return new Response(null, { status: 204 });
         }
         return new Response("Not found", { status: 404 });
-      },
-    }),
+      } };
+    },
   };
   const response = await (await import("../src/index.js")).default.fetch(
     new Request("https://staging.example/__staging/lock-contention", {
@@ -1054,7 +1067,10 @@ test("authenticated staging-only HTTP probe proves one winner under concurrent D
     },
   );
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true, claim_statuses: [204, 409], released: true });
+  assert.deepEqual(await response.json(), {
+    ok: true, claim_statuses: [204, 409], released: true,
+    rate_limit_persisted: true, rate_limit_active_cooldown: true, rate_limit_expiry_cleared: true,
+  });
   assert.equal(values.size, 0);
 });
 
@@ -1337,40 +1353,6 @@ test("staging GitHub identity probe classifies HTTP 429 as rate limiting", async
   } finally {
     globalThis.fetch = originalFetch;
   }
-});
-
-test("authenticated staging rate-limit probe verifies real Durable Object persistence and expiry", async () => {
-  const worker = (await import("../src/index.js")).default;
-  const key = "r".repeat(40);
-  const valuesById = new Map();
-  const namespace = {
-    idFromName: (name) => name,
-    get: (id) => {
-      if (!valuesById.has(id)) {
-        const values = new Map();
-        const state = { storage: {
-          get: async (name) => values.get(name),
-          transaction: async (callback) => callback({
-            get: async (name) => values.get(name),
-            put: async (name, value) => values.set(name, value),
-            delete: async (name) => values.delete(name),
-          }),
-        } };
-        valuesById.set(id, new BackupDispatchLock(state));
-      }
-      return valuesById.get(id);
-    },
-  };
-  const response = await worker.fetch(new Request("https://staging.example/__staging/rate-limit-persistence", {
-    method: "POST", headers: { "x-staging-probe-key": key },
-  }), {
-    ...env, BACKUP_DISPATCH_LOCK: namespace, GITHUB_BACKUP_WORKFLOW_ID: "0",
-    GITHUB_DEFAULT_BRANCH: "staging", STAGING_PROBE_KEY: key,
-  });
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    ok: true, persisted: true, active_cooldown: true, expired_cooldown_cleared: true,
-  });
 });
 
 test("staging probe workflow synchronizes only the existing probe key to the scoped staging Worker before probing", () => {
