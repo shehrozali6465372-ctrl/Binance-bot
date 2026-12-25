@@ -451,6 +451,33 @@ test("captures sanitized GitHub diagnostics when public workflow history is forb
   assert.equal(dispatches, 0);
 });
 
+test("classifies GitHub 403 response messages without logging upstream text", async () => {
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    await assert.rejects(runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async () => new Response(JSON.stringify({ message: "Resource not accessible by integration: private repo internal detail" }), {
+        status: 403,
+        headers: { "content-type": "application/json", "x-github-request-id": "SAFE-REQ-123" },
+      }),
+    }), (error) => {
+      assert.equal(error.githubDiagnostics.reason, "github_resource_not_accessible");
+      assert.equal(error.githubDiagnostics.github_request_id, "SAFE-REQ-123");
+      assert.equal(JSON.stringify(error.githubDiagnostics).includes("private repo"), false);
+      return true;
+    });
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].includes("Resource not accessible"), false);
+    assert.equal(logged[0].includes("private repo"), false);
+  } finally {
+    console.error = originalError;
+  }
+});
+
 test("fails closed when GitHub returns malformed run history", async () => {
   let dispatches = 0;
   await assert.rejects(
