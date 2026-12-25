@@ -21,7 +21,10 @@ function githubFailureDiagnostics(response, upstreamMessage = "") {
   const contentType = response.headers.get("content-type") || "";
   const serverHeader = response.headers.get("server") || "";
   const cloudflareRayPresent = Boolean(response.headers.get("cf-ray"));
+  const cloudflareMitigated = (response.headers.get("cf-mitigated") || "").trim().toLowerCase();
   const normalizedMessage = upstreamMessage.trim();
+  const cloudflareBlockPage = /sorry, you have been blocked|attention required.*cloudflare|error 1020|cf-error-details|cloudflare ray id/i.test(normalizedMessage);
+  const cloudflareChallengePage = /just a moment|challenge-platform|cf_chl_/i.test(normalizedMessage);
   const rateLimited = remaining === "0" || /^\d+$/.test(retryAfter || "") || /rate limit|secondary rate limit|abuse detection/i.test(upstreamMessage);
   const ssoRequired = /(?:^|[,; ])required(?:$|[,; ])/i.test(ssoHeader);
   const safe = {};
@@ -31,11 +34,15 @@ function githubFailureDiagnostics(response, upstreamMessage = "") {
       ? "cloudflare_edge"
       : requestId || /github/i.test(serverHeader) ? "github"
         : serverHeader ? "other" : "missing";
-    safe.upstream_message_class = !normalizedMessage ? "missing"
-      : /^forbidden\.?$/i.test(normalizedMessage) ? "generic_forbidden"
-        : /rate limit|secondary rate limit|abuse detection/i.test(normalizedMessage) ? "rate_limit"
-          : /resource not accessible|requires authentication|bad credentials|authentication required|not found/i.test(normalizedMessage) ? "known_rejection"
-            : "unclassified";
+    safe.upstream_message_class = cloudflareBlockPage ? "cloudflare_block_page"
+      : cloudflareMitigated === "challenge" || cloudflareChallengePage ? "cloudflare_challenge_page"
+        : !normalizedMessage ? "missing"
+          : /^forbidden\.?$/i.test(normalizedMessage) ? "generic_forbidden"
+            : /rate limit|secondary rate limit|abuse detection/i.test(normalizedMessage) ? "rate_limit"
+              : /resource not accessible|requires authentication|bad credentials|authentication required|not found/i.test(normalizedMessage) ? "known_rejection"
+                : "unclassified";
+    safe.upstream_edge_ray_present = cloudflareRayPresent;
+    if (cloudflareMitigated === "challenge") safe.upstream_challenge_class = "challenge";
   }
   if (requestId && /^[A-Za-z0-9:-]{1,100}$/.test(requestId)) safe.github_request_id = requestId;
   if (remaining && /^\d{1,10}$/.test(remaining)) safe.rate_limit_remaining = remaining;
@@ -70,6 +77,36 @@ function previousBackupWindow(window) {
   return expectedBackupWindowForDate(window.start.getTime() - 24 * 60 * 60 * 1000);
 }
 
+async function readResponseTextPrefix(response, maxBytes = 8192) {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return "";
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (totalBytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = maxBytes - totalBytes;
+      const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      chunks.push(chunk);
+      totalBytes += chunk.byteLength;
+      if (chunk.byteLength < value.byteLength) {
+        await reader.cancel();
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 async function githubRequest(url, token, fetchImpl, init = {}) {
   const response = await fetchImpl(url, {
     ...init,
@@ -82,11 +119,29 @@ async function githubRequest(url, token, fetchImpl, init = {}) {
   });
   if (!response.ok) {
     let upstreamMessage = "";
-    try { upstreamMessage = String((await response.clone().json())?.message || ""); } catch {}
+    try {
+      upstreamMessage = String((await response.clone().json())?.message || "");
+    } catch {
+      const contentType = response.headers.get("content-type") || "";
+      if (/text\/html|text\/plain/i.test(contentType)) {
+        try { upstreamMessage = await readResponseTextPrefix(response); } catch {}
+      }
+    }
     const error = new Error("GitHub API request failed with status " + response.status);
     error.status = response.status;
     error.endpoint = new URL(url).pathname;
     error.githubDiagnostics = githubFailureDiagnostics(response, upstreamMessage);
+    // Fetch exposes the final response URL after followed redirects. Record only
+    // a differing hostname; never persist paths, query strings, or credentials.
+    if (typeof response.url === "string" && response.url !== "") {
+      try {
+        const requestedHost = new URL(url).hostname;
+        const responseHost = new URL(response.url).hostname;
+        if (responseHost && responseHost !== requestedHost && /^[a-z0-9.-]{1,253}$/i.test(responseHost)) {
+          error.githubDiagnostics.upstream_response_host = responseHost;
+        }
+      } catch {}
+    }
     console.error(JSON.stringify({
       event: "github_api_request_failed",
       endpoint: error.endpoint,
