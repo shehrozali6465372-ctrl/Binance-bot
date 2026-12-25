@@ -1100,3 +1100,72 @@ test("staging probe workflow synchronizes only the existing probe key to the sco
   assert.match(workflow, /sleep 10/);
   assert.doesNotMatch(workflow, /wrangler deploy(?! --dry-run)/);
 });
+
+
+test("production GitHub identity probe is separately gated and performs only a read-only identity request", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "p".repeat(40);
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (url, init) => {
+    calls += 1;
+    assert.equal(String(url), "https://api.github.com/user");
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers.Authorization, "Bearer test-token");
+    return Response.json({ login: "test" });
+  };
+  const productionEnv = { ...env, GITHUB_DEFAULT_BRANCH: "main", PRODUCTION_PROBE_KEY: key };
+  try {
+    const denied = await worker.fetch(new Request("https://production.example/__production/github-auth", {
+      method: "POST", headers: { "x-production-probe-key": "wrong" },
+    }), productionEnv);
+    assert.equal(denied.status, 404);
+    assert.equal(calls, 0);
+    const response = await worker.fetch(new Request("https://production.example/__production/github-auth", {
+      method: "POST", headers: { "x-production-probe-key": key },
+    }), productionEnv);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, authenticated: true });
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("production repository probe checks only the configured repository and never dispatches workflows", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "p".repeat(40);
+  const originalFetch = globalThis.fetch;
+  let requestedUrl;
+  globalThis.fetch = async (url, init) => {
+    requestedUrl = String(url);
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers.Authorization, "Bearer test-token");
+    return Response.json({ full_name: "owner/repo" });
+  };
+  try {
+    const response = await worker.fetch(new Request("https://production.example/__production/github-repo-access", {
+      method: "POST", headers: { "x-production-probe-key": key },
+    }), { ...env, GITHUB_DEFAULT_BRANCH: "main", PRODUCTION_PROBE_KEY: key });
+    assert.equal(response.status, 200);
+    assert.equal(requestedUrl, "https://api.github.com/repos/owner/repo");
+    assert.deepEqual(await response.json(), { ok: true, repository_access: true });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("production probes reject missing or invalid probe keys and do not run under staging configuration", async () => {
+  const worker = (await import("../src/index.js")).default;
+  let calls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { calls += 1; return Response.json({}); };
+  try {
+    for (const probeEnv of [
+      { ...env, GITHUB_DEFAULT_BRANCH: "main" },
+      { ...env, GITHUB_DEFAULT_BRANCH: "staging", PRODUCTION_PROBE_KEY: "p".repeat(40) },
+    ]) {
+      const response = await worker.fetch(new Request("https://production.example/__production/github-auth", {
+        method: "POST", headers: { "x-production-probe-key": "p".repeat(40) },
+      }), probeEnv);
+      assert.equal(response.status, 404);
+    }
+    assert.equal(calls, 0);
+  } finally { globalThis.fetch = originalFetch; }
+});

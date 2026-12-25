@@ -383,6 +383,87 @@ export default {
     const expectedKey = env?.STAGING_PROBE_KEY;
     const suppliedKey = request.headers.get("x-staging-probe-key");
     const pathname = new URL(request.url).pathname;
+    const productionProbePaths = ["/__production/github-auth", "/__production/github-repo-access"];
+    if (productionProbePaths.includes(pathname)) {
+      const expectedKey = env?.PRODUCTION_PROBE_KEY;
+      const suppliedKey = request.headers.get("x-production-probe-key");
+      if (
+        request.method !== "POST" ||
+        env?.GITHUB_DEFAULT_BRANCH !== "main" ||
+        env?.GITHUB_BACKUP_WORKFLOW_ID === "0" ||
+        typeof expectedKey !== "string" || new TextEncoder().encode(expectedKey).length < 32 ||
+        !(await constantTimeSecretMatch(expectedKey, suppliedKey))
+      ) {
+        return new Response("Not found", { status: 404 });
+      }
+
+      const token = env?.GITHUB_TOKEN;
+      if (typeof token !== "string" || token.trim() === "") {
+        return Response.json({
+          ok: false,
+          ...(pathname.endsWith("/github-auth") ? { authenticated: false } : { repository_access: false }),
+          reason: "github_token_missing",
+        }, { status: 503 });
+      }
+
+      const identityProbe = pathname === "/__production/github-auth";
+      let endpoint;
+      try {
+        if (identityProbe) {
+          endpoint = "identity";
+          const response = await fetch("https://api.github.com/user", {
+            method: "GET",
+            headers: {
+              Accept: "application/vnd.github+json",
+              Authorization: "Bearer " + token.trim(),
+              "User-Agent": "Binance-Square-Backup-Scheduler",
+              "X-GitHub-Api-Version": API_VERSION,
+            },
+          });
+          if (!response.ok) {
+            let upstreamMessage = "";
+            try { upstreamMessage = String((await response.clone().json())?.message || ""); } catch {}
+            const diagnostics = githubFailureDiagnostics(response, upstreamMessage);
+            return Response.json({
+              ok: false,
+              authenticated: false,
+              reason: diagnostics.reason || (response.status === 401 || response.status === 403 ? "github_auth_rejected" : "github_api_unavailable"),
+              upstream_status: response.status,
+              ...diagnostics,
+            }, { status: 502 });
+          }
+          return Response.json({ ok: true, authenticated: true });
+        }
+
+        endpoint = "repository";
+        const owner = requiredEnv(env, "GITHUB_OWNER");
+        const repo = requiredEnv(env, "GITHUB_REPO");
+        const response = await fetch("https://api.github.com/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo), {
+          method: "GET",
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: "Bearer " + token.trim(),
+            "User-Agent": "Binance-Square-Backup-Scheduler",
+            "X-GitHub-Api-Version": API_VERSION,
+          },
+        });
+        if (!response.ok) {
+          let upstreamMessage = "";
+          try { upstreamMessage = String((await response.clone().json())?.message || ""); } catch {}
+          const diagnostics = githubFailureDiagnostics(response, upstreamMessage);
+          const reason = /resource not accessible by personal access token/i.test(upstreamMessage)
+            ? "github_token_lacks_repository_permission"
+            : diagnostics.reason || (response.status === 401 ? "github_token_invalid_or_expired"
+              : response.status === 403 ? "github_access_forbidden_check_token_policy_or_sso"
+              : response.status === 404 ? "github_repository_not_accessible" : "github_api_unavailable");
+          return Response.json({ ok: false, repository_access: false, reason, upstream_status: response.status, ...diagnostics }, { status: 502 });
+        }
+        return Response.json({ ok: true, repository_access: true });
+      } catch (error) {
+        return githubFetchFailure(endpoint || "identity", error);
+      }
+    }
+
     if (
       !["/__staging/lock-contention", "/__staging/github-auth", "/__staging/github-repo-access"].includes(pathname) ||
       request.method !== "POST" ||
