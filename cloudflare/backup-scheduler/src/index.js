@@ -23,6 +23,7 @@ function githubFailureDiagnostics(response, upstreamMessage = "") {
   const cloudflareRayPresent = Boolean(response.headers.get("cf-ray"));
   const cloudflareMitigated = (response.headers.get("cf-mitigated") || "").trim().toLowerCase();
   const normalizedMessage = upstreamMessage.trim();
+  const missingUserAgent = /request forbidden by administrative rules[\s\S]*user-agent header/i.test(normalizedMessage);
   const cloudflareBlockPage = /sorry, you have been blocked|attention required.*cloudflare|error 1020|cf-error-details|cloudflare ray id/i.test(normalizedMessage);
   const cloudflareChallengePage = /just a moment|challenge-platform|cf_chl_/i.test(normalizedMessage);
   const rateLimited = remaining === "0" || /^\d+$/.test(retryAfter || "") || /rate limit|secondary rate limit|abuse detection/i.test(upstreamMessage);
@@ -34,7 +35,8 @@ function githubFailureDiagnostics(response, upstreamMessage = "") {
       ? "cloudflare_edge"
       : requestId || /github/i.test(serverHeader) ? "github"
         : serverHeader ? "other" : "missing";
-    safe.upstream_message_class = cloudflareBlockPage ? "cloudflare_block_page"
+    safe.upstream_message_class = missingUserAgent ? "missing_user_agent"
+      : cloudflareBlockPage ? "cloudflare_block_page"
       : cloudflareMitigated === "challenge" || cloudflareChallengePage ? "cloudflare_challenge_page"
         : !normalizedMessage ? "missing"
           : /^forbidden\.?$/i.test(normalizedMessage) ? "generic_forbidden"
@@ -49,7 +51,8 @@ function githubFailureDiagnostics(response, upstreamMessage = "") {
   if (reset && /^\d{1,12}$/.test(reset)) safe.rate_limit_reset = reset;
   if (retryAfter && /^\d{1,6}$/.test(retryAfter)) safe.retry_after = retryAfter;
   if (ssoHeader) safe.sso_authorization_required = ssoRequired;
-  if ((response.status === 403 || response.status === 429) && rateLimited) safe.reason = "github_rate_limited";
+  if (response.status === 403 && missingUserAgent) safe.reason = "github_user_agent_required";
+  else if ((response.status === 403 || response.status === 429) && rateLimited) safe.reason = "github_rate_limited";
   else if (response.status === 403 && ssoRequired) safe.reason = "github_sso_authorization_required";
   else if (/resource not accessible by personal access token/i.test(upstreamMessage)) safe.reason = "github_token_lacks_repository_permission";
   else if (/resource not accessible by integration/i.test(upstreamMessage)) safe.reason = "github_resource_not_accessible";
@@ -112,6 +115,7 @@ async function githubRequest(url, token, fetchImpl, init = {}) {
     ...init,
     headers: {
       Accept: "application/vnd.github+json",
+      "User-Agent": "Binance-Square-Backup-Scheduler",
       ...(typeof token === "string" && token.trim() !== "" ? { Authorization: "Bearer " + token.trim() } : {}),
       "X-GitHub-Api-Version": API_VERSION,
       ...(init.headers || {}),

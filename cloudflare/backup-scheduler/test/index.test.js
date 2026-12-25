@@ -111,9 +111,11 @@ test("dispatches fallback only when the scheduled backup is absent after grace",
   assert.equal(calls.length, 2);
   assert.match(calls[0].url, /actions\/workflows\/441503108\/runs\?branch=main/);
   assert.equal(calls[0].init.headers.Authorization, undefined, "public workflow history reads must not use the dispatch token");
+  assert.equal(calls[0].init.headers["User-Agent"], "Binance-Square-Backup-Scheduler");
   assert.match(calls[1].url, /actions\/workflows\/441503108\/dispatches$/);
   assert.deepEqual(JSON.parse(calls[1].init.body), { ref: "main", inputs: { recovery_run: true, recovery_slot_utc: "2026-12-08T03:30:00Z" } });
   assert.equal(calls[1].init.headers.Authorization, "Bearer test-token");
+  assert.equal(calls[1].init.headers["User-Agent"], "Binance-Square-Backup-Scheduler");
 });
 
 test("fallback dispatch includes the explicit recovery slot contract required by the daily backup workflow", async () => {
@@ -317,6 +319,7 @@ test("dispatches recovery when the scheduled workflow failed", async () => {
 test("counts a completed run only after its encrypted backup job is verified", async () => {
   let jobChecks = 0;
   let jobReadAuthorization;
+  let jobReadUserAgent;
   let dispatches = 0;
   const result = await runBackupFallback({
     env,
@@ -330,6 +333,7 @@ test("counts a completed run only after its encrypted backup job is verified", a
       if (String(url).includes("/actions/runs/7001/jobs")) {
         jobChecks += 1;
         jobReadAuthorization = init.headers?.Authorization;
+        jobReadUserAgent = init.headers?.["User-Agent"];
         return jsonResponse({ jobs: [{ name: "Read-only encrypted off-site backup", conclusion: "success" }] });
       }
       return jsonResponse({ workflow_runs: [{
@@ -345,6 +349,7 @@ test("counts a completed run only after its encrypted backup job is verified", a
   assert.equal(result.action, "already_started");
   assert.equal(jobChecks, 1);
   assert.equal(jobReadAuthorization, undefined, "public backup-job reads must not use the dispatch token");
+  assert.equal(jobReadUserAgent, "Binance-Square-Backup-Scheduler");
   assert.equal(dispatches, 0);
 });
 
@@ -449,6 +454,33 @@ test("captures sanitized GitHub diagnostics when public workflow history is forb
     },
   );
   assert.equal(dispatches, 0);
+});
+
+test("classifies GitHub missing User-Agent administrative-rule responses safely", async () => {
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    await assert.rejects(runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async () => new Response("Request forbidden by administrative rules. Please make sure you have a User-Agent header. private upstream detail", {
+        status: 403,
+        headers: { "content-type": "text/html" },
+      }),
+    }), (error) => {
+      assert.equal(error.githubDiagnostics.upstream_message_class, "missing_user_agent");
+      assert.equal(error.githubDiagnostics.reason, "github_user_agent_required");
+      assert.equal(JSON.stringify(error.githubDiagnostics).includes("private upstream detail"), false);
+      return true;
+    });
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].includes("administrative rules"), false);
+    assert.equal(logged[0].includes("private upstream detail"), false);
+  } finally {
+    console.error = originalError;
+  }
 });
 
 test("classifies GitHub 403 response messages without logging upstream text", async () => {
