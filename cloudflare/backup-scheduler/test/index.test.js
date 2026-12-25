@@ -495,13 +495,41 @@ test("classifies upstream 403 origin and content type without exposing response 
       assert.equal(error.githubDiagnostics.reason, "github_forbidden_other");
       assert.equal(error.githubDiagnostics.upstream_content_type, "non_json");
       assert.equal(error.githubDiagnostics.upstream_server_class, "cloudflare_edge");
-      assert.equal(error.githubDiagnostics.upstream_message_class, "missing");
+      assert.equal(error.githubDiagnostics.upstream_message_class, "unclassified");
       return true;
     });
     assert.equal(logged.length, 1);
     assert.equal(logged[0].includes("Access denied"), false);
     assert.equal(logged[0].includes("private edge detail"), false);
     assert.equal(logged[0].includes("safe-ray-id"), false);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("classifies Cloudflare HTML block pages without logging page content or Ray IDs", async () => {
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    await assert.rejects(runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async () => new Response("<html><title>Sorry, you have been blocked</title><p>Cloudflare Ray ID: secret-ray-123</p><p>private edge detail</p></html>", {
+        status: 403,
+        headers: { "content-type": "text/html", server: "cloudflare", "cf-ray": "secret-ray-123" },
+      }),
+    }), (error) => {
+      assert.equal(error.githubDiagnostics.upstream_server_class, "cloudflare_edge");
+      assert.equal(error.githubDiagnostics.upstream_message_class, "cloudflare_block_page");
+      assert.equal(error.githubDiagnostics.upstream_edge_ray_present, true);
+      return true;
+    });
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].includes("secret-ray-123"), false);
+    assert.equal(logged[0].includes("private edge detail"), false);
+    assert.equal(logged[0].includes("Sorry, you have been blocked"), false);
   } finally {
     console.error = originalError;
   }
