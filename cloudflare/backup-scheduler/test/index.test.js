@@ -535,6 +535,61 @@ test("classifies Cloudflare HTML block pages without logging page content or Ray
   }
 });
 
+test("classifies Cloudflare challenge header without exposing arbitrary header values", async () => {
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    await assert.rejects(runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async () => new Response("<html>opaque challenge body</html>", {
+        status: 403,
+        headers: { "content-type": "text/html", "cf-mitigated": "challenge", "cf-ray": "private-ray" },
+      }),
+    }), (error) => {
+      assert.equal(error.githubDiagnostics.upstream_message_class, "cloudflare_challenge_page");
+      assert.equal(error.githubDiagnostics.upstream_challenge_class, "challenge");
+      return true;
+    });
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].includes("opaque challenge body"), false);
+    assert.equal(logged[0].includes("private-ray"), false);
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("records only the final response hostname when an API fetch followed a redirect", async () => {
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    await assert.rejects(runBackupFallback({
+      env,
+      scheduledTime,
+      now: Date.parse("2026-12-08T22:00:00.000Z"),
+      fetchImpl: async () => {
+        const response = new Response("<html>blocked</html>", {
+          status: 403,
+          headers: { "content-type": "text/html", server: "cloudflare" },
+        });
+        Object.defineProperty(response, "url", { value: "https://edge.example/private/path?secret=value" });
+        return response;
+      },
+    }), (error) => {
+      assert.equal(error.githubDiagnostics.upstream_response_host, "edge.example");
+      return true;
+    });
+    assert.equal(logged.length, 1);
+    assert.equal(logged[0].includes("/private/path"), false);
+    assert.equal(logged[0].includes("secret=value"), false);
+  } finally {
+    console.error = originalError;
+  }
+});
+
 test("fails closed when GitHub returns malformed run history", async () => {
   let dispatches = 0;
   await assert.rejects(
