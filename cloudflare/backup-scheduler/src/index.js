@@ -545,17 +545,78 @@ async function constantTimeSecretMatch(expected, supplied) {
   return difference === 0;
 }
 
+function safeSchedulerFailureRecord(event, error) {
+  const record = {
+    event: "backup_fallback_scheduler_failed",
+    scheduled_time: Number.isSafeInteger(event?.scheduledTime) ? event.scheduledTime : null,
+    cron: typeof event?.cron === "string" && event.cron.length <= 100
+      && [...event.cron].every((character) => "0123456789*/ ,-".includes(character))
+      ? event.cron
+      : null,
+    action: "error",
+    error_type: error && ["Error", "TypeError", "RangeError", "SyntaxError"].includes(error.name)
+      ? error.name
+      : "UnknownError",
+    status: Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599
+      ? error.status
+      : null,
+    endpoint: typeof error?.endpoint === "string"
+      && error.endpoint.startsWith("/")
+      && error.endpoint.length <= 300
+      && !error.endpoint.includes("?")
+      && !error.endpoint.includes("#")
+      && error.endpoint.slice(1).split("/").every((segment) => /^[A-Za-z0-9._-]+$/.test(segment))
+      ? error.endpoint
+      : null,
+  };
+  const diagnostics = error?.githubDiagnostics;
+  if (diagnostics && typeof diagnostics === "object" && !Array.isArray(diagnostics)) {
+    const stringFields = [
+      "upstream_content_type",
+      "upstream_server_class",
+      "upstream_message_class",
+      "upstream_challenge_class",
+      "github_request_id",
+      "rate_limit_remaining",
+      "rate_limit_reset",
+      "retry_after",
+      "reason",
+      "upstream_response_host",
+    ];
+    for (const key of stringFields) {
+      const value = diagnostics[key];
+      if (typeof value === "string" && value.length <= 253 && /^[A-Za-z0-9_.:-]+$/.test(value)) {
+        record[key] = value;
+      }
+    }
+    if (typeof diagnostics.upstream_edge_ray_present === "boolean") {
+      record.upstream_edge_ray_present = diagnostics.upstream_edge_ray_present;
+    }
+    if (typeof diagnostics.sso_authorization_required === "boolean") {
+      record.sso_authorization_required = diagnostics.sso_authorization_required;
+    }
+  }
+  if (!record.reason) record.reason = "scheduler_execution_failed";
+  return record;
+}
+
 export default {
   async scheduled(event, env, ctx) {
     ctx.waitUntil((async () => {
-      const result = await runBackupFallback({ env, scheduledTime: event.scheduledTime });
-      console.log(JSON.stringify({
-        event: "backup_fallback_scheduler_decision",
-        scheduled_time: event.scheduledTime,
-        action: result.action,
-        expected_backup_at: result.expected_backup_at ?? null,
-        grace_deadline: result.grace_deadline ?? null,
-      }));
+      try {
+        const result = await runBackupFallback({ env, scheduledTime: event.scheduledTime });
+        console.log(JSON.stringify({
+          event: "backup_fallback_scheduler_decision",
+          scheduled_time: event.scheduledTime,
+          cron: typeof event.cron === "string" ? event.cron : null,
+          action: result.action,
+          expected_backup_at: result.expected_backup_at ?? null,
+          grace_deadline: result.grace_deadline ?? null,
+        }));
+      } catch (error) {
+        console.error(JSON.stringify(safeSchedulerFailureRecord(event, error)));
+        throw error;
+      }
     })());
   },
   async fetch(request, env) {

@@ -1597,6 +1597,7 @@ test("scheduled handler logs the sanitized scheduler decision after the fallback
     assert.deepEqual(JSON.parse(records[0]), {
       event: "backup_fallback_scheduler_decision",
       scheduled_time: scheduledTime,
+      cron: null,
       action: "not_due",
       expected_backup_at: "2026-12-27T03:30:00.000Z",
       grace_deadline: "2026-12-27T21:30:00.000Z",
@@ -1604,5 +1605,65 @@ test("scheduled handler logs the sanitized scheduler decision after the fallback
   } finally {
     Date.now = originalNow;
     console.log = originalLog;
+  }
+});
+
+test("scheduled handler emits a sanitized failure event and preserves rejection when fallback throws", async () => {
+  const originalNow = Date.now;
+  const originalFetch = globalThis.fetch;
+  const originalLog = console.log;
+  const originalError = console.error;
+  const scheduledTime = Date.parse("2026-12-27T22:00:00.000Z");
+  const records = [];
+  let pending;
+  Date.now = () => scheduledTime;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    message: "API rate limit exceeded for private diagnostic detail",
+  }), {
+    status: 403,
+    headers: {
+      "content-type": "application/json",
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": "1798410000",
+      "x-github-request-id": "SAFE-REQUEST-123",
+    },
+  });
+  console.log = (value) => records.push({ level: "log", value });
+  console.error = (value) => records.push({ level: "error", value });
+  try {
+    await worker.scheduled({ scheduledTime, cron: "*/15 * * * *" }, env, {
+      waitUntil(promise) { pending = promise; },
+    });
+    assert.ok(pending instanceof Promise);
+    await assert.rejects(pending, /GitHub API request failed with status 403/);
+    const failure = records
+      .map((record) => ({ ...record, parsed: JSON.parse(record.value) }))
+      .find((record) => record.parsed.event === "backup_fallback_scheduler_failed");
+    assert.ok(failure);
+    assert.equal(failure.level, "error");
+    assert.deepEqual(failure.parsed, {
+      event: "backup_fallback_scheduler_failed",
+      scheduled_time: scheduledTime,
+      cron: "*/15 * * * *",
+      action: "error",
+      error_type: "Error",
+      status: 403,
+      endpoint: "/repos/owner/repo/actions/workflows/441503108/runs",
+      upstream_content_type: "json",
+      upstream_server_class: "github",
+      upstream_message_class: "rate_limit",
+      upstream_edge_ray_present: false,
+      github_request_id: "SAFE-REQUEST-123",
+      rate_limit_remaining: "0",
+      rate_limit_reset: "1798410000",
+      reason: "github_rate_limited",
+    });
+    assert.equal(records.some((record) => record.value.includes("private diagnostic detail")), false);
+    assert.equal(records.some((record) => record.value.includes("test-token")), false);
+  } finally {
+    Date.now = originalNow;
+    globalThis.fetch = originalFetch;
+    console.log = originalLog;
+    console.error = originalError;
   }
 });
