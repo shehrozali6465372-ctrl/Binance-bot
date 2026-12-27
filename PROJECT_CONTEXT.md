@@ -11146,3 +11146,81 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - GitHub environment secrets remain `B2_READONLY_VERIFIER_KEY_ID` and `B2_READONLY_VERIFIER_KEY` in Environment `backup-restore`; values were not read, echoed, or logged. Existing restore credentials were not overwritten. The manual workflow remains main-only and owner-dispatch-only.
 - Next: await all exact-head PR CI checks and review; merge only after every required gate passes; then dispatch the read-only B2 probe from main and inspect actual authorization scope/list/read result. Do not dispatch the restore workflow until Neon target identity/emptiness and PG18 DSN authentication are independently verified.
 - Overall production status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Production publishing, CMS ingestion, and media recovery remain disabled.
+
+
+---
+
+## 2026-12-25 — Latest verified scheduler/rate-limit checkpoint (PR #285 / #286)
+
+- **PR #285** merged as `3ca0a27d6ed06b9166af86b115816b1d0828f92e`; it adds GitHub API request-budget and rate-limit cooldown protection. Earlier GitHub GET 403 authentication failure is a separate issue fixed by PR #284; do not mislabel it as a proven rate-limit response.
+- **Exact guard policy:** max 20 GitHub API requests per scheduler invocation; stop further requests immediately when `X-RateLimit-Remaining=0`; honor `X-RateLimit-Reset` and numeric/HTTP-date `Retry-After` with 3-second buffer; use 60-second fallback when no usable deadline exists; persist cooldown in the existing Durable Object under separate identity `github-api-rate-limit`; fail closed on unreadable/malformed state; cooldown updates only extend deadlines; expiry cleanup is atomic.
+- **Verification:** scheduler suite 64/64 PASS; `git diff --check` PASS; 10 applicable PR checks successful (policy-skipped `run-agent` is not a failure); staging probe verified DO contention and cooldown persistence/active/expiry. No production quota exhaustion or 429 was induced; live rate-limit response handling is not claimed as production-observed.
+- **Production deployment:** Worker `binance-backup-fallback-scheduler`, version 16 `b168e971-a509-4ae1-9731-dac66e706e61`, deployment `9248322f-66e0-442a-9265-69a077f8d1c4`, 100% traffic. Cron remains `*/15 * * * *`; existing bindings and observability preserved; no manual backup dispatch.
+- **Natural Cron proof:** 2026-12-25 10:00:31.652 UTC / 15:00:31.652 PKT, scheduled event on version 16, outcome `ok`, 488 ms wall / 2 ms CPU. Correlated `GET /rate-limit` and `GET /active` Durable Object calls both returned `ok`. No GitHub API request or backup dispatch occurred in that invocation; eligible GitHub API/backup-window path still needs natural runtime proof.
+- **Context update PR #286:** merged 2026-12-25 10:45:52 UTC as `4bd163024609549adb64f06e955a92348fcd6234`; all four observed PR workflows completed SUCCESS: Phase 1 Safety Tests, Module 9 Safe Validation, Binance CMS Announcement Worker Tests, Binance Square Auto Poster. The detailed operational record is in `PROJECT_CONTEXT_CONTINUATION_2026-12-17.md`.
+- **Remaining NO-GO gates:** sustained native hourly backup schedule/RPO evidence; end-to-end AGE decrypt + isolated PostgreSQL restore + roles/ACL/application acceptance and measured RTO <=4h; B2 retention/Object Lock audit and approved immutable-retention plan. Latest recorded B2 audit observed Object Lock disabled and no default retention; daily prefix lifecycle hides after 14 days and deletes one day later.
+- Production publishing, CMS ingestion, and media recovery remain disabled. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Do not dispatch backup manually to create proof; do not expose credentials or weaken fail-closed controls.
+
+---
+
+## 2026-12-28 — Live backup/RPO continuation checkpoint
+
+### Repository and merged code
+- Current GitHub `main` HEAD is `eeb7d3af7ac75895690c77d103ec2b6dc63e2276`; PR #292 merged on 2026-12-27 22:17:41 UTC. PR #291 and #292 contain the bounded Render watchdog recovery wait and 420-second child timeout changes. The local operational checkout was on branch `ops/reliability-watchdog-budget` at `280c61d5ad52b12eaea3ea78786f5a52591d856d`; it is divergent from current main. Do not reset, rebase, or overwrite that checkout. Untracked `.agents/`, `.claude/`, `.codex/`, `PRODUCTION_READINESS_LIVE_AUDIT_2026-12-19.md`, and `skills-lock.json` remain untouched.
+- This checkpoint is being added to the existing documentation PR #287, not a duplicate new documentation PR. No code was changed in this checkpoint.
+
+### Authenticated B2 RPO — PASS
+- Read-only authenticated B2 verifier run `52180349501` completed SUCCESS on current main `eeb7d3af7ac75895690c77d103ec2b6dc63e2276` at 2026-12-27 22:21:03 UTC. Its log reported `BACKUP_RPO=PASS window_hours=24 max_gap_seconds=3238 checked_backups=52` and `BACKUP_FRESHNESS=PASS` for archive `binance_publisher_production-20261227T220853Z.dump.age` (reported age 0.20 hours).
+- This is direct authenticated evidence that the configured rolling 24-hour backup window had 52 checked backups and a maximum observed gap of 3,238 seconds (< 3,600 seconds). RPO <= 1 hour is therefore PASS for this verified window as of that run. It does not prove restore RTO, application recovery, or future continuity.
+- The same workflow's separate `Verify recent encrypted production backup in B2` job was SKIPPED; the authenticated RPO verifier job itself completed SUCCESS and produced the PASS evidence above.
+
+### Backup writer and signed receipt behavior
+- Natural hourly backup run `52178892750` (`schedule`, 2026-12-27 22:08:35 UTC) completed SUCCESS at 22:09:34 UTC. Its named backup job succeeded and logged archive `binance_publisher_production-20261227T220853Z.dump.age` uploaded and verified.
+- The run log showed explicit receipt keyring/active/trusted-ID environment values blank. This is expected compatibility mode, not a receipt-signing failure: current `scripts/backup_receipts.py` resolves `BACKUP_MANIFEST_HMAC_KEY` to the `legacy-manifest-v1` receipt key when no explicit keyring is configured, and defaults the active/trusted ID accordingly. `scripts/backup_postgres_to_b2.py` performs B2 archive read-back/hash and immutable file-ID checks, creates the signed per-archive receipt, updates the HMAC-authenticated manifest index, runs a remote `rclone check` over archive/receipt/index, and only then reports success. Do not treat blank optional rotation variables as missing signing configuration.
+- Independent receipt reconciliation remains disabled: repository variable `BACKUP_RECEIPT_RECONCILIATION_ENABLED=false`. Scheduled reconciliation run `52171544666` (2026-12-27 21:06:42 UTC) was SKIPPED before any job steps. This means independent inventory reconciliation is not proven, even though the writer's signed receipt/manifest path is functioning and the authenticated RPO verifier passed.
+- Read-only B2 capability probe run `51859444996` completed SUCCESS on 2026-12-25. It verified bucket `binance-w2e-db-backups-2026`, prefix `postgres/daily/`, capabilities `listFiles,readFiles,shareFiles`, and listed 697 versions, identifying the then-latest archive/receipt/index. This is a list/read capability probe, not a full receipt reconciliation or restore.
+
+### Render live watchdog — latest natural run and deployment boundary
+- Render Cron service `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`) remains active in workspace `3rd Render 3500`, branch `main`, schedule `*/10 * * * *`, AutoDeploy OFF, Singapore, command `python scripts/run_render_backup_monitor.py`.
+- Latest deployment remains LIVE on old commit `1dd285262ff679e7e39f65f309ce1a811887683c` (deployment `dep-dcm8t77lot8c738ued80`, created 2026-12-24 03:16:44 UTC). PR #291/#292 merged code is not deployed to Render. Do not deploy without separate explicit approval.
+- Natural Render Cron run `crn-dc67756c6qcc73bao9gg-29973510` started 2026-12-27 22:30:05 UTC and ended successfully at 22:30:45.655 UTC. Logs verified daily run `52096186379`, hourly run `52178892750`, latest due hourly slot `22:07Z` as covered (`BACKUP_HOURLY_RECOVERY=NOT_DUE`), freshness recovery `RECOVERED`, and `RENDER_BACKUP_MONITOR=HEALTHY recovery_disabled=true`. Media recovery remained disabled and its DB monitoring was read-only with zero pending/failed/expired/unacknowledged records.
+- The same Render run continued to report historical native scheduled-slot gaps for hourly backup and health-alert workflows (`SCHEDULER_WARNING`). A healthy latest-slot recovery result is not evidence that native GitHub schedule delivery is repaired. The hourly run history on 2026-12-27 was dominated by `workflow_dispatch` recovery runs; only a small number were native `schedule` runs. Daily schedule run `52096186379` was created at 10:39:13 UTC, well after its configured 03:30 UTC schedule.
+
+### Cloudflare production fallback scheduler — natural Cron evidence
+- Production Worker `binance-backup-fallback-scheduler` remains version 16 (`b168e971-a509-4ae1-9731-dac66e706e61`) at 100% traffic, deployment `9248322f-66e0-442a-9265-69a077f8d1c4`; Cron remains `*/15 * * * *`; Durable Object binding remains `BACKUP_DISPATCH_LOCK` / `BackupDispatchLock`. No schedule, binding, DO state, or secret was changed.
+- Cloudflare architecture read at 2026-12-27 22:39:26 UTC confirmed the production Worker, version 16, DO binding, and 15-minute Cron.
+- Natural scheduled invocations observed in telemetry at 21:45:31Z, 22:00:31Z, 22:15:31Z, and 22:30:31Z on 2026-12-27 all reported version 16 and `outcome=ok`. Their observed Durable Object `/rate-limit`, `/active`, and `/activate` requests returned successful responses. The 22:30 invocation showed no `/claim` event in the queried telemetry; absence of a claim event does not establish whether an external GitHub fetch occurred, because outbound fetches are not necessarily represented as separate Worker event rows. Do not claim a successful GitHub dispatch from this telemetry.
+- No manual backup dispatch or Durable Object mutation was performed.
+
+### Remaining production gates / NO-GO
+- **RPO <= 1 hour:** PASS for the 2026-12-27 22:21 UTC authenticated 24-hour window. Continue monitoring; this is a point-in-time acceptance, not a permanent guarantee.
+- **Independent B2 receipt reconciliation:** OPEN / disabled by `BACKUP_RECEIPT_RECONCILIATION_ENABLED=false`; latest scheduled run skipped. Do not enable the flag without owner authorization and a reviewed reconciliation configuration.
+- **Retention/Object Lock:** latest verified bucket audit (2026-12-23 run `51221510419`) found Object Lock disabled, no default retention, and lifecycle hides `postgres/daily/` after 14 days then deletes one day later. No retention settings were changed.
+- **Restore/RTO:** encrypted AGE decryption plus isolated PostgreSQL restore and roles/ACL/application recovery rehearsal remain separate acceptance gates; end-to-end RTO <=4 hours is not established by the RPO PASS.
+- **Render deployment:** merged watchdog code remains undeployed because AutoDeploy is OFF; no deploy authorized.
+- **Native GitHub scheduler:** historical schedule gaps persist; recovery dispatches do not count as native schedule reliability proof.
+- Production publishing, CMS ingestion, and media recovery remain disabled. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production DB write/migration, restore, B2 mutation, credential/flag change, Render deployment, Cloudflare deployment/configuration change, or CMS/publishing activation occurred in this checkpoint.
+
+
+---
+
+## 2026-12-28 — Scheduler failure telemetry fix merged (PR #293)
+
+### Implementation and verification
+- The scheduler telemetry continuation was completed on branch `fix/scheduler-decision-telemetry-20261228-main`. Initial decision telemetry commit: `2cb958cd8f93d78259c9c4ebad9c353787db8b04`; failure-path correction commit: `dcf3bb1cadd93dacfddf4f12df83acf5c6074711`.
+- Root defect: the scheduled handler logged only after `runBackupFallback()` returned. Any thrown exception produced no scheduler-level outcome event, leaving a gap between the existing sanitized `github_api_request_failed` diagnostic and the scheduled invocation result.
+- The handler now emits `backup_fallback_scheduler_failed` for thrown failures, with bounded/allowlisted status, endpoint, upstream classifications, safe rate-limit metadata, scheduled timestamp and Cron expression. It never logs the raw exception message or upstream response body, and rethrows the original error after logging so Cloudflare retains the failed invocation outcome.
+- TDD: the new regression initially failed because no failure event existed (RED); after the focused implementation it passed. Final local scheduler package: **66 tests passed, 0 failed, 0 skipped**. `git diff --check`: PASS. `npx wrangler deploy --dry-run --config wrangler.toml`: PASS; dry-run only, no deployment.
+- PR #293 exact reviewed head `dcf3bb1cadd93dacfddf4f12df83acf5c6074711`, base `eeb7d3af7ac75895690c77d103ec2b6dc63e2276`. AI technical review recorded on that exact head: no blocking or non-blocking findings. All 10 required PR checks completed SUCCESS; `run-agent` was SKIPPED under repository policy. Branch was current with main and GitHub reported CLEAN / MERGEABLE.
+- PR #293 merged by squash at 2026-12-27 23:09:35 UTC as main commit `f1d9582aeef51e9a95b35286fb31bee356b3f6cb`. Post-merge Phase 1 Safety Tests run `52186018708` completed SUCCESS on that exact merge SHA, including PostgreSQL 16 and 18 isolated integration acceptance and mocked safety tests.
+- No Cloudflare Worker deployment, Cron/binding/Durable Object change, secret read/change, GitHub workflow dispatch, production backup dispatch, Render deployment, production DB write/migration, or publishing/CMS/media activation occurred.
+
+### Production deployment and version attribution boundary
+- A fresh Cloudflare architecture read after the merge (2026-12-27 23:10:19 UTC) confirmed production Worker `binance-backup-fallback-scheduler` still on version 16 (`b168e971-a509-4ae1-9731-dac66e706e61`) at 100% traffic, deployment `9248322f-66e0-442a-9265-69a077f8d1c4`. Cron remains `*/15 * * * *`; existing `BACKUP_DISPATCH_LOCK` / `BackupDispatchLock` binding remains intact.
+- Therefore the new failure event is merged to GitHub main but is **not yet running in production**. A separate explicit production deployment approval remains required. Do not deploy as part of this documentation update.
+- Cloudflare's ScheduledController exposes `cron` and `scheduledTime`; it does not expose the executing Worker version ID as a controller property. Cloudflare's Version Metadata binding can provide the version ID, but adding it requires a Wrangler `version_metadata` binding. This change deliberately did not modify bindings. Cloudflare invocation logs expose `$workers.scriptVersion.id` when available, so platform-side invocation/version correlation remains the no-binding-change option.
+- Official references: https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/ ; https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/ ; https://developers.cloudflare.com/workers/observability/logs/workers-logs/
+
+### Current disposition
+- Telemetry code is merged and post-merge CI is green; production telemetry activation and natural-Cron verification remain pending separate deployment approval.
+- Existing production readiness gates remain unchanged. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing, CMS ingestion and media recovery disabled; do not weaken backup safeguards or dispatch manually to manufacture evidence.
