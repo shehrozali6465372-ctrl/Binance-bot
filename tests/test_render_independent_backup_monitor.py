@@ -107,7 +107,7 @@ class RenderIndependentBackupMonitorTests(unittest.TestCase):
         self.assertNotIn("POSTGRES_DSN", backup_env)
         self.assertNotIn("SQUARE_API_KEY", backup_env)
         self.assertEqual(calls[0][2], 90)
-        self.assertEqual(calls[1][2], 240)
+        self.assertEqual(calls[1][2], 420)
 
     def test_media_timeout_does_not_prevent_backup_watchdog_execution(self):
         import subprocess as subprocess_module
