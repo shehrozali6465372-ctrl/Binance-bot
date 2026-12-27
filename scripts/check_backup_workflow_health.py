@@ -566,16 +566,27 @@ def recover_missed_hourly_backup(
             slot_runs.append(item)
 
     in_flight_states = {"queued", "in_progress", "requested", "waiting", "pending"}
+    # A dispatched recovery can legitimately outlive one or more hourly slots.
+    # Track it across the full run-history window and never start a duplicate
+    # recovery merely because its age exceeds the ordinary freshness threshold.
+    active_dispatched = [
+        item for item in all_runs
+        if item.get("event") == "workflow_dispatch"
+        and item.get("status") in in_flight_states
+        and isinstance(item.get("created_at"), str)
+        and _timestamp(item["created_at"]) <= current
+    ]
     in_flight = [item for item in slot_runs if item.get("status") in in_flight_states]
-    if in_flight:
-        latest_in_flight = max(in_flight, key=lambda item: _timestamp(item["created_at"]))
-        age_seconds = max(0, int((current - _timestamp(latest_in_flight["created_at"])).total_seconds()))
-        state = "pending" if age_seconds <= max_age_hours * 3600 else "failed"
+    if active_dispatched or in_flight:
+        latest_in_flight = max(
+            active_dispatched or in_flight,
+            key=lambda item: _timestamp(item["created_at"]),
+        )
         result = {
-            "state": state,
+            "state": "pending",
             "slot": slot.isoformat(),
             "next_slot": next_slot.isoformat(),
-            "reason": "hourly backup run for the latest due slot is already in flight",
+            "reason": "hourly backup run is still active; monitoring continues until GitHub reports a terminal result",
             "url": str(latest_in_flight.get("html_url") or ""),
         }
         if latest_in_flight.get("event") == "workflow_dispatch":
