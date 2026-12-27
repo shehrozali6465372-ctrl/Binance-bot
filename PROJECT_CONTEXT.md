@@ -11200,3 +11200,27 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - **Render deployment:** merged watchdog code remains undeployed because AutoDeploy is OFF; no deploy authorized.
 - **Native GitHub scheduler:** historical schedule gaps persist; recovery dispatches do not count as native schedule reliability proof.
 - Production publishing, CMS ingestion, and media recovery remain disabled. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. No production DB write/migration, restore, B2 mutation, credential/flag change, Render deployment, Cloudflare deployment/configuration change, or CMS/publishing activation occurred in this checkpoint.
+
+
+---
+
+## 2026-12-28 — Scheduler failure telemetry fix merged (PR #293)
+
+### Implementation and verification
+- The scheduler telemetry continuation was completed on branch `fix/scheduler-decision-telemetry-20261228-main`. Initial decision telemetry commit: `2cb958cd8f93d78259c9c4ebad9c353787db8b04`; failure-path correction commit: `dcf3bb1cadd93dacfddf4f12df83acf5c6074711`.
+- Root defect: the scheduled handler logged only after `runBackupFallback()` returned. Any thrown exception produced no scheduler-level outcome event, leaving a gap between the existing sanitized `github_api_request_failed` diagnostic and the scheduled invocation result.
+- The handler now emits `backup_fallback_scheduler_failed` for thrown failures, with bounded/allowlisted status, endpoint, upstream classifications, safe rate-limit metadata, scheduled timestamp and Cron expression. It never logs the raw exception message or upstream response body, and rethrows the original error after logging so Cloudflare retains the failed invocation outcome.
+- TDD: the new regression initially failed because no failure event existed (RED); after the focused implementation it passed. Final local scheduler package: **66 tests passed, 0 failed, 0 skipped**. `git diff --check`: PASS. `npx wrangler deploy --dry-run --config wrangler.toml`: PASS; dry-run only, no deployment.
+- PR #293 exact reviewed head `dcf3bb1cadd93dacfddf4f12df83acf5c6074711`, base `eeb7d3af7ac75895690c77d103ec2b6dc63e2276`. AI technical review recorded on that exact head: no blocking or non-blocking findings. All 10 required PR checks completed SUCCESS; `run-agent` was SKIPPED under repository policy. Branch was current with main and GitHub reported CLEAN / MERGEABLE.
+- PR #293 merged by squash at 2026-12-27 23:09:35 UTC as main commit `f1d9582aeef51e9a95b35286fb31bee356b3f6cb`. Post-merge Phase 1 Safety Tests run `52186018708` completed SUCCESS on that exact merge SHA, including PostgreSQL 16 and 18 isolated integration acceptance and mocked safety tests.
+- No Cloudflare Worker deployment, Cron/binding/Durable Object change, secret read/change, GitHub workflow dispatch, production backup dispatch, Render deployment, production DB write/migration, or publishing/CMS/media activation occurred.
+
+### Production deployment and version attribution boundary
+- A fresh Cloudflare architecture read after the merge (2026-12-27 23:10:19 UTC) confirmed production Worker `binance-backup-fallback-scheduler` still on version 16 (`b168e971-a509-4ae1-9731-dac66e706e61`) at 100% traffic, deployment `9248322f-66e0-442a-9265-69a077f8d1c4`. Cron remains `*/15 * * * *`; existing `BACKUP_DISPATCH_LOCK` / `BackupDispatchLock` binding remains intact.
+- Therefore the new failure event is merged to GitHub main but is **not yet running in production**. A separate explicit production deployment approval remains required. Do not deploy as part of this documentation update.
+- Cloudflare's ScheduledController exposes `cron` and `scheduledTime`; it does not expose the executing Worker version ID as a controller property. Cloudflare's Version Metadata binding can provide the version ID, but adding it requires a Wrangler `version_metadata` binding. This change deliberately did not modify bindings. Cloudflare invocation logs expose `$workers.scriptVersion.id` when available, so platform-side invocation/version correlation remains the no-binding-change option.
+- Official references: https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/ ; https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/ ; https://developers.cloudflare.com/workers/observability/logs/workers-logs/
+
+### Current disposition
+- Telemetry code is merged and post-merge CI is green; production telemetry activation and natural-Cron verification remain pending separate deployment approval.
+- Existing production readiness gates remain unchanged. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing, CMS ingestion and media recovery disabled; do not weaken backup safeguards or dispatch manually to manufacture evidence.
