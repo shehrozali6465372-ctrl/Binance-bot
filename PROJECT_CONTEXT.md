@@ -11224,3 +11224,26 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 ### Current disposition
 - Telemetry code is merged and post-merge CI is green; production telemetry activation and natural-Cron verification remain pending separate deployment approval.
 - Existing production readiness gates remain unchanged. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing, CMS ingestion and media recovery disabled; do not weaken backup safeguards or dispatch manually to manufacture evidence.
+
+---
+
+## 2026-12-28 — Production Cloudflare scheduler wiring and natural-Cron verification
+
+### Production wiring deployed and verified
+- The production Worker `binance-backup-fallback-scheduler` was deployed from the exact `main` tree at `832c78fe4382c6d77a1cba14b1bbcd028a72366e`, whose `cloudflare/backup-scheduler` source/config matched the merged main tree. Deployment completed with exit code 0; Worker version `7836e7da-5064-4073-bf02-7e70acca65eb` received 100% traffic.
+- Production `GITHUB_TOKEN` and `PRODUCTION_PROBE_KEY` secret bindings were confirmed present by Cloudflare's secret-binding metadata API. Secret values were not read, printed, or changed.
+- Worker config still targets owner `shehrozali6465372-ctrl`, repository `Binance-bot`, workflow ID `441503108`, default branch `main`, Cron `*/15 * * * *`, and existing `BACKUP_DISPATCH_LOCK` / `BackupDispatchLock` binding. No Cron, Durable Object migration/state, credential, or workflow target was changed.
+- GitHub confirms workflow `441503108` (`daily-database-backup.yml`) is `active`. Its `workflow_dispatch` inputs are `recovery_run` (boolean) and `recovery_slot_utc` (string), exactly matching the dispatch payload in `cloudflare/backup-scheduler/src/index.js`. No workflow dispatch was issued during this verification.
+- Cloudflare script observability was previously unset/disabled. Enabled persistent Worker logs and invocation logs, with query-string redaction. Traces remain disabled; Logpush remains disabled. This was a script-settings change only and did not create a new Worker code version.
+
+### Natural Cron evidence — 2026-12-28 Pakistan time
+- A live `wrangler tail --format json` session captured the natural Cron invocation at scheduled time `2026-12-27T23:30:30Z` (`2026-12-28 04:30:30 PKT`). The event recorded Cron `*/15 * * * *`, executing version `7836e7da-5064-4073-bf02-7e70acca65eb`, outcome `ok`, no exceptions, and application decision event `backup_fallback_scheduler_decision` with action `already_started` for expected backup slot `2026-12-27T03:30:00.000Z`.
+- The same invocation's Durable Object requests (`/rate-limit`, `/activate`, `/active`) returned HTTP 200. This verifies the production Durable Object binding is reachable and operating for this invocation.
+- GitHub workflow run `52096186379` was a `schedule` event on `main`, completed `success`; its unique job `Read-only encrypted off-site backup` also completed `success`. The scheduler's `already_started` outcome is consistent with its code path, which only marks a slot covered after successful run-history and backup-job verification. This is live evidence that the Worker `GITHUB_TOKEN` authenticated and had the required read access to the workflow run and jobs endpoints.
+- No new workflow run appeared after the natural Cron check; no backup workflow dispatch was made. The fallback path correctly did not dispatch because the backup slot was already covered.
+
+### Remaining proof boundary
+- The natural Cron proves GitHub authentication and Actions read access, not Actions write permission. Since the slot was already covered, the dispatch POST was correctly not attempted. Do not send a real backup dispatch merely to test permission. The token binding is present and the dispatch request contract matches the active workflow, but actual `workflow_dispatch` write permission remains unproven until a legitimate fallback is due or a separately approved safe non-backup permission probe is implemented.
+- The optional production HTTP probe routes are not externally routable (`workers_dev=false`, no route/custom domain), and the repository secret-name inventory contains no `PRODUCTION_PROBE_KEY` counterpart. The Cloudflare secret binding itself exists. These probe endpoints are not required for the scheduled Cron path and were not exposed or reconfigured.
+- No B2 secret value, B2 Master key ID/secret, or any other credential value was read or emitted. No manual backup dispatch, workflow dispatch, Cron change, Durable Object migration/state reset, database write/migration, CMS ingestion, publishing, media recovery, or Render deployment occurred.
+- Overall project status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Scheduler wiring and natural-Cron read path are now verified; separate backup RPO, disaster-recovery/restore RTO, B2 retention/Object Lock, and remaining production gates still govern readiness.
