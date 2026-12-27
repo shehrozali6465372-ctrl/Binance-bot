@@ -1396,6 +1396,53 @@ test("production GitHub identity probe is separately gated and performs only a r
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("production Actions write probe dispatches only the fixed no-op workflow on main", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "p".repeat(40);
+  const originalFetch = globalThis.fetch;
+  let requestedUrl;
+  let requestBody;
+  globalThis.fetch = async (url, init) => {
+    requestedUrl = String(url);
+    requestBody = JSON.parse(init.body);
+    assert.equal(init.method, "POST");
+    assert.equal(init.headers.Authorization, "Bearer test-token");
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const response = await worker.fetch(new Request("https://production.example/__production/github-actions-write-probe", {
+      method: "POST", headers: { "x-production-probe-key": key },
+    }), { ...env, GITHUB_DEFAULT_BRANCH: "main", PRODUCTION_PROBE_KEY: key });
+    assert.equal(response.status, 200);
+    assert.equal(requestedUrl, "https://api.github.com/repos/owner/repo/actions/workflows/production-write-permission-probe.yml/dispatches");
+    assert.deepEqual(requestBody, { ref: "main" });
+    assert.deepEqual(await response.json(), { ok: true, dispatch_accepted: true, workflow: "production-write-permission-probe.yml" });
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("production Actions write probe rejects invalid authentication and never dispatches", async () => {
+  const worker = (await import("../src/index.js")).default;
+  const key = "p".repeat(40);
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls += 1; return new Response(null, { status: 204 }); };
+  try {
+    const denied = await worker.fetch(new Request("https://production.example/__production/github-actions-write-probe", {
+      method: "POST", headers: { "x-production-probe-key": "wrong" },
+    }), { ...env, GITHUB_DEFAULT_BRANCH: "main", PRODUCTION_PROBE_KEY: key });
+    assert.equal(denied.status, 404);
+    assert.equal(calls, 0);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("Actions permission probe workflow is a no-op and grants no GITHUB_TOKEN permissions", () => {
+  const workflow = readFileSync(new URL("../../../.github/workflows/production-write-permission-probe.yml", import.meta.url), "utf8");
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /^permissions:\s*\{\s*\}/m);
+  assert.match(workflow, /echo "Production Actions write permission probe completed"/);
+  assert.doesNotMatch(workflow, /secrets\.|BACKUP_|B2_|postgres|wrangler|actions\/checkout/);
+});
+
 test("production repository probe checks only the configured repository and never dispatches workflows", async () => {
   const worker = (await import("../src/index.js")).default;
   const key = "p".repeat(40);

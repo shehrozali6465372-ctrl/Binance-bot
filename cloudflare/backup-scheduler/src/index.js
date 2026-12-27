@@ -623,7 +623,7 @@ export default {
     const expectedKey = env?.STAGING_PROBE_KEY;
     const suppliedKey = request.headers.get("x-staging-probe-key");
     const pathname = new URL(request.url).pathname;
-    const productionProbePaths = ["/__production/github-auth", "/__production/github-repo-access"];
+    const productionProbePaths = ["/__production/github-auth", "/__production/github-repo-access", "/__production/github-actions-write-probe"];
     if (productionProbePaths.includes(pathname)) {
       const expectedKey = env?.PRODUCTION_PROBE_KEY;
       const suppliedKey = request.headers.get("x-production-probe-key");
@@ -647,8 +647,40 @@ export default {
       }
 
       const identityProbe = pathname === "/__production/github-auth";
+      const actionsWriteProbe = pathname === "/__production/github-actions-write-probe";
       let endpoint;
       try {
+        if (actionsWriteProbe) {
+          endpoint = "actions_dispatch";
+          const owner = requiredEnv(env, "GITHUB_OWNER");
+          const repo = requiredEnv(env, "GITHUB_REPO");
+          const workflow = "production-write-permission-probe.yml";
+          const response = await fetch("https://api.github.com/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo) + "/actions/workflows/" + workflow + "/dispatches", {
+            method: "POST",
+            headers: {
+              Accept: "application/vnd.github+json",
+              Authorization: "Bearer " + token.trim(),
+              "Content-Type": "application/json",
+              "User-Agent": "Binance-Square-Backup-Scheduler",
+              "X-GitHub-Api-Version": API_VERSION,
+            },
+            body: JSON.stringify({ ref: "main" }),
+          });
+          if (!response.ok) {
+            let upstreamMessage = "";
+            try { upstreamMessage = String((await response.clone().json())?.message || ""); } catch {}
+            const diagnostics = githubFailureDiagnostics(response, upstreamMessage);
+            const reason = /resource not accessible by personal access token/i.test(upstreamMessage)
+              ? "github_token_lacks_actions_write_permission"
+              : diagnostics.reason || (response.status === 401 ? "github_token_invalid_or_expired"
+                : response.status === 403 ? "github_actions_dispatch_forbidden"
+                : response.status === 404 ? "github_probe_workflow_not_found_or_not_accessible"
+                : "github_api_unavailable");
+            return Response.json({ ok: false, dispatch_accepted: false, reason, upstream_status: response.status, ...diagnostics }, { status: 502 });
+          }
+          return Response.json({ ok: true, dispatch_accepted: true, workflow });
+        }
+
         if (identityProbe) {
           endpoint = "identity";
           const response = await fetch("https://api.github.com/user", {
