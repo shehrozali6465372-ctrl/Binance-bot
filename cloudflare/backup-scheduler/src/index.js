@@ -547,7 +547,16 @@ async function constantTimeSecretMatch(expected, supplied) {
 
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runBackupFallback({ env, scheduledTime: event.scheduledTime }));
+    ctx.waitUntil((async () => {
+      const result = await runBackupFallback({ env, scheduledTime: event.scheduledTime });
+      console.log(JSON.stringify({
+        event: "backup_fallback_scheduler_decision",
+        scheduled_time: event.scheduledTime,
+        action: result.action,
+        expected_backup_at: result.expected_backup_at ?? null,
+        grace_deadline: result.grace_deadline ?? null,
+      }));
+    })());
   },
   async fetch(request, env) {
     const expectedKey = env?.STAGING_PROBE_KEY;
