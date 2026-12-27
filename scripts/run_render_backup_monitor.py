@@ -13,7 +13,9 @@ import sys
 
 REPOSITORY = "shehrozali6465372-ctrl/Binance-bot"
 MEDIA_MONITOR_TIMEOUT_SECONDS = 90
-BACKUP_WATCHDOG_TIMEOUT_SECONDS = 240
+# Hourly (180s) and read-only freshness (90s) checks can run sequentially.
+# Keep a bounded buffer for GitHub API latency and watchdog setup/teardown.
+BACKUP_WATCHDOG_TIMEOUT_SECONDS = 420
 # The child watchdog uses EX_TEMPFAIL (75) for a verified in-flight/pending state.
 BACKUP_WATCHDOG_PENDING_EXIT_CODE = 75
 BASE_CHILD_ENV_KEYS = ("PATH", "PYTHONPATH", "TMPDIR", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE")
