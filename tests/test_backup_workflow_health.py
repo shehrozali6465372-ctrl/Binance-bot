@@ -895,6 +895,39 @@ class BackupWorkflowDelayedScheduleRegressionTests(unittest.TestCase):
         self.assertEqual(result["dispatched_at"], "2026-12-17T12:18:00Z")
         post.assert_not_called()
 
+    def test_long_running_dispatched_hourly_backup_remains_pending_across_later_slots(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import recover_missed_hourly_backup
+
+        now = datetime(2026, 12, 17, 14, 30, tzinfo=timezone.utc)
+        workflows = {"workflows": [{"id": 42, "path": ".github/workflows/hourly-database-backup.yml", "state": "active"}]}
+        runs = {"workflow_runs": [{
+            "created_at": "2026-12-17T12:18:00Z",
+            "status": "in_progress",
+            "event": "workflow_dispatch",
+            "html_url": "https://example.test/long-recovery",
+        }]}
+
+        def fake_get(url, token):
+            if "/actions/workflows?" in url:
+                return workflows
+            if "/42/runs?" in url:
+                return runs
+            raise AssertionError(f"unexpected GitHub API URL: {url}")
+
+        with patch("scripts.check_backup_workflow_health._github_get", side_effect=fake_get), patch(
+            "scripts.check_backup_workflow_health._github_post"
+        ) as post:
+            result = recover_missed_hourly_backup(
+                "owner/repo", "token", "https://api.github.com", now=now, enabled=True,
+            )
+
+        self.assertEqual(result["state"], "pending")
+        self.assertEqual(result["workflow_id"], 42)
+        self.assertEqual(result["dispatched_at"], "2026-12-17T12:18:00Z")
+        self.assertEqual(result["url"], "https://example.test/long-recovery")
+        post.assert_not_called()
+
     def test_stale_hourly_backup_requires_owner_enable_flag(self):
         from unittest.mock import patch
         from scripts.check_backup_workflow_health import recover_missed_hourly_backup

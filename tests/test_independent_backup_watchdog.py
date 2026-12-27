@@ -1089,6 +1089,49 @@ class DispatchedHourlyRecoveryCompletionTests(unittest.TestCase):
         self.assertEqual(result["url"], runs[1]["html_url"])
         sleep.assert_called_once()
 
+    def test_hourly_recovery_waits_long_enough_for_a_slow_successful_backup(self):
+        from scripts.independent_backup_watchdog import wait_for_hourly_backup_recovery
+
+        dispatched = {
+            "state": "dispatched",
+            "workflow_id": 42,
+            "dispatched_at": "2026-12-23T12:30:48+00:00",
+        }
+        clock = [0.0]
+        calls = [0]
+
+        def monotonic():
+            return clock[0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        def get_run(url, token):
+            calls[0] += 1
+            status = "completed" if calls[0] >= 22 else "in_progress"
+            run = {
+                "event": "workflow_dispatch",
+                "created_at": "2026-12-23T12:30:48Z",
+                "status": status,
+                "html_url": "https://github.com/example/repo/actions/runs/1",
+            }
+            if status == "completed":
+                run["conclusion"] = "success"
+                run["jobs_url"] = "https://api.github.com/repos/example/repo/actions/runs/1/jobs"
+            return {"workflow_runs": [run]}
+
+        with patch("scripts.independent_backup_watchdog._github_get", side_effect=get_run), patch(
+            "scripts.independent_backup_watchdog._hourly_backup_job_succeeded", return_value=True,
+        ), patch("scripts.independent_backup_watchdog.time.monotonic", side_effect=monotonic), patch(
+            "scripts.independent_backup_watchdog.time.sleep", side_effect=sleep,
+        ):
+            result = wait_for_hourly_backup_recovery(
+                "example/repo", "token", "https://api.github.com", dispatched,
+            )
+
+        self.assertEqual(result["state"], "recovered")
+        self.assertGreaterEqual(clock[0], 100)
+
     def test_dispatched_hourly_recovery_fails_closed_when_completion_times_out(self):
         from scripts.independent_backup_watchdog import wait_for_hourly_backup_recovery
 

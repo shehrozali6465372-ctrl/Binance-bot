@@ -51,7 +51,8 @@ except ModuleNotFoundError:
 # slots before this baseline remain in the audit trail but do not keep the
 # repaired watchdog permanently unhealthy.
 WATCHDOG_ENFORCEMENT_START_UTC = datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)
-HOURLY_RECOVERY_COMPLETION_WAIT_SECONDS = 90
+# Encrypted backup runs can take about two minutes; allow bounded time for upload and job verification.
+HOURLY_RECOVERY_COMPLETION_WAIT_SECONDS = 180
 HOURLY_RECOVERY_POLL_INTERVAL_SECONDS = 5
 
 
