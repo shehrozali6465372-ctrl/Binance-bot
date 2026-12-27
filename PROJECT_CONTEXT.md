@@ -11247,3 +11247,25 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - The optional production HTTP probe routes are not externally routable (`workers_dev=false`, no route/custom domain), and the repository secret-name inventory contains no `PRODUCTION_PROBE_KEY` counterpart. The Cloudflare secret binding itself exists. These probe endpoints are not required for the scheduled Cron path and were not exposed or reconfigured.
 - No B2 secret value, B2 Master key ID/secret, or any other credential value was read or emitted. No manual backup dispatch, workflow dispatch, Cron change, Durable Object migration/state reset, database write/migration, CMS ingestion, publishing, media recovery, or Render deployment occurred.
 - Overall project status remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Scheduler wiring and natural-Cron read path are now verified; separate backup RPO, disaster-recovery/restore RTO, B2 retention/Object Lock, and remaining production gates still govern readiness.
+
+---
+
+## 2026-12-28 — Safe production Actions write-permission probe implemented (PR #295)
+
+### Code and test evidence
+- PR #295 (`feat(cloudflare): verify production Actions write permission safely`) merged to `main` by squash at `764c2e3369265f20dc70fd4d8991e1a117ab3097`.
+- Added a fixed production probe endpoint `POST /__production/github-actions-write-probe`. It requires the existing `PRODUCTION_PROBE_KEY`, checks the production `main` branch guard, and can dispatch only `.github/workflows/production-write-permission-probe.yml` to ref `main`; request input cannot select a workflow, repository, or ref.
+- Added `production-write-permission-probe.yml`, a `workflow_dispatch`-only no-op workflow. Both workflow and job permissions are empty; it does not check out source, read secrets, access PostgreSQL/B2, or invoke backup/CMS/publishing code.
+- TDD regression tests were first observed failing against the old implementation (route returned 404; workflow file absent), then passed after the implementation. Local scheduler suite: **69/69 PASS**. `git diff --check`: PASS. Wrangler `deploy --dry-run --config wrangler.toml`: PASS.
+- PR #295 required CI checks all completed SUCCESS, including Cloudflare scheduler unit tests and its pinned Wrangler staging dry-run, mocked safety tests, Python tests, PostgreSQL security integration, isolated PostgreSQL 16 and 18 integration acceptance, and mocked announcement tests. `run-agent` was SKIPPED under repository policy.
+
+### Production verification status and security boundary
+- PR #295 is merged but the new Worker code is **not deployed**. Live Cloudflare architecture verification still reports production Worker version `7836e7da-5064-4073-bf02-7e70acca65eb` at 100% traffic, workers.dev disabled, no custom route/domain, Cron `*/15 * * * *`, and the existing Durable Object binding unchanged.
+- Cloudflare secret-binding metadata confirms `PRODUCTION_PROBE_KEY` exists, but Cloudflare does not return secret values. No accessible local counterpart was found on the remote device. The key was not read, printed, rotated, replaced, or changed.
+- Consequently, do not enable workers.dev or deploy the new route until the existing probe key can be supplied through a secure local environment source. No public exposure was made. Do not ask the user to paste the key into chat.
+- The safe no-op workflow has not been dispatched yet. Therefore production `GITHUB_TOKEN` Actions write permission remains **UNVERIFIED**. Existing natural-Cron evidence still proves GitHub authentication and read access only. Do not dispatch the real daily backup workflow to test write permission.
+- No Cron cadence, Durable Object binding/state, 18-hour grace period, backup workflow, credentials, database, B2, Render, CMS, or publishing settings were changed. Production deployment and live write-permission verification remain pending.
+
+### Current disposition
+- Scheduler code for the safe no-op probe is merged and CI-green; production deployment and authenticated one-time probe are pending a secure source for the existing probe key.
+- Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep CMS ingestion, publishing, and media recovery disabled. Remaining independent gates include end-to-end restore/RTO and B2 retention/Object Lock proof.
