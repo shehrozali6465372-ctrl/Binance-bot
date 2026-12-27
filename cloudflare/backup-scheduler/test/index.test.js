@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { BackupDispatchLock, runBackupFallback } from "../src/index.js";
+import worker, { BackupDispatchLock, runBackupFallback } from "../src/index.js";
 
 const scheduledTime = Date.parse("2026-12-08T22:00:00.000Z");
 const env = {
@@ -1578,4 +1578,31 @@ test("fails closed when durable GitHub rate-limit state is malformed", async () 
     fetchImpl: async () => { githubCalls += 1; return jsonResponse({ workflow_runs: [] }); },
   }), /rate-limit state is malformed/);
   assert.equal(githubCalls, 0);
+});
+
+
+test("scheduled handler logs the sanitized scheduler decision after the fallback check completes", async () => {
+  const originalNow = Date.now;
+  const originalLog = console.log;
+  const scheduledTime = Date.parse("2026-12-27T17:00:00.000Z");
+  const records = [];
+  let pending;
+  Date.now = () => scheduledTime;
+  console.log = (value) => records.push(value);
+  try {
+    await worker.scheduled({ scheduledTime }, env, { waitUntil(promise) { pending = promise; } });
+    assert.ok(pending instanceof Promise);
+    await pending;
+    assert.equal(records.length, 1);
+    assert.deepEqual(JSON.parse(records[0]), {
+      event: "backup_fallback_scheduler_decision",
+      scheduled_time: scheduledTime,
+      action: "not_due",
+      expected_backup_at: "2026-12-27T03:30:00.000Z",
+      grace_deadline: "2026-12-27T21:30:00.000Z",
+    });
+  } finally {
+    Date.now = originalNow;
+    console.log = originalLog;
+  }
 });
