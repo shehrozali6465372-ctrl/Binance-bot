@@ -40,7 +40,7 @@ def validate_acceptance_row(row: dict) -> None:
     for key in ('login', 'migrator_login', 'migrator_inherit', 'app_login', 'app_inherit',
                 'migration_set_membership_exact', 'owner_admin_membership_exact', 'migrator_public_create',
                 'app_elevated', 'login_membership_free_except_migrator', 'app_membership_free',
-                'migrator_membership_free', 'database_owner_correct', 'migration_can_set_migrator'):
+                'migrator_membership_exact', 'database_owner_correct', 'migration_can_set_migrator'):
         if row[key] is not True:
             raise RuntimeError(f'PG18 role acceptance check failed: {key}')
     for key in ('inherit', 'superuser', 'createdb', 'createrole', 'replication', 'bypassrls',
@@ -80,8 +80,13 @@ def acceptance_sql() -> str:
                AND x.roleid <> 'binance_publisher_migrator'::regrole)) AS login_membership_free_except_migrator,
            (NOT EXISTS (SELECT 1 FROM pg_auth_members x
              WHERE x.member='binance_publisher_app'::regrole)) AS app_membership_free,
-           (NOT EXISTS (SELECT 1 FROM pg_auth_members x
-             WHERE x.member='binance_publisher_migrator'::regrole)) AS migrator_membership_free,
+           ((SELECT count(*)=2 AND bool_and(
+                     (g.rolname='cloud_admin' AND m.member='binance_publisher_owner'::regrole
+                       AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)
+                     OR (g.rolname='binance_publisher_owner' AND m.member='binance_publisher_migration_login'::regrole
+                       AND NOT m.admin_option AND NOT m.inherit_option AND m.set_option))
+             FROM pg_auth_members m JOIN pg_roles g ON g.oid=m.grantor
+             WHERE m.roleid='binance_publisher_migrator'::regrole)) AS migrator_membership_exact,
            ((SELECT datdba FROM pg_database WHERE datname=current_database())='binance_publisher_owner'::regrole) AS database_owner_correct,
            pg_has_role(current_user,'binance_publisher_migrator','SET') AS migration_can_set_migrator,
            (SELECT count(*)=1 AND bool_and(g.rolname='cloud_admin'

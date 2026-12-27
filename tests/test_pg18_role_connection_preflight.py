@@ -1,6 +1,6 @@
 import unittest
 
-from scripts.pg18_role_connection_preflight import validate_config, validate_acceptance_row
+from scripts.pg18_role_connection_preflight import acceptance_sql, validate_config, validate_acceptance_row
 
 
 class PG18ConnectionPreflightTests(unittest.TestCase):
@@ -43,13 +43,20 @@ class PG18ConnectionPreflightTests(unittest.TestCase):
             'app_login': True, 'app_inherit': True, 'app_elevated': True,
             'migration_set_membership_exact': True,
             'login_membership_free_except_migrator': True, 'app_membership_free': True,
-            'migrator_membership_free': True, 'database_owner_correct': True, 'migration_can_set_migrator': True,
+            'migrator_membership_exact': True, 'database_owner_correct': True, 'migration_can_set_migrator': True,
             'owner_admin_membership_exact': True,
             'app_is_migrator_member': False,
             'migrator_public_create': True,
             'app_public_create': False,
         }
         validate_acceptance_row(row)
+
+    def test_sql_requires_exact_migrator_membership_set_and_grantors(self):
+        sql = acceptance_sql()
+        self.assertIn('count(*)=2 AND bool_and(', sql)
+        self.assertIn("g.rolname='cloud_admin' AND m.member='binance_publisher_owner'::regrole", sql)
+        self.assertIn("g.rolname='binance_publisher_owner' AND m.member='binance_publisher_migration_login'::regrole", sql)
+        self.assertIn("WHERE m.roleid='binance_publisher_migrator'::regrole", sql)
 
     def test_rejects_unexpected_role_membership_or_nonempty_target(self):
         base = {
@@ -62,7 +69,7 @@ class PG18ConnectionPreflightTests(unittest.TestCase):
             'app_login': True, 'app_inherit': True, 'app_elevated': True,
             'migration_set_membership_exact': True,
             'login_membership_free_except_migrator': True, 'app_membership_free': True,
-            'migrator_membership_free': True, 'database_owner_correct': True, 'migration_can_set_migrator': True,
+            'migrator_membership_exact': True, 'database_owner_correct': True, 'migration_can_set_migrator': True,
             'owner_admin_membership_exact': True,
             'app_is_migrator_member': False,
             'migrator_public_create': True,
@@ -70,7 +77,7 @@ class PG18ConnectionPreflightTests(unittest.TestCase):
         }
         for key, value in (('user_object_count', 1), ('server_version_num', 170009), ('app_is_migrator_member', True),
                            ('migration_set_membership_exact', False), ('owner_admin_membership_exact', False), ('login_membership_free_except_migrator', False),
-                           ('app_membership_free', False), ('migrator_membership_free', False),
+                           ('app_membership_free', False), ('migrator_membership_exact', False),
                            ('database_owner_correct', False), ('migration_can_set_migrator', False),
                            ('app_public_create', True), ('login', False)):
             changed = dict(base, **{key: value})
