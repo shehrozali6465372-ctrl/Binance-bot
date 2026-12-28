@@ -114,6 +114,47 @@ class RenderMediaRecoveryEventMonitoringTests(unittest.TestCase):
         self.assertTrue(all("ownerId=tea-db8u854s728c73b3pr60" in url for url in calls if "/logs?" in url))
 
 
+class RenderRequestStageDiagnosticsTests(unittest.TestCase):
+    def test_event_request_timeout_identifies_events_stage_without_url_or_token(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=TimeoutError()):
+            with self.assertRaises(Exception) as caught:
+                collect_render_media_health(
+                    "crn-secret-id", "render-secret-token", "https://api.render.com/v1",
+                    owner_id="tea-secret-owner", now=self_now(), window_hours=24,
+                )
+        self.assertEqual(getattr(caught.exception, "endpoint", None), "events")
+        self.assertEqual(getattr(caught.exception, "error_type", None), "TimeoutError")
+        self.assertNotIn("render-secret", str(caught.exception))
+        self.assertNotIn("crn-secret", str(caught.exception))
+
+    def test_logs_request_timeout_identifies_logs_stage_without_url_or_token(self):
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        def fake_get(url, token):
+            if "/events?" in url:
+                return {"events": [{"timestamp": "2026-12-09T15:45:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}}]}
+            raise TimeoutError()
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
+            with self.assertRaises(Exception) as caught:
+                collect_render_media_health(
+                    "crn-secret-id", "render-secret-token", "https://api.render.com/v1",
+                    owner_id="tea-secret-owner", now=self_now(), window_hours=24,
+                )
+        self.assertEqual(getattr(caught.exception, "endpoint", None), "logs")
+        self.assertEqual(getattr(caught.exception, "error_type", None), "TimeoutError")
+        self.assertNotIn("render-secret", str(caught.exception))
+        self.assertNotIn("crn-secret", str(caught.exception))
+
+
+def self_now():
+    return datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc)
+
+
 class RenderCronEventPaginationTests(unittest.TestCase):
     def test_render_health_collection_paginates_cron_events_beyond_100(self):
         from unittest.mock import patch
