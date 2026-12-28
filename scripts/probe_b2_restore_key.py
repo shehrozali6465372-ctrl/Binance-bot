@@ -31,6 +31,8 @@ class ProbeError(ValueError):
         object_type: str | None = None,
         unsafe_capabilities: tuple[str, ...] = (),
         unexpected_capabilities: tuple[str, ...] = (),
+        upstream_error_class: str | None = None,
+        upstream_http_status: int | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -40,6 +42,27 @@ class ProbeError(ValueError):
         self.object_type = object_type
         self.unsafe_capabilities = unsafe_capabilities
         self.unexpected_capabilities = unexpected_capabilities
+        self.upstream_error_class = upstream_error_class
+        self.upstream_http_status = upstream_http_status
+
+
+def _safe_rclone_error_metadata(stderr: object) -> tuple[str | None, int | None]:
+    """Extract only fixed error classes and HTTP status; never return provider text."""
+    if not isinstance(stderr, str):
+        return None, None
+    lowered = stderr.lower()
+    error_class = next((
+        label for label, markers in (
+            ("unauthorized", ("unauthorized", "invalid authorization", "invalid application key")),
+            ("forbidden", ("forbidden", "not allowed", "capability")),
+            ("not_found", ("not found", "does not exist", "no such bucket")),
+            ("rate_limited", ("rate limit", "too many requests", "429")),
+            ("timeout", ("timeout", "timed out", "deadline exceeded")),
+            ("network", ("connection refused", "connection reset", "no such host", "temporary failure")),
+        ) if any(marker in lowered for marker in markers)
+    ), None)
+    match = re.search(r"\bHTTP(?: status)?[ :]+(\d{3})\b", stderr, re.IGNORECASE)
+    return error_class, (int(match.group(1)) if match else None)
 
 
 def _rclone_env(source: dict[str, str]) -> dict[str, str]:
@@ -147,6 +170,8 @@ def probe_b2_readonly_key(source: dict[str, str]) -> dict[str, Any]:
             "B2 read-only version listing failed",
             error_type=type(exc).__name__,
             exit_code=getattr(exc, "returncode", None),
+            upstream_error_class=_safe_rclone_error_metadata(getattr(exc, "stderr", None))[0],
+            upstream_http_status=_safe_rclone_error_metadata(getattr(exc, "stderr", None))[1],
         ) from None
     try:
         inventory = json.loads(result.stdout)
@@ -211,6 +236,10 @@ def main() -> int:
             details.append(f"http_status={exc.http_status}")
         if exc.exit_code is not None:
             details.append(f"exit_code={exc.exit_code}")
+        if exc.upstream_error_class:
+            details.append(f"upstream_error_class={exc.upstream_error_class}")
+        if exc.upstream_http_status is not None:
+            details.append(f"upstream_http_status={exc.upstream_http_status}")
         if exc.object_type:
             details.append(f"object_type={exc.object_type}")
         if exc.unsafe_capabilities:

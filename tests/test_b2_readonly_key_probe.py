@@ -72,16 +72,22 @@ class B2RestoreKeyProbeTests(unittest.TestCase):
         self.assertNotIn(self.source["B2_RESTORE_APPLICATION_KEY_ID"], output.getvalue())
         self.assertNotIn(self.source["B2_RESTORE_APPLICATION_KEY"], output.getvalue())
 
-    def test_probe_reports_rclone_listing_failure_without_stderr(self):
+    def test_probe_reports_allowlisted_rclone_error_class_without_stderr_or_credentials(self):
         payload = self._authorization_payload()
-        failure = subprocess.CalledProcessError(23, ["rclone", "lsjson"], stderr="sensitive credential diagnostic")
+        failure = subprocess.CalledProcessError(
+            23, ["rclone", "lsjson"],
+            stderr="Failed to list: unauthorized: HTTP 401; secret=restore-key-secret-test",
+        )
         with mock.patch.object(probe_b2_restore_key.urllib.request, "urlopen", return_value=self._urlopen_context(payload)):
             with mock.patch.object(subprocess, "run", side_effect=failure):
                 with self.assertRaises(probe_b2_restore_key.ProbeError) as caught:
                     probe_b2_restore_key.probe_b2_readonly_key(self.source)
         self.assertEqual(caught.exception.code, "version_listing_failed")
         self.assertEqual(caught.exception.exit_code, 23)
-        self.assertNotIn("sensitive credential diagnostic", str(caught.exception))
+        self.assertEqual(caught.exception.upstream_error_class, "unauthorized")
+        self.assertEqual(caught.exception.upstream_http_status, 401)
+        self.assertNotIn("restore-key-secret-test", str(caught.exception))
+        self.assertNotIn("secret=", str(caught.exception))
 
     def test_workflow_is_manual_main_only_and_uses_only_restore_key(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/b2-readonly-key-probe.yml").read_text()
