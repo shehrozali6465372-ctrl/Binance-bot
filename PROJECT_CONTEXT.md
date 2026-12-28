@@ -11295,3 +11295,26 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - Authenticated no-op workflow dispatch / Actions write permission: **PASS** (HTTP 200 accepted, GitHub run `52193141529` completed success, sole no-op job success).
 - Temporary public workers.dev exposure: **CLEANED UP / PASS** (`enabled=false`, previews disabled).
 - Production readiness remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep CMS ingestion, publishing, and media recovery disabled. Do not dispatch the real backup workflow.
+
+
+---
+
+## 2026-12-28 — Isolated PG18 application-role login acceptance added (PR pending)
+
+### Scope and implementation
+- Added `scripts/pg18_application_login_acceptance.py` and a manual workflow `.github/workflows/manual-pg18-application-login-acceptance.yml` to verify actual password authentication as `binance_publisher_app` against the already-populated isolated PG18 acceptance database.
+- The check pins the exact Neon host, database `binance_pg18_role_restore_acceptance_20261223`, and role `binance_publisher_app`; rejects pooled endpoints; requires `sslmode=verify-full` and `channel_binding=require`; confirms server major version 18, LOGIN/NOINHERIT, no elevated role attributes, no membership in `binance_publisher_migrator`, schema USAGE and no schema CREATE; verifies client TLS; and executes `SET TRANSACTION READ ONLY` before its catalog query.
+- It does not require an empty database, run restore, access B2, mutate role grants, write data, start the CMS worker, ingest announcements, publish, or deploy. Workflow is manual, default-branch-only, repository-owner-only, protected by the existing `backup-restore` environment, and uses only the dedicated `PG18_APPLICATION_ACCEPTANCE_DSN` secret.
+- The dedicated secret has not been configured or inspected. The workflow has not been dispatched. Do not reuse the migration-login DSN or any production announcement/CMS DSN. The secret must authenticate as `binance_publisher_app` and point only to the pinned isolated PG18 target.
+
+### Verification evidence
+- TDD RED observed: new test module initially failed import because the implementation did not yet exist.
+- Focused tests after implementation: new application-login tests **6/6 PASS**; existing migration-login preflight tests **7/7 PASS**; combined **13/13 PASS**.
+- Python compileall: PASS. Workflow YAML parse: PASS. `git diff --check`: PASS.
+- Full repository `python -m unittest discover -s tests -v` completed with exit code 1. It exposed environment dependency gaps including missing `psycopg` and `PIL`, causing unrelated existing test import/runtime errors; several PostgreSQL integration tests were skipped because `TEST_POSTGRES_DSN` is not configured. Do not describe the full suite as passing. The new focused tests passed in this environment.
+- No real application-role login was tested because the dedicated secret is not yet available in the protected environment.
+
+### Current disposition
+- Application-role login acceptance is implemented locally and covered by focused tests; it remains **NOT LIVE-VERIFIED** pending configuration of `PG18_APPLICATION_ACCEPTANCE_DSN` and a manual workflow dispatch.
+- CMS importer/worker acceptance remains separate and open. The CMS worker performs INSERT/UPDATE persistence after its initial reads; do not use the live CMS smoke workflow as a read-only check against PG18.
+- No production or isolated DB mutation, restore, B2 access, secret read/change, deployment, CMS ingestion, or publishing occurred in this step. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
