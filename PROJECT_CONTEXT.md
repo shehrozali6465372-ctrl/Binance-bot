@@ -11295,3 +11295,29 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - Authenticated no-op workflow dispatch / Actions write permission: **PASS** (HTTP 200 accepted, GitHub run `52193141529` completed success, sole no-op job success).
 - Temporary public workers.dev exposure: **CLEANED UP / PASS** (`enabled=false`, previews disabled).
 - Production readiness remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep CMS ingestion, publishing, and media recovery disabled. Do not dispatch the real backup workflow.
+
+---
+
+## 2026-12-28 — PR #300 merged; approved isolated PG18 restore retry passed
+
+### PR #300 — pinned and authenticated rclone installer
+- PR #300 (`Pin verified rclone in PG18 restore workflow`) was approved by the owner and squash-merged at 2026-12-28 08:33:38 UTC. Merge commit / current GitHub `main` SHA: `85a3bc41a41b1831fd159b24db30ee192205ba26`.
+- The PG18 restore workflow now installs rclone `1.76.1` from the official release archive, verifies the signed `SHA256SUMS`, checks the pinned signing-key fingerprint and explicitly requires the GPG `VALIDSIG` primary fingerprint to equal `FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA`, then verifies the archive checksum before installation. The workflow no longer uses the runner's unpinned apt rclone package.
+- Local focused validation after the signer-identity hardening: `tests.test_restore_postgres_from_b2` + `tests.test_b2_readonly_key_probe`: **49/49 PASS**; `compileall`, `git diff --check`, Bash syntax and YAML parse: PASS. A generated-key GPG signature fixture verified the `VALIDSIG` primary-fingerprint extraction. `actionlint` was not installed locally. PR CI after the final commit completed all required checks successfully, including PostgreSQL 16/18 integration, mocked safety, Module 9, announcement and pull-request safety checks; `run-agent` was skipped as expected under PR gating.
+- This removes the previously identified rclone version discrepancy and hardens signer identity. It does not retrospectively prove that the old unpinned rclone binary was the sole cause of the earlier `not_found` listing failure; the successful restore retry below is the relevant runtime evidence.
+
+### B2 read-only probe on merged main
+- B2 read-only probe run `52257759230` completed SUCCESS on merge SHA `85a3bc41a41b1831fd159b24db30ee192205ba26`.
+- Sanitized output: `B2_RESTORE_KEY_SCOPE=PASS` for bucket `binance-w2e-db-backups-2026`, prefix `postgres/daily/`, capabilities `listFiles,readFiles,shareFiles`; `B2_RESTORE_KEY_READ_LIST_PROBE=PASS`, `listed_versions=888`. It identified the then-latest archive `binance_publisher_production-20261228T083103Z.dump.age` and its receipt. The probe was read-only; no B2 objects or settings were changed.
+
+### Approved isolated PostgreSQL 18 restore retry
+- Re-ran only the previously owner-approved exact archive `binance_publisher_production-20261228T003106Z.dump.age` against the pinned isolated PG18 acceptance target. No newer archive was substituted even though the read-only probe identified a later backup.
+- Restore workflow run `52257928211` completed SUCCESS on `main` SHA `85a3bc41a41b1831fd159b24db30ee192205ba26` at 2026-12-28 08:37:23 UTC. All workflow steps passed: default-branch restriction, owner-only/protected-environment gate, verified rclone installation, read-only B2 key probe, restore and publisher role/ACL audit.
+- The restore script emitted: `Disposable PostgreSQL restore and publisher role/ACL audit passed: binance_publisher_production-20261228T003106Z.dump.age.` This is direct evidence that the AGE archive was retrieved/decrypted/restored to the isolated PG18 target and the script's post-restore role/ACL audit passed. The previous failure did not recur after the pinned rclone workflow change. This supports the rclone mismatch as a likely cause, but does not isolate it as the only possible cause because the prior failure was a B2 listing `not_found` error.
+- Explicit remaining limit from the restore script: **application login and CMS importer/worker acceptance are still required before production recovery**. The separate `Manual PG18 Role Connection Preflight (Read Only)` workflow expects an empty target and is not a valid post-restore check; do not run it against this now-populated database. No production database was restored or modified.
+- Restore target remains the isolated Neon PG18 acceptance database `binance_pg18_role_restore_acceptance_20261223`, host `ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech`, using the dedicated migration login and separate migrator role. No credentials or secret values were read or emitted.
+
+### Current disposition and remaining production gates
+- PR #300: **MERGED**. B2 list/read probe: **PASS**. Approved isolated PG18 archive restore plus publisher role/ACL audit: **PASS**.
+- Application-login and CMS importer/worker acceptance remain **OPEN**. End-to-end disaster-recovery rehearsal and RTO <=4h are not established by this one isolated restore. Independent B2 receipt reconciliation remains disabled/unproven. B2 Object Lock/default retention remains open based on the latest verified audit (Object Lock disabled; no default retention; existing lifecycle expiry policy). RPO <=1h requires continued current-window evidence and is not inferred from this restore.
+- No production DB mutation/restore, B2 mutation, credential change, Render deployment, Cloudflare Cron/binding/DO change, CMS ingestion or publishing activation occurred. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing and CMS ingestion disabled pending all remaining gates and explicit owner approval.
