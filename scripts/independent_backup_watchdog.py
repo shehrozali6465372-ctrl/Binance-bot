@@ -489,6 +489,7 @@ def collect_watchdog_health(
                 now=current,
                 slots=schedule["slots"],
                 grace_hours=schedule["grace_hours"],
+                early_tolerance_minutes=schedule.get("early_tolerance_minutes", 0),
                 enforcement_start_utc=max(
                     schedule["enforcement_start_utc"].astimezone(timezone.utc),
                     WATCHDOG_ENFORCEMENT_START_UTC,
@@ -510,6 +511,7 @@ def collect_watchdog_health(
                 now=current,
                 slots=schedule["slots"],
                 grace_hours=schedule["grace_hours"],
+                early_tolerance_minutes=schedule.get("early_tolerance_minutes", 0),
                 enforcement_start_utc=max(
                     schedule["enforcement_start_utc"].astimezone(timezone.utc),
                     WATCHDOG_ENFORCEMENT_START_UTC,

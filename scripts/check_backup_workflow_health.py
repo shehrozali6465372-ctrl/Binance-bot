@@ -65,6 +65,9 @@ SCHEDULES = {
         # adjacent 30-minute slot windows.
         "slots": tuple((hour, minute) for hour in range(24) for minute in (7, 37)),
         "grace_hours": 1 / 3,
+        # GitHub may create a scheduled run a few seconds before the nominal
+        # cron minute. Allow a small bounded lead without changing cron cadence.
+        "early_tolerance_minutes": 5,
         "enforcement_start_utc": datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc),
     },
     "daily-database-backup.yml": {
@@ -150,10 +153,14 @@ def evaluate_expected_slots(
     grace_hours: int = FRESHNESS_SLOT_GRACE_HOURS,
     enforcement_start_utc: datetime = datetime(2026, 12, 7, 6, 7, tzinfo=timezone.utc),
     allow_late_success_until_next_slot: bool = False,
+    early_tolerance_minutes: int = 0,
 ) -> dict[str, Any]:
     """Ensure every configured scheduled slot due in the last 24h has a successful run."""
     if not 0 < grace_hours < 24:
         raise ValueError("slot grace period must be between 0 and 24 hours")
+    if not isinstance(early_tolerance_minutes, int) or early_tolerance_minutes < 0:
+        raise ValueError("early slot tolerance must be a non-negative integer")
+    early_tolerance = timedelta(minutes=early_tolerance_minutes)
     if enforcement_start_utc.tzinfo is None:
         raise ValueError("schedule enforcement start must include timezone")
     enforcement_start = enforcement_start_utc.astimezone(timezone.utc)
@@ -173,7 +180,7 @@ def evaluate_expected_slots(
             checked += 1
             matching = [
                 item for item in runs
-                if expected <= _timestamp(item["created_at"]) <= expected + timedelta(hours=grace_hours)
+                if expected - early_tolerance <= _timestamp(item["created_at"]) <= expected + timedelta(hours=grace_hours)
             ]
             if allow_late_success_until_next_slot:
                 next_slots = []
