@@ -11295,3 +11295,48 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - Authenticated no-op workflow dispatch / Actions write permission: **PASS** (HTTP 200 accepted, GitHub run `52193141529` completed success, sole no-op job success).
 - Temporary public workers.dev exposure: **CLEANED UP / PASS** (`enabled=false`, previews disabled).
 - Production readiness remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep CMS ingestion, publishing, and media recovery disabled. Do not dispatch the real backup workflow.
+
+---
+
+## 2026-12-28 — Fresh production-gate verification after PR #297
+
+### Merged Cloudflare verification record
+- PR #297 merged at `2026-12-28T00:16:04Z` as `5b0e02420cbaa55c1ffd3575932a76299f28bf17`. Its Phase 1 Safety Tests push run `52193623948` completed SUCCESS; mocked safety and PostgreSQL 16/18 acceptance jobs passed.
+- The deployed Worker Actions write-permission probe evidence remains: production Worker version `46dfcd61-ddec-457f-b021-f55334afe41d` at 100% traffic; no-op workflow run `52193141529` completed SUCCESS; `workers.dev` disabled again with previews disabled. Do not dispatch the real backup workflow for permission testing.
+
+### Fresh authenticated RPO verification — PASS
+- A new explicitly read-only workflow dispatch `52193955194` completed SUCCESS on `main` at `2026-12-28T00:19:07Z`. The recovery/backup job was SKIPPED; only the read-only authenticated B2 verifier ran.
+- Verifier output: `BACKUP_RPO=PASS window_hours=24 max_gap_seconds=3238 checked_backups=51`; `BACKUP_FRESHNESS=PASS` for `binance_publisher_production-20261227T235820Z.dump.age`, modified `2026-12-27T23:58:47.039Z`, age `0.35` hours.
+- This is a fresh point-in-time RPO <= 1 hour PASS for the verified rolling 24-hour authenticated window. It does not establish future continuity, restore correctness, or RTO.
+- Earlier scheduled freshness run `52191425279` also completed SUCCESS with `max_gap_seconds=3238`, `checked_backups=50`; its recovery step completed but no further recovery dispatch was needed. The newer read-only run is the stronger no-side-effect confirmation.
+
+### B2 retention/Object Lock — configuration audit confirmed, policy gate OPEN
+- Read-only bucket audit run `52194149190` completed SUCCESS at `2026-12-28T00:20:36Z`.
+- Bucket `binance-w2e-db-backups-2026` remains `allPrivate`; Object Lock is `enabled=false`; default retention mode/unit/duration are all `null`.
+- Lifecycle rule for `postgres/daily/`: hide after 14 days, delete 1 day after hiding. This is lifecycle cleanup, not immutable retention. No B2 setting or object was changed.
+- Therefore the retention/Object Lock gate remains OPEN. Do not enable Object Lock, set default retention, or change lifecycle without explicit approval and a reviewed retention/rollback plan.
+
+### Disposable target read-only acceptance — FAILED CLOSED; exact boundary identified
+- Read-only workflow run `52193962917` (`Disposable DB Connection Acceptance (Read Only)`) failed at `2026-12-28T00:19:16Z` in local configuration validation with `ValueError: DSN database does not match the pinned disposable database`.
+- The workflow uses repository secret `BACKUP_RESTORE_POSTGRES_DSN` (metadata updated `2026-12-19T13:49:30Z`) with repository pins `BACKUP_RESTORE_EXPECTED_DATABASE=binance_pg18_restore_acceptance_20261222` (updated `2026-12-22T16:16:54Z`), expected host `ep-square-rain-biteotvt.c-5.ap-southeast-1.aws.neon.tech`, and role `binance_backup_restore`. Secret value was never read, printed, or logged. Failure occurred before opening a database connection; no database write or restore occurred.
+- This generic read-only workflow does **not** test the separate PG18 role-aware target. The PG18 workflow uses Environment secret `BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE` (metadata updated `2026-12-27T01:01:36Z`) and pins host `ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech`, database `binance_pg18_role_restore_acceptance_20261223`, and role `binance_publisher_migration_login`. The Neon PG18 branch `pg18-role-restore-acceptance-2026-12-23` exists and is ready; Neon metadata shows `written_data_bytes=0`. The PG18 DSN has not yet been independently exercised by a read-only acceptance path.
+- Do not change the generic DSN secret or its expected pins by guessing. Do not dispatch the PG18 restore workflow until the dedicated PG18 DSN/target preflight is independently verified and the user explicitly authorizes the disposable restore write.
+
+### Restore authorization policy clarification
+- Historical notes under PR #218 described an independent required Environment reviewer. This was superseded by PR #229 (`fix: make backup restore authorization owner-only`, merged `2026-12-22` as commit `6f961ee60d4b3b5dec46d4390a0e4cba15ccf614`). Current tests and restore workflows intentionally require owner-only manual dispatch and reject any required-reviewer protection rule; do not treat the absence of a reviewer as a new configuration defect.
+- Live `backup-restore` Environment read confirms `can_admins_bypass=false`, one exact allowed branch policy `main`, and only the branch-policy protection rule. The owner-only dispatch/environment preflight in read-only run `52193962917` passed before the DSN mismatch.
+
+### Current disposition
+- RPO <= 1 hour: **PASS for the latest verified 24-hour window**; continue monitoring.
+- Cloudflare production Actions write permission: **PASS** (safe no-op workflow only); temporary workers.dev exposure cleaned up.
+- B2 Object Lock/default retention: **OPEN** (disabled/null; no mutation).
+- PG18 disposable restore: **NOT RUN**; dedicated target secret exists but read-only DSN/target authentication remains unverified. Generic read-only acceptance is blocked by a DSN-to-pin mismatch and must not be misrepresented as a PG18 failure.
+- Full restore/RTO <=4h, role/ACL/application recovery, independent receipt reconciliation, sustained native schedule reliability, and B2 immutability remain open.
+- Keep publishing, CMS ingestion, and media recovery disabled. No production DB write/migration, disposable restore, B2 mutation, credential change, backup dispatch, or deployment was performed in this checkpoint.
+
+### Fresh PG18 restore-target preflight — PASS (read-only; no restore)
+- Existing merged workflow `.github/workflows/manual-pg18-role-connection-preflight.yml` was dispatched on `main` as run `52194669016` and completed SUCCESS at `2026-12-28T00:25:02Z`.
+- It authenticated using the separate Environment secret `BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE` and verified the exact pinned PG18 host/database/migration-login role without exposing the DSN.
+- Output: `PG18_DATABASE_IDENTITY=PASS; server_version=18`; `PG18_MIGRATION_LOGIN_AUTHENTICATION=PASS`; `PG18_ROLE_ATTRIBUTES_AND_MEMBERSHIPS=PASS`; `PG18_TARGET_EMPTY=PASS`; `PG18_TLS_VERIFY_FULL_AND_CHANNEL_BINDING=PASS`; `TRANSACTION_MODE=READ_ONLY`.
+- This independently closes the PG18 DSN authentication, target identity, emptiness, role-boundary, and TLS preflight. It performed no restore or database writes. The generic acceptance run `52193962917` remains a separate stale repository-secret/pin mismatch and must not be conflated with this PG18 PASS.
+- The next step is the explicit one-time restore of the selected authenticated AGE archive into this empty disposable PG18 target, followed by the existing publisher role/ACL audit. That restore is a database write even though the target is disposable; do not dispatch it without explicit user approval. No production DB or CMS/publishing action is involved.
