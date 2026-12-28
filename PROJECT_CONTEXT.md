@@ -11283,12 +11283,15 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 ### Temporary route exposure and cleanup
 - The Worker `workers.dev` subdomain was enabled temporarily with preview URLs disabled, then disabled again. Final Cloudflare API read confirms `workers.dev.enabled=false` and `previews_enabled=false`; no custom domain or route was added.
 - The Cloudflare script-settings update during deployment reset observability to null. This was detected by a fresh API read and corrected without another code deployment: observability enabled, persistent logs enabled, invocation logs enabled, query-string redaction enabled, traces disabled, Logpush disabled. The subsequent API response confirmed these exact settings.
-- The production authenticated no-op probe HTTP call was attempted from the remote device, but the Remote Desktop Commander execution layer blocked the command at its safety gate before execution. No request reached the Worker and no GitHub workflow dispatch occurred. No attempt was made to bypass that safety gate or expose the secret.
-- Therefore Actions write permission remains **UNVERIFIED**. The deployed fixed endpoint and no-op workflow are in place, but one authenticated invocation is still needed. `workers.dev` is currently disabled, so no public probe endpoint is left exposed.
+- User executed the authenticated probe from the remote terminal using the existing locally stored probe key and a descriptive User-Agent. Initial request without User-Agent was rejected at the Cloudflare edge with HTTP 403 / Error 1010; the corrected request returned HTTP 200 with `ok: true`, `dispatch_accepted: true`, and the fixed workflow name `production-write-permission-probe.yml`.
+- GitHub API verification found workflow run `52193141529` on the deployed `main` commit `936afd155cf55f9ec5f71615692d162e23027e49`: event `workflow_dispatch`, status `completed`, conclusion `success`, workflow ID `470896708`. Its sole job `No-op permission verification` completed successfully, including step `Confirm workflow dispatch was accepted`.
+- This is direct production proof that the deployed Worker authenticated with its existing `GITHUB_TOKEN` and successfully exercised Actions workflow-dispatch write permission. The target was the dedicated no-op workflow only; the real daily backup workflow was not dispatched by this probe.
+- Immediately after verification, `workers.dev` was disabled again. A fresh Cloudflare GET confirmed `enabled=false`, `previews_enabled=false`. No custom domain or route was added.
 
 ### Current disposition
 - Production Worker deployment: **PASS** (version `46dfcd61-ddec-457f-b021-f55334afe41d`, 100% traffic).
 - Existing secret binding metadata: **PASS** (names/types only; no secret values accessed).
 - Cron and Durable Object invariants: **PASS** (unchanged).
-- Authenticated no-op workflow dispatch / Actions write permission: **PENDING / UNVERIFIED** due the remote command safety block.
+- Authenticated no-op workflow dispatch / Actions write permission: **PASS** (HTTP 200 accepted, GitHub run `52193141529` completed success, sole no-op job success).
+- Temporary public workers.dev exposure: **CLEANED UP / PASS** (`enabled=false`, previews disabled).
 - Production readiness remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep CMS ingestion, publishing, and media recovery disabled. Do not dispatch the real backup workflow.
