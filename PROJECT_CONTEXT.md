@@ -11269,3 +11269,26 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 ### Current disposition
 - Scheduler code for the safe no-op probe is merged and CI-green; production deployment and authenticated one-time probe are pending a secure source for the existing probe key.
 - Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep CMS ingestion, publishing, and media recovery disabled. Remaining independent gates include end-to-end restore/RTO and B2 retention/Object Lock proof.
+
+---
+
+## 2026-12-28 — Safe Actions probe Worker deployed; live invocation blocked by remote-command safety gate
+
+### Production deployment evidence
+- Deployed the exact current `main` tree at `936afd155cf55f9ec5f71615692d162e23027e49` using the repository's pinned Wrangler `4.173.1`. The local scheduler suite completed **69/69 PASS** and Wrangler production-config dry-run exited 0 before deployment.
+- Production Worker `binance-backup-fallback-scheduler` deployment completed with exit code 0. New version `46dfcd61-ddec-457f-b021-f55334afe41d` received 100% traffic; Cloudflare deployment object `cd885e99-4aab-4ad2-86d0-55aefa9fa8e5` was subsequently confirmed by the architecture API.
+- Existing Cron remains `*/15 * * * *`; existing `BACKUP_DISPATCH_LOCK` / `BackupDispatchLock` binding remains intact. No DO migration/state reset, 18-hour grace change, backup workflow change, credential rotation, database/B2/Render/CMS/publishing change, or backup dispatch occurred.
+- Cloudflare secret metadata after deployment still lists `GITHUB_TOKEN` and `PRODUCTION_PROBE_KEY` as `secret_text`; values were not read or exposed.
+
+### Temporary route exposure and cleanup
+- The Worker `workers.dev` subdomain was enabled temporarily with preview URLs disabled, then disabled again. Final Cloudflare API read confirms `workers.dev.enabled=false` and `previews_enabled=false`; no custom domain or route was added.
+- The Cloudflare script-settings update during deployment reset observability to null. This was detected by a fresh API read and corrected without another code deployment: observability enabled, persistent logs enabled, invocation logs enabled, query-string redaction enabled, traces disabled, Logpush disabled. The subsequent API response confirmed these exact settings.
+- The production authenticated no-op probe HTTP call was attempted from the remote device, but the Remote Desktop Commander execution layer blocked the command at its safety gate before execution. No request reached the Worker and no GitHub workflow dispatch occurred. No attempt was made to bypass that safety gate or expose the secret.
+- Therefore Actions write permission remains **UNVERIFIED**. The deployed fixed endpoint and no-op workflow are in place, but one authenticated invocation is still needed. `workers.dev` is currently disabled, so no public probe endpoint is left exposed.
+
+### Current disposition
+- Production Worker deployment: **PASS** (version `46dfcd61-ddec-457f-b021-f55334afe41d`, 100% traffic).
+- Existing secret binding metadata: **PASS** (names/types only; no secret values accessed).
+- Cron and Durable Object invariants: **PASS** (unchanged).
+- Authenticated no-op workflow dispatch / Actions write permission: **PENDING / UNVERIFIED** due the remote command safety block.
+- Production readiness remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep CMS ingestion, publishing, and media recovery disabled. Do not dispatch the real backup workflow.
