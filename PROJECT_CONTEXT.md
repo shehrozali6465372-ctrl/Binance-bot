@@ -11333,3 +11333,10 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - PG18 disposable restore: **NOT RUN**; dedicated target secret exists but read-only DSN/target authentication remains unverified. Generic read-only acceptance is blocked by a DSN-to-pin mismatch and must not be misrepresented as a PG18 failure.
 - Full restore/RTO <=4h, role/ACL/application recovery, independent receipt reconciliation, sustained native schedule reliability, and B2 immutability remain open.
 - Keep publishing, CMS ingestion, and media recovery disabled. No production DB write/migration, disposable restore, B2 mutation, credential change, backup dispatch, or deployment was performed in this checkpoint.
+
+### Fresh PG18 restore-target preflight — PASS (read-only; no restore)
+- Existing merged workflow `.github/workflows/manual-pg18-role-connection-preflight.yml` was dispatched on `main` as run `52194669016` and completed SUCCESS at `2026-12-28T00:25:02Z`.
+- It authenticated using the separate Environment secret `BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE` and verified the exact pinned PG18 host/database/migration-login role without exposing the DSN.
+- Output: `PG18_DATABASE_IDENTITY=PASS; server_version=18`; `PG18_MIGRATION_LOGIN_AUTHENTICATION=PASS`; `PG18_ROLE_ATTRIBUTES_AND_MEMBERSHIPS=PASS`; `PG18_TARGET_EMPTY=PASS`; `PG18_TLS_VERIFY_FULL_AND_CHANNEL_BINDING=PASS`; `TRANSACTION_MODE=READ_ONLY`.
+- This independently closes the PG18 DSN authentication, target identity, emptiness, role-boundary, and TLS preflight. It performed no restore or database writes. The generic acceptance run `52193962917` remains a separate stale repository-secret/pin mismatch and must not be conflated with this PG18 PASS.
+- The next step is the explicit one-time restore of the selected authenticated AGE archive into this empty disposable PG18 target, followed by the existing publisher role/ACL audit. That restore is a database write even though the target is disposable; do not dispatch it without explicit user approval. No production DB or CMS/publishing action is involved.
