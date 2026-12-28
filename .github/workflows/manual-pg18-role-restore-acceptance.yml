@@ -88,7 +88,9 @@ jobs:
           gpg --batch --keyserver hkps://keys.openpgp.org --recv-keys "$RCLONE_SIGNING_FINGERPRINT"
           ACTUAL_FINGERPRINT="$(gpg --batch --with-colons --fingerprint "$RCLONE_SIGNING_FINGERPRINT" | awk -F: '$1 == "fpr" { print $10; exit }')"
           test "$ACTUAL_FINGERPRINT" = "$RCLONE_SIGNING_FINGERPRINT"
-          gpg --batch --verify SHA256SUMS
+          GPG_STATUS="$(gpg --batch --status-fd 1 --verify SHA256SUMS 2>/dev/null)"
+          SIGNER_FINGERPRINT="$(printf '%s\n' "$GPG_STATUS" | awk '$2 == "VALIDSIG" { if (NF >= 12 && $12 != "") print $12; else print $3 }')"
+          test "$SIGNER_FINGERPRINT" = "$RCLONE_SIGNING_FINGERPRINT"
           gpg --batch --decrypt SHA256SUMS | grep -E "  ${RCLONE_ARCHIVE}\$" | sha256sum --check --status
           unzip -q "$RCLONE_ARCHIVE" -d extracted
           sudo install -m 0755 "extracted/rclone-v${RCLONE_VERSION}-linux-amd64/rclone" /usr/local/bin/rclone
