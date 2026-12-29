@@ -11295,3 +11295,27 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - Authenticated no-op workflow dispatch / Actions write permission: **PASS** (HTTP 200 accepted, GitHub run `52193141529` completed success, sole no-op job success).
 - Temporary public workers.dev exposure: **CLEANED UP / PASS** (`enabled=false`, previews disabled).
 - Production readiness remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep CMS ingestion, publishing, and media recovery disabled. Do not dispatch the real backup workflow.
+
+---
+
+## 2026-12-29 — Backup slot matcher and safe Render diagnostics merged; natural Cron recheck
+
+### Merged repository changes
+- PR #303 (`Fix early GitHub scheduled backup slot matching`) merged to `main` as `dbfe054bd5a37be644fa31ba2d93c49fed39d472`. It adds a bounded 5-minute early tolerance specifically for hourly scheduled-run matching while preserving the existing 20-minute late grace and Cron cadence. Other schedule matching retains the zero-minute early default. Focused local tests before merge: 137 passed; the PR CI completed successfully.
+- PR #304 (`Add safe Render request stage diagnostics`) merged to `main` as `41ff64ced1ebb9eb7965f0bd752b61ba9a44481a`. It adds safe attribution of a Render request failure to the fixed `events` or `logs` stage and exception class only. It does not log request URLs, query parameters, owner/service identifiers, provider payloads, or credentials. It preserves read-only GET behavior and fail-closed alerting. Focused local suites after rebasing on PR #303: 165 passed; compileall and `git diff --check` passed. All four PR workflows completed SUCCESS, including isolated PostgreSQL 16/18 acceptance, Module 9 validation, CMS announcement worker tests, and Phase 1 safety tests. Binance Square Auto Poster safety workflow also completed SUCCESS; its `run-agent` job was skipped by policy.
+- Local remote-device checkout `/tmp/binance-bot-work` was fast-forwarded to `main` and verified clean at `41ff64ced1ebb9eb7965f0bd752b61ba9a44481a` (parents include PR #303 merge `dbfe054bd5a37be644fa31ba2d93c49fed39d472`).
+
+### Render production service and deployment boundary
+- Read-only Render service inspection on 2026-12-29 confirmed Cron service `binance-media-upload-recovery` (`crn-dc67756c6qcc73bao9gg`), workspace `3rd Render 3500`, branch `main`, schedule `*/10 * * * *`, command `python scripts/run_render_backup_monitor.py`, region Singapore, active/not suspended.
+- Render service reports `autoDeploy=no` and `autoDeployTrigger=off`. Its latest live deployment remains commit `1dd285262ff679e7e39f65f309ce1a811887683c`, deployment `dep-dcm8t77lot8c738ued80`, created 2026-12-24 03:16:44 UTC. Therefore PR #303/#304 code is merged to GitHub main but is **not deployed to this Render Cron service**. The new `endpoint=events|logs` diagnostics are not active in production until a separately authorized Render deployment. Do not deploy without explicit approval.
+
+### Natural Render Cron verification (no manual run)
+- Render event history showed natural Cron run `crn-dc67756c6qcc73bao9gg-29975050` started 2026-12-29 00:10:10 UTC and ended `successful` at 00:11:13.878 UTC. The preceding natural run `...-29975040` started 00:00:23 UTC and ended successful at 00:01:55.679 UTC. No manual `run_cron_job` call was made.
+- Latest run logs at 00:11:10 UTC showed `BACKUP_HOURLY_RECOVERY=RECOVERED` for slot `2026-12-28T23:37:00Z`, `BACKUP_FRESHNESS_RECOVERY=RECOVERED`, `INDEPENDENT_BACKUP_WATCHDOG=HEALTHY`, and `RENDER_BACKUP_MONITOR=HEALTHY recovery_disabled=true`. Daily recovery remained disabled by its dedicated-owner flag. The media-monitor DB check identified its runtime role as `binance_backup_reader` and `database_read_only=true`; all observed media-state counts were zero.
+- The Render logs query for `RENDER_MEDIA_MONITOR` from `2026-12-28T23:30:00Z` through `2026-12-29T00:12:00Z` returned no matching entries. This is not evidence that the new PR #304 endpoint diagnostics ran; that code is not deployed. No Render timeout was observed in the returned latest Cron run logs.
+- Native schedule coverage warnings persist. At 00:11:10 UTC the watchdog still reported `SCHEDULER_WARNING` for hourly backup, freshness monitor, and health-alert native schedule slots while separately reporting current verified recovery/health as PASS/HEALTHY. Do not conflate successful recovery dispatch coverage with native GitHub schedule reliability. PR #303's bounded tolerance fixes proven early-created scheduled-run false negatives; it does not establish that every historical gap is false or repair GitHub's schedule delivery.
+
+### Safety and disposition
+- No Render deployment, service configuration change, Cron schedule change, manual Cron run, manual backup dispatch, B2 mutation, production DB write/migration, credential read/change, CMS ingestion, publishing, or media recovery activation occurred.
+- PR #304 is diagnostic-only and does not fix the underlying historical Render timeout; the exact endpoint of earlier timeouts remains unproven until the merged code is deployed and a new request failure occurs.
+- Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing and CMS ingestion disabled. Continue requiring independent RPO continuity, complete restore/application acceptance and measured RTO, B2 retention/Object Lock evidence, and native schedule reliability before production approval.

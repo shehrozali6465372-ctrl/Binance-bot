@@ -67,6 +67,31 @@ class BackupWorkflowHealthTests(unittest.TestCase):
         )
         self.assertTrue(result["healthy"])
 
+    def test_expected_slot_detector_accepts_scheduled_run_just_before_cron_minute(self):
+        run = self.run_record(created=datetime(2026, 12, 28, 21, 6, 54, tzinfo=timezone.utc))
+        result = evaluate_expected_slots(
+            [run],
+            now=datetime(2026, 12, 28, 21, 40, tzinfo=timezone.utc),
+            slots=((21, 7), (21, 37)),
+            grace_hours=1 / 3,
+            enforcement_start_utc=datetime(2026, 12, 28, 21, 7, tzinfo=timezone.utc),
+            early_tolerance_minutes=5,
+        )
+        self.assertTrue(result["healthy"], result["reason"])
+
+    def test_expected_slot_detector_does_not_accept_run_beyond_early_tolerance(self):
+        run = self.run_record(created=datetime(2026, 12, 28, 21, 1, 59, tzinfo=timezone.utc))
+        result = evaluate_expected_slots(
+            [run],
+            now=datetime(2026, 12, 28, 21, 40, tzinfo=timezone.utc),
+            slots=((21, 7), (21, 37)),
+            grace_hours=1 / 3,
+            enforcement_start_utc=datetime(2026, 12, 28, 21, 7, tzinfo=timezone.utc),
+            early_tolerance_minutes=5,
+        )
+        self.assertFalse(result["healthy"])
+        self.assertIn("2026-12-28 21:07 UTC", result["reason"])
+
     def test_expected_slot_detector_flags_failed_slot_even_when_later_slot_succeeded(self):
         runs = [
             self.run_record(created=datetime(2026, 12, 7, 6, 20, tzinfo=timezone.utc), conclusion="failure"),

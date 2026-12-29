@@ -46,8 +46,21 @@ _SAFE_RENDER_VALUE_ERRORS = frozenset({
 })
 
 
+class RenderRequestError(Exception):
+    """Sanitized failure context for one known read-only Render API endpoint."""
+
+    def __init__(self, endpoint: str, error_type: str):
+        if endpoint not in {"events", "logs"} or not error_type.isidentifier():
+            raise ValueError("invalid Render request diagnostic")
+        self.endpoint = endpoint
+        self.error_type = error_type
+        super().__init__(f"Render {endpoint} request failed ({error_type})")
+
+
 def _safe_render_error_detail(exc: Exception) -> str | None:
     """Expose only known static Render errors; never echo provider payload text."""
+    if isinstance(exc, RenderRequestError):
+        return str(exc)
     if not isinstance(exc, ValueError):
         return None
     if isinstance(exc, json.JSONDecodeError):
@@ -65,6 +78,9 @@ SCHEDULES = {
         # adjacent 30-minute slot windows.
         "slots": tuple((hour, minute) for hour in range(24) for minute in (7, 37)),
         "grace_hours": 1 / 3,
+        # GitHub may create a scheduled run a few seconds before the nominal
+        # cron minute. Allow a small bounded lead without changing cron cadence.
+        "early_tolerance_minutes": 5,
         "enforcement_start_utc": datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc),
     },
     "daily-database-backup.yml": {
@@ -150,10 +166,14 @@ def evaluate_expected_slots(
     grace_hours: int = FRESHNESS_SLOT_GRACE_HOURS,
     enforcement_start_utc: datetime = datetime(2026, 12, 7, 6, 7, tzinfo=timezone.utc),
     allow_late_success_until_next_slot: bool = False,
+    early_tolerance_minutes: int = 0,
 ) -> dict[str, Any]:
     """Ensure every configured scheduled slot due in the last 24h has a successful run."""
     if not 0 < grace_hours < 24:
         raise ValueError("slot grace period must be between 0 and 24 hours")
+    if not isinstance(early_tolerance_minutes, int) or early_tolerance_minutes < 0:
+        raise ValueError("early slot tolerance must be a non-negative integer")
+    early_tolerance = timedelta(minutes=early_tolerance_minutes)
     if enforcement_start_utc.tzinfo is None:
         raise ValueError("schedule enforcement start must include timezone")
     enforcement_start = enforcement_start_utc.astimezone(timezone.utc)
@@ -173,7 +193,7 @@ def evaluate_expected_slots(
             checked += 1
             matching = [
                 item for item in runs
-                if expected <= _timestamp(item["created_at"]) <= expected + timedelta(hours=grace_hours)
+                if expected - early_tolerance <= _timestamp(item["created_at"]) <= expected + timedelta(hours=grace_hours)
             ]
             if allow_late_success_until_next_slot:
                 next_slots = []
@@ -1136,7 +1156,10 @@ def collect_render_media_health(
     event_page_url = event_url
     seen_event_cursors: set[str] = set()
     for page_number in range(MAX_RENDER_EVENT_PAGES):
-        event_payload = _render_get(event_page_url, token)
+        try:
+            event_payload = _render_get(event_page_url, token)
+        except Exception as exc:
+            raise RenderRequestError("events", type(exc).__name__) from None
         page_items = event_payload.get("events", event_payload.get("items", []))
         if not isinstance(page_items, list):
             raise ValueError("Render API events response is invalid")
@@ -1174,7 +1197,10 @@ def collect_render_media_health(
     previous_end = current
     max_log_pages = min(MAX_RENDER_LOG_PAGES, int(window_hours * 1.5) + 1)
     for page_number in range(max_log_pages):
-        log_payload = _render_get(page_url, token)
+        try:
+            log_payload = _render_get(page_url, token)
+        except Exception as exc:
+            raise RenderRequestError("logs", type(exc).__name__) from None
         logs.extend(_unwrap_render_items(log_payload, "logs"))
         if not log_payload.get("hasMore", False):
             break
@@ -1343,7 +1369,9 @@ def main() -> int:
                 "url": "",
             })
             suffix = f" detail={detail}" if detail else ""
-            print(f"RENDER_MEDIA_MONITOR=ERROR error_type={type(exc).__name__}{suffix}")
+            endpoint = f" endpoint={exc.endpoint}" if isinstance(exc, RenderRequestError) else ""
+            error_type = exc.error_type if isinstance(exc, RenderRequestError) else type(exc).__name__
+            print(f"RENDER_MEDIA_MONITOR=ERROR{endpoint} error_type={error_type}{suffix}")
         else:
             event_metrics = render_health["event_summary"]
             log_metrics = render_health["log_summary"]
