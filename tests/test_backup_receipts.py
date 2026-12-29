@@ -373,6 +373,17 @@ class BackupReceiptWorkflowContractTests(unittest.TestCase):
         self.assertNotIn('B2_RECEIPT_VERIFY_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}', source)
         self.assertIn('python scripts/reconcile_backup_receipts.py', source)
 
+    def test_reconciliation_workflow_pins_verified_rclone_release(self):
+        root = __import__('pathlib').Path(__file__).resolve().parents[1]
+        source = (root / '.github' / 'workflows' / 'reconcile-b2-backup-receipts.yml').read_text()
+        self.assertIn('RCLONE_VERSION=1.76.1', source)
+        self.assertIn('RCLONE_SIGNING_FINGERPRINT=FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA', source)
+        self.assertIn('"https://downloads.rclone.org/v${RCLONE_VERSION}/SHA256SUMS"', source)
+        self.assertIn('gpg --batch --verify SHA256SUMS', source)
+        self.assertIn('sha256sum --check --status', source)
+        self.assertIn('rclone version', source)
+        self.assertNotIn('apt-get install --yes --no-install-recommends rclone', source)
+
 class BackupReceiptFailClosedEdgeTests(unittest.TestCase):
     def test_empty_b2_inventory_is_not_reported_healthy(self):
         report = reconcile_backup_receipts(
