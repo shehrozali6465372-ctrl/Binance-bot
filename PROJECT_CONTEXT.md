@@ -11319,3 +11319,36 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - No Render deployment, service configuration change, Cron schedule change, manual Cron run, manual backup dispatch, B2 mutation, production DB write/migration, credential read/change, CMS ingestion, publishing, or media recovery activation occurred.
 - PR #304 is diagnostic-only and does not fix the underlying historical Render timeout; the exact endpoint of earlier timeouts remains unproven until the merged code is deployed and a new request failure occurs.
 - Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing and CMS ingestion disabled. Continue requiring independent RPO continuity, complete restore/application acceptance and measured RTO, B2 retention/Object Lock evidence, and native schedule reliability before production approval.
+
+---
+
+## 2026-12-29 — Native GitHub Actions schedule delivery audit (read-only)
+
+### Live GitHub Actions evidence
+Read-only GitHub API/CLI inspection on 2026-12-29 queried all scheduled runs for the four backup-related workflows (event=schedule, up to 100 results per workflow):
+
+| Workflow | Configured cron (UTC) | Scheduled runs found | Conclusion breakdown | Observed range |
+|---|---|---:|---|---|
+| hourly-database-backup.yml | 37,7 * * * * (48/day) | 50 | 50 success | 2026-12-17 07:43:23Z – 2026-12-28 21:06:54Z |
+| backup-workflow-health-alert.yml | 17,47 * * * * (48/day) | 64 | 63 success, 1 failure | 2026-12-07 22:45:52Z – 2026-12-28 19:00:14Z |
+| monitor-database-backup-freshness.yml | */15 * * * * (96/day) | 65 | 53 success, 12 failures | 2026-12-07 19:03:29Z – 2026-12-28 16:19:12Z |
+| daily-database-backup.yml | 30 3 * * * (1/day) | 24 | 24 success | 2026-12-05 12:30:22Z – 2026-12-28 12:14:23Z |
+
+The hourly backup workflow's latest four sampled scheduled runs (IDs 52385686889, 52274690548, 52208972246, 52178892750) each had the actual encrypted-backup job complete successfully. The scheduled-run counts are not equivalent to backup archive counts, but the gap between configured cadence and delivered schedule events is substantial.
+
+All four workflows currently report GitHub workflow state active. Scheduled runs use head_branch=main; all observed run actors are shehrozali6465372-ctrl. Repository metadata reports default branch main, public visibility, archived=false, and disabled=false. Thus a disabled workflow, non-default branch, archived repository, or inactive repository flag is not supported as the explanation by the inspected current metadata.
+
+### Root-cause assessment — not fully attributable from available telemetry
+- Verified symptom: GitHub is creating far fewer schedule event runs than the declared cron cadences require. This is not just a slot-matcher false negative; PR #303's bounded 5-minute early tolerance cannot explain or repair the observed missing run events.
+- GitHub's official documentation states scheduled events may be delayed during high Actions load and, under sufficiently high load, queued events may be dropped. It also documents that schedules can stop if the workflow's associated actor is suspended, deleted, or deprovisioned. Sources: https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows and https://docs.github.com/en/actions/how-tos/troubleshoot-workflows
+- The hourly and health-alert crons are already offset from minute 0 (minutes 07/37 and 17/47), so the documented top-of-hour load warning alone is not a complete, proven explanation. Current API run metadata does not expose the internal scheduler enqueue/drop reason or an actor-suspension diagnostic. Therefore the exact GitHub-side root cause remains UNCONFIRMED; do not claim a specific platform outage or actor fault.
+- Freshness workflow failure example: scheduled run 51287861104 failed inside check_backup_freshness.py, after the recovery step reported the latest hourly slot covered. The validation rejected eight B2 backup archives that had no authenticated index record. This is a separate B2 receipt/index integrity failure, not evidence explaining why schedule events were not created.
+- Health-alert scheduled run 47937484753 failed after it detected missing/failed schedule slots and sent three alert emails. This is the alert workflow surfacing the coverage gap, not the root cause of missing schedule events.
+
+### Safe next action / boundaries
+- Preserve current cron expressions, Render cadence, Cloudflare Cron cadence, Durable Object state/binding, credentials, recovery grace periods, and backup policy. No workflow dispatch, manual backup, B2/DB mutation, production configuration change, or deployment was performed during this audit.
+- The evidence supports escalation to GitHub Support with the repository, the three affected workflow paths, exact cron expressions, and run-history ranges. A default-branch commit that changes/resynchronizes a cron schedule is a possible documented recovery path for a stopped schedule, but it is a repository write and is NOT authorized or performed in this checkpoint.
+- Do not treat the daily workflow's 24/24 scheduled successes as proof that the hourly schedule meets the 1-hour RPO objective. Native schedule reliability remains OPEN / NO-GO.
+
+### Correction to the preceding Render deployment note
+The statement in the earlier PR #305 checkpoint that PR #304 was not yet deployed was accurate when that checkpoint was authored, but became stale after the separately approved deployment. Render deployment dep-dcpfni142hec739kgok0 successfully deployed commit 41ff64ced1ebb9eb7965f0bd752b61ba9a44481a at 2026-12-29 00:16:26 UTC. The first natural post-deployment Cron run crn-dc67756c6qcc73bao9gg-29975060 completed successfully at 00:20:49 UTC. No timeout occurred in that run, so endpoint-specific timeout attribution remains unproven until a future real failure exercises the new diagnostics.
