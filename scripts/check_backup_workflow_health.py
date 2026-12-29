@@ -46,8 +46,21 @@ _SAFE_RENDER_VALUE_ERRORS = frozenset({
 })
 
 
+class RenderRequestError(Exception):
+    """Sanitized failure context for one known read-only Render API endpoint."""
+
+    def __init__(self, endpoint: str, error_type: str):
+        if endpoint not in {"events", "logs"} or not error_type.isidentifier():
+            raise ValueError("invalid Render request diagnostic")
+        self.endpoint = endpoint
+        self.error_type = error_type
+        super().__init__(f"Render {endpoint} request failed ({error_type})")
+
+
 def _safe_render_error_detail(exc: Exception) -> str | None:
     """Expose only known static Render errors; never echo provider payload text."""
+    if isinstance(exc, RenderRequestError):
+        return str(exc)
     if not isinstance(exc, ValueError):
         return None
     if isinstance(exc, json.JSONDecodeError):
@@ -1143,7 +1156,10 @@ def collect_render_media_health(
     event_page_url = event_url
     seen_event_cursors: set[str] = set()
     for page_number in range(MAX_RENDER_EVENT_PAGES):
-        event_payload = _render_get(event_page_url, token)
+        try:
+            event_payload = _render_get(event_page_url, token)
+        except Exception as exc:
+            raise RenderRequestError("events", type(exc).__name__) from None
         page_items = event_payload.get("events", event_payload.get("items", []))
         if not isinstance(page_items, list):
             raise ValueError("Render API events response is invalid")
@@ -1181,7 +1197,10 @@ def collect_render_media_health(
     previous_end = current
     max_log_pages = min(MAX_RENDER_LOG_PAGES, int(window_hours * 1.5) + 1)
     for page_number in range(max_log_pages):
-        log_payload = _render_get(page_url, token)
+        try:
+            log_payload = _render_get(page_url, token)
+        except Exception as exc:
+            raise RenderRequestError("logs", type(exc).__name__) from None
         logs.extend(_unwrap_render_items(log_payload, "logs"))
         if not log_payload.get("hasMore", False):
             break
@@ -1350,7 +1369,9 @@ def main() -> int:
                 "url": "",
             })
             suffix = f" detail={detail}" if detail else ""
-            print(f"RENDER_MEDIA_MONITOR=ERROR error_type={type(exc).__name__}{suffix}")
+            endpoint = f" endpoint={exc.endpoint}" if isinstance(exc, RenderRequestError) else ""
+            error_type = exc.error_type if isinstance(exc, RenderRequestError) else type(exc).__name__
+            print(f"RENDER_MEDIA_MONITOR=ERROR{endpoint} error_type={error_type}{suffix}")
         else:
             event_metrics = render_health["event_summary"]
             log_metrics = render_health["log_summary"]
