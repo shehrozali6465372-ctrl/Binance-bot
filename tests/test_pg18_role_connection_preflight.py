@@ -6,9 +6,9 @@ from scripts.pg18_role_connection_preflight import acceptance_sql, validate_conf
 class PG18ConnectionPreflightTests(unittest.TestCase):
     def config(self, **overrides):
         values = {
-            'dsn': 'postgresql://binance_publisher_migration_login:pw@ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech/binance_pg18_role_restore_acceptance_20261223?sslmode=verify-full&channel_binding=require',
-            'expected_host': 'ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech',
-            'expected_database': 'binance_pg18_role_restore_acceptance_20261223',
+            'dsn': 'postgresql://binance_publisher_migration_login:pw@ep-calm-block-biqdy8cs.c-5.ap-southeast-1.aws.neon.tech/binance_pg18_role_restore_acceptance_20261229?sslmode=verify-full&channel_binding=require',
+            'expected_host': 'ep-calm-block-biqdy8cs.c-5.ap-southeast-1.aws.neon.tech',
+            'expected_database': 'binance_pg18_role_restore_acceptance_20261229',
             'expected_role': 'binance_publisher_migration_login',
         }
         values.update(overrides)
@@ -19,9 +19,9 @@ class PG18ConnectionPreflightTests(unittest.TestCase):
 
     def test_rejects_wrong_host_database_or_role(self):
         cases = (
-            {'dsn': 'postgresql://binance_publisher_migration_login:pw@wrong.example/binance_pg18_role_restore_acceptance_20261223?sslmode=verify-full&channel_binding=require'},
-            {'dsn': 'postgresql://binance_publisher_migration_login:pw@ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech/other?sslmode=verify-full&channel_binding=require'},
-            {'dsn': 'postgresql://binance_publisher_owner:pw@ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech/binance_pg18_role_restore_acceptance_20261223?sslmode=verify-full&channel_binding=require'},
+            {'dsn': 'postgresql://binance_publisher_migration_login:pw@wrong.example/binance_pg18_role_restore_acceptance_20261229?sslmode=verify-full&channel_binding=require'},
+            {'dsn': 'postgresql://binance_publisher_migration_login:pw@ep-calm-block-biqdy8cs.c-5.ap-southeast-1.aws.neon.tech/other?sslmode=verify-full&channel_binding=require'},
+            {'dsn': 'postgresql://binance_publisher_owner:pw@ep-calm-block-biqdy8cs.c-5.ap-southeast-1.aws.neon.tech/binance_pg18_role_restore_acceptance_20261229?sslmode=verify-full&channel_binding=require'},
         )
         for case in cases:
             with self.subTest(case=case), self.assertRaises(ValueError):
@@ -34,7 +34,7 @@ class PG18ConnectionPreflightTests(unittest.TestCase):
 
     def test_accepts_only_fully_verified_role_and_membership_snapshot(self):
         row = {
-            'database_name': 'binance_pg18_role_restore_acceptance_20261223',
+            'database_name': 'binance_pg18_role_restore_acceptance_20261229',
             'role_name': 'binance_publisher_migration_login',
             'user_object_count': 0, 'server_version_num': 180007,
             'login': True, 'inherit': False, 'superuser': False,
@@ -60,7 +60,7 @@ class PG18ConnectionPreflightTests(unittest.TestCase):
 
     def test_rejects_unexpected_role_membership_or_nonempty_target(self):
         base = {
-            'database_name': 'binance_pg18_role_restore_acceptance_20261223',
+            'database_name': 'binance_pg18_role_restore_acceptance_20261229',
             'role_name': 'binance_publisher_migration_login',
             'user_object_count': 0, 'server_version_num': 180007,
             'login': True, 'inherit': False, 'superuser': False,

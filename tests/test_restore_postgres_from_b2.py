@@ -205,7 +205,7 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
         self.assertIn('github.triggering_actor', workflow)
         self.assertIn('environments/backup-restore', workflow)
         self.assertIn('BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE', workflow)
-        self.assertIn('binance_pg18_role_restore_acceptance_20261223', workflow)
+        self.assertIn('binance_pg18_role_restore_acceptance_20261229', workflow)
         self.assertIn('binance_publisher_migration_login', workflow)
         self.assertIn('binance_publisher_migrator', workflow)
         self.assertNotIn('secrets.BACKUP_RESTORE_POSTGRES_DSN }}', workflow)
