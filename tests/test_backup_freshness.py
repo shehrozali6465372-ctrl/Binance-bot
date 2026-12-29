@@ -281,6 +281,17 @@ class BackupFreshnessCredentialIsolationTests(unittest.TestCase):
 
 
 class BackupFreshnessWorkflowTests(unittest.TestCase):
+    def test_both_freshness_jobs_install_signature_and_checksum_verified_pinned_rclone_without_apt(self):
+        workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
+        self.assertEqual(workflow.count("- name: Install verified rclone release"), 2)
+        self.assertNotIn("apt-get install", workflow)
+        self.assertNotIn("apt-get update", workflow)
+        self.assertEqual(workflow.count("RCLONE_VERSION=1.76.1"), 2)
+        self.assertEqual(workflow.count("RCLONE_SIGNING_FINGERPRINT=FBF737ECE9F8AB18604BD2AC93935E02FF3B54FA"), 2)
+        self.assertEqual(workflow.count("gpg --batch --verify SHA256SUMS"), 2)
+        self.assertEqual(workflow.count("sha256sum --check --status"), 2)
+        self.assertEqual(workflow.count('rclone version | grep -F "rclone v${RCLONE_VERSION}"'), 2)
+
     def test_manual_read_only_rpo_check_uses_job_scoped_read_permissions(self):
         workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
         self.assertIn("read_only_check:", workflow)
