@@ -386,6 +386,15 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
         self.assertEqual(result.filename, 'binance_publisher_production-20261208T220000Z.dump.age')
         self.assertIn('pg_dump', [command[0] for command in commands])
         self.assertIn('age', [command[0] for command in commands])
+        self.assertFalse(
+            any(
+                command[0] == 'rclone'
+                and command[1] == 'lsf'
+                and any(arg.startswith('backup-complete-') for arg in command)
+                for command in commands
+            ),
+            'recovery mode must not query the daily completion marker',
+        )
 
     def test_completion_marker_for_missing_backup_object_fails_closed(self):
         from types import SimpleNamespace

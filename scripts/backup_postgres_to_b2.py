@@ -390,11 +390,13 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
     })
     remote_dir = f"b2:{cfg.bucket}/{cfg.prefix.strip('/')}"
     marker_remote = f"{remote_dir}/{marker_name}"
-    marker_listing = _run_rclone_read(
-        ["rclone", "lsf", remote_dir, "--files-only", "--include", marker_name],
-        rclone_env,
-    ).stdout.splitlines()
-    if marker_name in {line.strip() for line in marker_listing} and not recovery_dispatch:
+    marker_listing = []
+    if not recovery_dispatch:
+        marker_listing = _run_rclone_read(
+            ["rclone", "lsf", remote_dir, "--files-only", "--include", marker_name],
+            rclone_env,
+        ).stdout.splitlines()
+    if marker_name in {line.strip() for line in marker_listing}:
         existing_filename = _run_rclone_read(
             ["rclone", "cat", marker_remote], rclone_env,
         ).stdout.strip()
