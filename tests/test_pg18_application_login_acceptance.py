@@ -9,8 +9,8 @@ class PG18ApplicationLoginAcceptanceTests(unittest.TestCase):
     def dsn(self, **changes):
         values = {
             "user": "binance_publisher_app",
-            "host": "ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech",
-            "database": "binance_pg18_role_restore_acceptance_20261223",
+            "host": "ep-noisy-cake-bredjxqk.c-6.ap-southeast-1.aws.neon.tech",
+            "database": "binance_pg18_role_restore_acceptance_20261230",
             "query": "sslmode=verify-full&channel_binding=require",
         }
         values.update(changes)
@@ -26,14 +26,14 @@ class PG18ApplicationLoginAcceptanceTests(unittest.TestCase):
             self.dsn(user="binance_publisher_migration_login"),
             self.dsn(query="sslmode=require&channel_binding=require"),
             self.dsn(query="sslmode=verify-full"),
-            self.dsn(host="ep-sweet-star-bi30p5vs-pooler.c-5.ap-southeast-1.aws.neon.tech"),
+            self.dsn(host="ep-noisy-cake-bredjxqk-pooler.c-6.ap-southeast-1.aws.neon.tech"),
         ):
             with self.subTest(dsn=dsn), self.assertRaises(ValueError):
                 validate_config({"dsn": dsn})
 
     def row(self, **changes):
         row = {
-            "database_name": "binance_pg18_role_restore_acceptance_20261223",
+            "database_name": "binance_pg18_role_restore_acceptance_20261230",
             "role_name": "binance_publisher_app",
             "server_version_num": 180007,
             "login": True, "superuser": False, "createdb": False,
