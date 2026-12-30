@@ -1479,3 +1479,48 @@ class MissingDispatchedRunMustFailTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class FreshnessRecoveryFailureAccountingRegressionTests(unittest.TestCase):
+    def test_freshness_failure_is_counted_once_when_workflow_result_already_exists(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        from scripts.independent_backup_watchdog import main
+
+        health = [{
+            "workflow": "monitor-database-backup-freshness.yml",
+            "healthy": False,
+            "reason": "read-only freshness verification failed",
+            "checked_slots": 4,
+        }]
+        output = io.StringIO()
+        with patch.dict("os.environ", {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "test-token",
+            "GITHUB_API_URL": "https://api.github.com",
+            "BACKUP_AUTO_RECOVERY_ENABLED": "true",
+            "DAILY_BACKUP_AUTO_RECOVERY_ENABLED": "false",
+            "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED": "false",
+        }, clear=True), patch(
+            "scripts.independent_backup_watchdog.collect_watchdog_health",
+            return_value=health,
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_hourly_backup",
+            return_value={"state": "not_due", "reason": "hourly backup currently covered"},
+        ), patch(
+            "scripts.independent_backup_watchdog.recover_missed_freshness_slot",
+            return_value={
+                "state": "failed",
+                "slot": "2026-12-30T06:07:00Z",
+                "reason": "read-only freshness verification failed",
+            },
+        ), patch(
+            "scripts.independent_backup_watchdog.dispatch_backup_health_alert_fallback",
+            return_value={"state": "disabled", "reason": "alert fallback disabled"},
+        ), contextlib.redirect_stdout(output):
+            self.assertEqual(main(), 1)
+
+        self.assertIn("INDEPENDENT_BACKUP_WATCHDOG=FAILED unhealthy_workflows=1", output.getvalue())
+        self.assertNotIn("unhealthy_workflows=2", output.getvalue())
