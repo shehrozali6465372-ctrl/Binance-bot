@@ -803,7 +803,17 @@ def main() -> int:
         unhealthy.append({"workflow": "hourly-backup-recovery", "reason": "latest encrypted backup could not be verified"})
     if daily_recovery_enabled and daily_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_verified"}:
         unhealthy.append({"workflow": "daily-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
-    if recovery_enabled and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed", "scheduled_run_verified"}:
+    if (
+        recovery_enabled
+        and freshness_state not in {"not_due", "recovered", "dispatched", "pending", "scheduled_run_observed", "scheduled_run_verified"}
+        and not any(
+            item.get("workflow") == "monitor-database-backup-freshness.yml"
+            for item in results
+        )
+    ):
+        # The freshness workflow result above already represents this recovery
+        # failure when present. Add a synthetic recovery failure only when the
+        # workflow inventory omitted that result, avoiding duplicate counts.
         unhealthy.append({"workflow": "freshness-backup-recovery", "reason": "owner-enabled recovery did not complete safely"})
     alert_fallback_enabled = os.environ.get(
         "BACKUP_ALERT_FALLBACK_DISPATCH_ENABLED", "false"
