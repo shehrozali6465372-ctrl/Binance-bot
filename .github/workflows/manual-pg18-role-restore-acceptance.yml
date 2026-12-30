@@ -125,8 +125,8 @@ jobs:
         env:
           BACKUP_RESTORE_FILENAME: ${{ inputs.backup_filename }}
           BACKUP_RESTORE_POSTGRES_DSN: ${{ secrets.BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE }}
-          BACKUP_RESTORE_EXPECTED_HOST: ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech
-          BACKUP_RESTORE_EXPECTED_DATABASE: binance_pg18_role_restore_acceptance_20261223
+          BACKUP_RESTORE_EXPECTED_HOST: ep-noisy-cake-bredjxqk.c-6.ap-southeast-1.aws.neon.tech
+          BACKUP_RESTORE_EXPECTED_DATABASE: binance_pg18_role_restore_acceptance_20261230
           BACKUP_RESTORE_EXPECTED_ROLE: binance_publisher_migration_login
           BACKUP_RESTORE_MIGRATION_ROLE: binance_publisher_migrator
           BACKUP_EXPECTED_HOST: ${{ vars.BACKUP_EXPECTED_HOST }}

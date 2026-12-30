@@ -11341,3 +11341,14 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - No Render deployment, service configuration change, Cron schedule change, manual Cron run, manual backup dispatch, B2 mutation, production DB write/migration, credential read/change, CMS ingestion, publishing, or media recovery activation occurred.
 - PR #304 is diagnostic-only and does not fix the underlying historical Render timeout; the exact endpoint of earlier timeouts remains unproven until the merged code is deployed and a new request failure occurs.
 - Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing and CMS ingestion disabled. Continue requiring independent RPO continuity, complete restore/application acceptance and measured RTO, B2 retention/Object Lock evidence, and native schedule reliability before production approval.
+
+## 30 December 2026 — PG18 role-aware restore target rollover
+
+- A new isolated Neon PostgreSQL 18 restore target was provisioned in Singapore: project `plain-forest-60456502`, branch `br-square-snow-br98i1gr`, database `binance_pg18_role_restore_acceptance_20261230`, direct endpoint `ep-noisy-cake-bredjxqk.c-6.ap-southeast-1.aws.neon.tech`.
+- The target is empty (zero user objects). It is separate from production and from the populated 23 December restore target.
+- Roles were provisioned with the expected boundaries: `binance_publisher_owner`, NOLOGIN `binance_publisher_migrator`, SET-only `binance_publisher_migration_login`, separate non-elevated `binance_publisher_app`, and `binance_backup_reader`.
+- The migration login has no elevated role attributes, no unexpected role memberships, and only a direct SET-only membership in the migrator. The owner retains the cloud_admin ADMIN-only bootstrap membership; the explicit owner-to-migrator SET membership was revoked. App role has schema USAGE only, no CREATE, and no migrator membership.
+- Live PostgreSQL 18 read-only checks passed for the restore-target preflight (24-field result), role connection acceptance, and application-role boundary acceptance. No production archive has been restored to this target yet.
+- The manual restore workflow and the role/application acceptance scripts are being retargeted to the new direct endpoint and database. The protected GitHub Environment secrets `BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE` and `PG18_APPLICATION_ACCEPTANCE_DSN` must be updated manually to use the new endpoint, corresponding role, database, `sslmode=verify-full`, and `channel_binding=require`. Do not place DSNs or passwords in this file or chat.
+- An initial empty Neon project `cool-silence-02698468` was created with an unsuitable default role and is not the accepted restore target. It remains empty and unused; do not delete it without explicit owner authorization.
+- Production backup, publishing, CMS ingestion, media recovery, and recovery-owner flags were not changed.

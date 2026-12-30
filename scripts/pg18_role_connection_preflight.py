@@ -4,8 +4,8 @@ from __future__ import annotations
 import os
 from urllib.parse import parse_qs, unquote, urlparse
 
-EXPECTED_HOST = 'ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech'
-EXPECTED_DATABASE = 'binance_pg18_role_restore_acceptance_20261223'
+EXPECTED_HOST = 'ep-noisy-cake-bredjxqk.c-6.ap-southeast-1.aws.neon.tech'
+EXPECTED_DATABASE = 'binance_pg18_role_restore_acceptance_20261230'
 EXPECTED_ROLE = 'binance_publisher_migration_login'
 
 
