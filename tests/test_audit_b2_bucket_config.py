@@ -62,6 +62,8 @@ class B2AuditWorkflowSafetyTests(unittest.TestCase):
         self.assertIn('contents: read', workflow)
         self.assertIn('ACTUAL_REF', workflow)
         self.assertIn('DEFAULT_BRANCH', workflow)
+        self.assertIn('TRIGGERING_ACTOR', workflow)
+        self.assertIn('Only the repository owner may run the B2 bucket configuration audit', workflow)
         self.assertIn('B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}', workflow)
         self.assertIn('B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}', workflow)
         self.assertNotIn('B2_AUDIT_APPLICATION_KEY_ID', workflow)
