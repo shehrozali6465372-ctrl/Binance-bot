@@ -135,18 +135,27 @@ jobs:
             exit 2
           }
 
-      - name: Enforce owner-only manual dispatch
+      - name: Enforce owner-or-watchdog manual dispatch
         if: github.event_name == 'workflow_dispatch'
         env:
           REPOSITORY_OWNER: ${{ github.repository_owner }}
           TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          EVENT_SENDER: ${{ github.event.sender.login }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_ACTOR,,}" != "${REPOSITORY_OWNER,,}" || "${TRIGGERING_ACTOR,,}" != "${REPOSITORY_OWNER,,}" ]]; then
-            echo "::error::Only the repository owner may dispatch read-only backup RPO checks"
+          if [[ -z "${REPOSITORY_OWNER//[[:space:]]/}" ]]; then
+            echo "::error::Repository owner identity is unavailable"
             exit 2
           fi
+          if [[ "${GITHUB_ACTOR,,}" == "${REPOSITORY_OWNER,,}" && "${TRIGGERING_ACTOR,,}" == "${REPOSITORY_OWNER,,}" ]]; then
+            exit 0
+          fi
+          if [[ "${GITHUB_ACTOR,,}" == "github-actions[bot]" && "${TRIGGERING_ACTOR,,}" == "github-actions[bot]" && "${EVENT_SENDER,,}" == "github-actions[bot]" ]]; then
+            exit 0
+          fi
+          echo "::error::Only the repository owner or trusted GitHub Actions bot may dispatch read-only backup RPO checks"
+          exit 2
 
       - name: Checkout trusted default-branch source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
