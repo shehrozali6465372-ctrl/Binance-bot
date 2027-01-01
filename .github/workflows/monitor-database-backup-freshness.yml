@@ -29,6 +29,8 @@ jobs:
   verify-offsite-backup:
     if: github.event_name != 'workflow_dispatch' || inputs.read_only_check != true
     name: Verify recent encrypted production backup in B2
+    environment:
+      name: backup-restore
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -44,6 +46,19 @@ jobs:
             echo "::error::Backup freshness checks are restricted to the default branch"
             exit 2
           }
+
+      - name: Enforce owner-only manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_ACTOR,,}" != "${REPOSITORY_OWNER,,}" || "${TRIGGERING_ACTOR,,}" != "${REPOSITORY_OWNER,,}" ]]; then
+            echo "::error::Only the repository owner may dispatch backup freshness checks"
+            exit 2
+          fi
 
       - name: Checkout trusted default-branch source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,6 +116,8 @@ jobs:
   verify-offsite-backup-readonly:
     if: github.event_name == 'workflow_dispatch' && inputs.read_only_check == true
     name: Read-only authenticated B2 RPO verification
+    environment:
+      name: backup-restore
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -117,6 +134,19 @@ jobs:
             echo "::error::Backup freshness checks are restricted to the default branch"
             exit 2
           }
+
+      - name: Enforce owner-only manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_ACTOR,,}" != "${REPOSITORY_OWNER,,}" || "${TRIGGERING_ACTOR,,}" != "${REPOSITORY_OWNER,,}" ]]; then
+            echo "::error::Only the repository owner may dispatch read-only backup RPO checks"
+            exit 2
+          fi
 
       - name: Checkout trusted default-branch source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
