@@ -272,6 +272,42 @@ class VisualQualityEngineTests(unittest.TestCase):
         self.assertIn("IMAGE_SIZE_OUT_OF_SAFE_BOUNDS", result.reasons)
         read_bytes.assert_not_called()
 
+    def test_unsupported_image_format_is_rejected_before_verify_or_decode(self):
+        class UnsupportedImage:
+            format = "TIFF"
+            size = (1080, 1350)
+
+            def __init__(self):
+                self.verify_calls = 0
+                self.load_calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def verify(self):
+                self.verify_calls += 1
+
+            def load(self):
+                self.load_calls += 1
+
+            def convert(self, mode):
+                return Image.new("RGB", self.size)
+
+        unsupported = UnsupportedImage()
+        with mock.patch("layer1.visual_quality.Image.open", return_value=unsupported):
+            result = VisualQualityEngine().validate(
+                self.image_path, draft_content=self.draft,
+                symbol=self.symbol, asset_id=self.asset_id,
+                metadata_path=self.sidecar,
+            )
+        self.assertEqual(result.status, "REJECT")
+        self.assertIn("FINAL_IMAGE_MUST_BE_PNG", result.reasons)
+        self.assertEqual(unsupported.verify_calls, 0)
+        self.assertEqual(unsupported.load_calls, 0)
+
     def test_image_pixel_limit_is_checked_before_decode(self):
         with mock.patch("layer1.visual_quality.MAX_DECODED_IMAGE_PIXELS", 100, create=True), mock.patch.object(
             Image.Image, "load", side_effect=AssertionError("pixel decode must not run"),

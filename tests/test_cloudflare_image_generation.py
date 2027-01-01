@@ -584,6 +584,37 @@ class CloudflareWorkersAIImageGeneratorTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
 
+    def test_unsupported_image_format_is_rejected_before_verify_or_decode(self):
+        class UnsupportedImage:
+            format = "TIFF"
+            size = (512, 512)
+
+            def __init__(self):
+                self.verify_calls = 0
+                self.load_calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def verify(self):
+                self.verify_calls += 1
+
+            def load(self):
+                self.load_calls += 1
+
+        unsupported = UnsupportedImage()
+        with patch("image_engine.Image.open", return_value=unsupported):
+            with self.assertRaisesRegex(ValueError, "decodable image"):
+                self.generator(
+                    lambda request, timeout: FakeResponse(b"unsupported", "image/tiff")
+                ).generate("prompt", self.output, width=512, height=512)
+        self.assertEqual(unsupported.verify_calls, 0)
+        self.assertEqual(unsupported.load_calls, 0)
+        self.assertFalse(self.output.exists())
+
     def test_generated_image_format_must_match_output_extension(self):
         mismatch = Path(self.tmp.name) / "generated.jpg"
         with self.assertRaisesRegex(ValueError, "format does not match output extension"):

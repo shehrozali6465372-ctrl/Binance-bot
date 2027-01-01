@@ -242,21 +242,24 @@ class VisualQualityEngine:
                 image_hash = hashlib.sha256(image_bytes).hexdigest()
                 with Image.open(BytesIO(image_bytes)) as check:
                     width, height = check.size
-                    if width * height > MAX_DECODED_IMAGE_PIXELS:
+                    if str(check.format or "").upper() != "PNG":
+                        reasons.append("FINAL_IMAGE_MUST_BE_PNG")
+                    elif width * height > MAX_DECODED_IMAGE_PIXELS:
                         reasons.append("IMAGE_PIXEL_COUNT_OUT_OF_SAFE_BOUNDS")
                     elif (width, height) != self.REQUIRED_DIMENSIONS:
                         reasons.append("IMAGE_DIMENSIONS_MISMATCH")
                     else:
                         check.verify()
                         with Image.open(BytesIO(image_bytes)) as image:
-                            image.load()
-                            if image.size != (width, height):
-                                reasons.append("IMAGE_DIMENSIONS_CHANGED_DURING_DECODE")
-                            if image.format != "PNG":
+                            if str(image.format or "").upper() != "PNG":
                                 reasons.append("FINAL_IMAGE_MUST_BE_PNG")
-                            if path.suffix.lower() != ".png":
-                                reasons.append("FINAL_IMAGE_EXTENSION_MISMATCH")
-                            decoded_image = image.convert("RGB")
+                            else:
+                                image.load()
+                                if image.size != (width, height):
+                                    reasons.append("IMAGE_DIMENSIONS_CHANGED_DURING_DECODE")
+                                if path.suffix.lower() != ".png":
+                                    reasons.append("FINAL_IMAGE_EXTENSION_MISMATCH")
+                                decoded_image = image.convert("RGB")
         except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
             reasons.append("IMAGE_MISSING_OR_UNDECODABLE")
         try:
