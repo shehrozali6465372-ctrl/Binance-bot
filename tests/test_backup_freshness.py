@@ -292,6 +292,18 @@ class BackupFreshnessWorkflowTests(unittest.TestCase):
         self.assertEqual(workflow.count("sha256sum --check --status"), 2)
         self.assertEqual(workflow.count('rclone version | grep -F "rclone v${RCLONE_VERSION}"'), 2)
 
+    def test_freshness_jobs_use_the_scoped_read_only_b2_key(self):
+        workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
+        scheduled_job = workflow.split("  verify-offsite-backup:", 1)[1].split(
+            "  verify-offsite-backup-readonly:", 1
+        )[0]
+        readonly_job = workflow.split("  verify-offsite-backup-readonly:", 1)[1]
+        for job_name, job in (("scheduled", scheduled_job), ("manual read-only", readonly_job)):
+            self.assertIn("B2_APPLICATION_KEY_ID: ${{ secrets.B2_READONLY_VERIFIER_KEY_ID }}", job, job_name)
+            self.assertIn("B2_APPLICATION_KEY: ${{ secrets.B2_READONLY_VERIFIER_KEY }}", job, job_name)
+            self.assertNotIn("secrets.B2_APPLICATION_KEY_ID", job, job_name)
+            self.assertNotIn("secrets.B2_APPLICATION_KEY", job, job_name)
+
     def test_manual_read_only_rpo_check_uses_job_scoped_read_permissions(self):
         workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
         self.assertIn("read_only_check:", workflow)
