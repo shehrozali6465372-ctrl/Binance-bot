@@ -486,7 +486,7 @@ class PostgresAdapterContractTests(unittest.TestCase):
                 if "INSERT INTO layer1_onchain_project_domain_association_events" in query:
                     raise RuntimeError("synthetic event insert failure")
                 raise AssertionError("unexpected SQL")
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         association = OnChainProjectDomainAssociation(
             association_id="assoc-pg-test", project_id="project:test",
             normalized_domain="project.example", network_id="ethereum-mainnet",
@@ -496,7 +496,7 @@ class PostgresAdapterContractTests(unittest.TestCase):
             domain_control_evidence_type="NOT_PROVIDED",
             domain_control_evidence_ref="evidence://review/2", domain_control_evidence_sha256="b" * 64,
             policy_owner_id="project-owner", approved_at=datetime.now(timezone.utc).isoformat(),
-            policy_version="project-domain-v1", expires_at="2027-01-01T00:00:00+00:00",
+            policy_version="project-domain-v1", expires_at=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
         )
         atomic_store = object.__new__(PostgresOnChainStore)
         atomic_store.conn = AtomicConnection()
@@ -506,7 +506,7 @@ class PostgresAdapterContractTests(unittest.TestCase):
         self.assertEqual(len(atomic_store.conn.calls), 2)
 
     def test_project_domain_association_postgres_jsonb_dict_reconstructs_typed_record(self):
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         from layer1.onchain import OnChainProjectDomainAssociation
         from layer1.onchain_postgres import PostgresOnChainStore
 
@@ -523,7 +523,7 @@ class PostgresAdapterContractTests(unittest.TestCase):
             "policy_owner_id": "project-owner",
             "approved_at": datetime.now(timezone.utc).isoformat(),
             "policy_version": "project-domain-v1",
-            "expires_at": "2027-01-01T00:00:00+00:00",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
             "supersedes_association_id": None,
         }
         class Connection:
@@ -541,7 +541,7 @@ class PostgresAdapterContractTests(unittest.TestCase):
         self.assertEqual(result.normalized_domain, "project.example")
 
     def test_project_domain_association_postgres_rejects_payload_row_identity_mismatch(self):
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
         from layer1.onchain_postgres import PostgresOnChainStore
 
         payload = {
@@ -557,7 +557,7 @@ class PostgresAdapterContractTests(unittest.TestCase):
             "policy_owner_id": "project-owner",
             "approved_at": datetime.now(timezone.utc).isoformat(),
             "policy_version": "project-domain-v1",
-            "expires_at": "2027-01-01T00:00:00+00:00",
+            "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
             "supersedes_association_id": None,
         }
         class Connection:
