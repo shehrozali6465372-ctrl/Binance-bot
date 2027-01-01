@@ -177,7 +177,7 @@ class RestoreWorkflowSafetyTests(unittest.TestCase):
         self.assertIn('Enforce owner-only dispatch and protected restore environment', workflow)
         self.assertIn('can_admins_bypass == false', workflow)
         self.assertIn('branch_policies[0].name == \"main\"', workflow)
-        self.assertIn('actions/checkout@11d5960a326750d5838078e36cf38b85af677262', workflow)
+        self.assertIn('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', workflow)
         self.assertIn('postgresql-client-18', workflow)
         self.assertIn('B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8', workflow)
         self.assertIn('/usr/lib/postgresql/18/bin', workflow)

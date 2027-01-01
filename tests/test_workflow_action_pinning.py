@@ -8,13 +8,16 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 EXPECTED_ACTIONS = {
     "actions/checkout": {
-        "v4": "11d5960a326750d5838078e36cf38b85af677262",
+        "v7.0.1": "3d3c42e5aac5ba805825da76410c181273ba90b1",
     },
     "actions/setup-python": {
-        "v5": "a26af69be951a213d495a4c3e4e4022e16d87065",
+        "v7.1.0": "6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
     },
     "actions/setup-node": {
-        "v4": "49933ea5288caeca8642d1e84afbd3f7d6820020",
+        "v7.2.0": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+    },
+    "actions/upload-artifact": {
+        "v7.0.2": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
     },
 }
 
@@ -49,7 +52,7 @@ class WorkflowActionPinningTests(unittest.TestCase):
     def test_action_pins_keep_human_readable_upstream_version_comments(self):
         for workflow in sorted(WORKFLOWS.glob("*.yml")):
             for line_number, line in enumerate(workflow.read_text(encoding="utf-8").splitlines(), 1):
-                if re.search(r"^\s*uses:\s*actions/(checkout|setup-python|setup-node)@", line):
+                if re.search(r"^\s*uses:\s*actions/(checkout|setup-python|setup-node|upload-artifact)@", line):
                     self.assertRegex(
                         line,
                         r"\s+#\s+v[0-9]+(?:\.[0-9]+(?:\.[0-9]+)?)?\s*$",
