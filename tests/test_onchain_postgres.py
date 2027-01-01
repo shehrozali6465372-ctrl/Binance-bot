@@ -2340,7 +2340,7 @@ class PostgresLegacyReceiptFingerprintAcceptanceTests(unittest.TestCase):
 class PostgresLatestObservationOrderingIntegrityTests(unittest.TestCase):
     def test_latest_accepted_observation_orders_by_signed_payload_timestamp(self):
         from dataclasses import asdict, replace
-        from datetime import datetime
+        from datetime import datetime, timedelta
         from layer1.onchain import OnChainValidationResult
         from layer1.onchain_postgres import PostgresOnChainStore
         from tests.test_onchain_intelligence import OnChainIntelligenceTests
@@ -2348,10 +2348,12 @@ class PostgresLatestObservationOrderingIntegrityTests(unittest.TestCase):
         fixture = OnChainIntelligenceTests()
         fixture.setUp()
         mapping = fixture.mapping
-        older = fixture.observation
+        older_time = datetime.fromisoformat(fixture.observation.observed_at) - timedelta(minutes=2)
+        newer_time = older_time + timedelta(minutes=1)
+        older = replace(fixture.observation, observed_at=older_time.isoformat())
         newer = replace(
             older, observation_id=older.observation_id + "-newer",
-            observed_at="2027-01-01T12:00:00+00:00",
+            observed_at=newer_time.isoformat(),
         )
         # Simulate a corrupted denormalized SQL column: the older signed JSON
         # payload is made to sort ahead of the newer signed JSON payload.
