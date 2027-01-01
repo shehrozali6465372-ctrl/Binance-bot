@@ -558,6 +558,51 @@ class LiveBackupRolePreflightRegressionTests(unittest.TestCase):
         self.assertEqual(calls[1][1]["PGOPTIONS"], "-c default_transaction_read_only=on")
         self.assertNotIn("RCLONE_CONFIG_B2_KEY", calls[1][1])
 
+    def test_live_role_preflight_retries_transient_psql_connection_failures(self):
+        import subprocess
+        from types import SimpleNamespace
+        from scripts.backup_postgres_to_b2 import _validate_live_backup_role
+        cfg = BackupConfig(
+            dsn='postgresql://binance_backup_reader:fixture@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='fixture', manifest_hmac_key='ab' * 32,
+        )
+        calls = []
+        def fake_run(command, **kwargs):
+            calls.append((command, kwargs))
+            if len(calls) == 1:
+                raise subprocess.CalledProcessError(
+                    2, command, stderr='psql: error: connection to server failed: Connection timed out'
+                )
+            return SimpleNamespace(stdout=valid_live_backup_role_json())
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run), \
+             patch('scripts.backup_postgres_to_b2.time.sleep') as sleep:
+            _validate_live_backup_role(cfg, {'PATH': '/usr/bin'})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][1]['timeout'], 30)
+        sleep.assert_called_once_with(1)
+
+    def test_live_role_preflight_surfaces_sanitized_nontransient_psql_error(self):
+        import subprocess
+        from scripts.backup_postgres_to_b2 import _validate_live_backup_role
+        cfg = BackupConfig(
+            dsn='postgresql://binance_backup_reader:fixture@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require',
+            expected_database='binance_publisher_production', expected_host='db.example.neon.tech',
+            expected_role='binance_backup_reader', bucket='binance-w2e-db-backups-2026',
+            prefix='postgres/daily', age_recipient='age1' + 'a' * 58,
+            b2_account='account-id', b2_key='fixture', manifest_hmac_key='ab' * 32,
+        )
+        failure = subprocess.CalledProcessError(
+            2, ['psql'], stderr='ERROR: permission denied for table pg_largeobject_metadata'
+        )
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=failure), \
+             patch('scripts.backup_postgres_to_b2.time.sleep') as sleep:
+            with self.assertRaisesRegex(ValueError, 'permission denied'):
+                _validate_live_backup_role(cfg, {'PATH': '/usr/bin'})
+        sleep.assert_not_called()
+
     def test_live_role_preflight_requires_expected_database_and_safe_memberships(self):
         import json
         from types import SimpleNamespace
