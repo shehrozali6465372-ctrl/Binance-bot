@@ -12,6 +12,7 @@ from scripts.production_db_connection_acceptance import (
     cms_privilege_violations,
     role_security_violations,
     publisher_privilege_violations,
+    backup_reader_privilege_violations,
     relation_ownership_violations,
     cms_receipt_verification_errors,
     validate_dsn_metadata,
@@ -22,6 +23,7 @@ from scripts.production_db_connection_acceptance import (
     _collect_column_privileges,
     _collect_relation_privileges,
     _collect_relation_owners,
+    _collect_public_relation_kinds,
     audit_connection,
 )
 from scripts.audit_onchain_postgres_roles import AUDIT_SEQUENCES, REQUIRED_TABLE_PRIVILEGES
@@ -230,6 +232,10 @@ class ProductionAcceptanceWorkflowControlFlowTests(unittest.TestCase):
         for outcome in ("steps.endpoint_network.outcome", "steps.endpoint_tls.outcome", "steps.db_acceptance.outcome",
                         "steps.cms_signer.outcome", "steps.cms_verifier.outcome"):
             self.assertIn(outcome, self.workflow)
+
+    def test_backup_reader_dsn_is_included_in_read_only_acceptance(self):
+        self.assertIn("Verify three runtime roles and the backup reader without writes", self.workflow)
+        self.assertIn("BACKUP_POSTGRES_DSN: ${{ secrets.BACKUP_POSTGRES_DSN }}", self.step_block("db_acceptance"))
 
 class SafeFailureClassificationTests(unittest.TestCase):
     def test_classifies_authentication_failure_without_echoing_exception_details(self):
@@ -473,6 +479,43 @@ class RuntimeRoleBoundaryTests(unittest.TestCase):
         self.assertTrue(relation_ownership_violations({"owners": {}}))
 
 
+class BackupReaderPrivilegeTests(unittest.TestCase):
+    def safe_snapshot(self):
+        return {
+            "table_names": {"posts", "announcements"},
+            "sequence_names": {"posts_id_seq"},
+            "tables": {"posts": {"SELECT"}, "announcements": {"SELECT"}},
+            "sequences": {"posts_id_seq": {"SELECT"}},
+        }
+
+    def test_backup_reader_is_select_only_on_every_public_table_and_sequence(self):
+        self.assertEqual(backup_reader_privilege_violations(self.safe_snapshot()), [])
+
+    def test_rejects_missing_table_or_sequence_select_and_extra_privileges(self):
+        snapshot = self.safe_snapshot()
+        snapshot["tables"]["posts"] = {"SELECT", "INSERT"}
+        snapshot["tables"].pop("announcements")
+        snapshot["sequences"]["posts_id_seq"] = {"SELECT", "USAGE"}
+        violations = backup_reader_privilege_violations(snapshot)
+        self.assertTrue(any("posts" in item for item in violations))
+        self.assertTrue(any("announcements" in item for item in violations))
+        self.assertTrue(any("posts_id_seq" in item for item in violations))
+
+    def test_rejects_empty_relation_inventory_and_unexpected_granted_relation(self):
+        self.assertTrue(backup_reader_privilege_violations({
+            "table_names": set(), "sequence_names": set(), "tables": {}, "sequences": {}
+        }))
+        snapshot = self.safe_snapshot()
+        snapshot["tables"]["unapproved_table"] = {"SELECT"}
+        self.assertTrue(any("unapproved_table" in item for item in backup_reader_privilege_violations(snapshot)))
+
+    def test_backup_reader_must_not_have_column_level_grants(self):
+        self.assertEqual(column_privilege_violations("binance_backup_reader", {}), [])
+        self.assertTrue(column_privilege_violations("binance_backup_reader", {
+            "posts": {"private_note": {"SELECT"}}
+        }))
+
+
 class RelationInventoryTests(unittest.TestCase):
     def test_table_acl_and_owner_inventories_cover_all_public_relation_kinds(self):
         class FakeConnection:
@@ -499,6 +542,25 @@ class RelationInventoryTests(unittest.TestCase):
         owners = _collect_relation_owners(connection)
         self.assertIn("c.relkind IN ('r','p','v','m','f','S')", " ".join(connection.queries[-1].split()))
         self.assertEqual(owners["public_view"], "binance_publisher_migrator")
+
+
+    def test_public_relation_kind_inventory_includes_unprivileged_relations(self):
+        class FakeConnection:
+            def __init__(self):
+                self.query = ""
+            def execute(self, query):
+                self.query = query
+                return self
+            def fetchall(self):
+                return [("posts", "r"), ("partitioned_posts", "p"),
+                        ("public_view", "v"), ("posts_id_seq", "S")]
+
+        connection = FakeConnection()
+        inventory = _collect_public_relation_kinds(connection)
+        self.assertEqual(inventory["table_names"], {"posts", "partitioned_posts", "public_view"})
+        self.assertEqual(inventory["sequence_names"], {"posts_id_seq"})
+        normalized = " ".join(connection.query.split())
+        self.assertIn("c.relkind IN ('r','p','v','m','f','S')", normalized)
 
 
 class NeonTlsAcceptanceTests(unittest.TestCase):

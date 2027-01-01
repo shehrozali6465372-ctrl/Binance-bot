@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   verify-production-runtime-connections:
-    name: Verify three production runtime roles without writes
+    name: Verify three runtime roles and the backup reader without writes
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -130,6 +130,7 @@ jobs:
           POSTGRES_DSN: ${{ secrets.POSTGRES_DSN }}
           ANNOUNCEMENT_DATABASE_URL: ${{ secrets.ANNOUNCEMENT_DATABASE_URL }}
           BINANCE_ANNOUNCEMENT_DATABASE_URL: ${{ secrets.BINANCE_ANNOUNCEMENT_DATABASE_URL }}
+          BACKUP_POSTGRES_DSN: ${{ secrets.BACKUP_POSTGRES_DSN }}
         run: |
           set +x
           python scripts/production_db_connection_acceptance.py
