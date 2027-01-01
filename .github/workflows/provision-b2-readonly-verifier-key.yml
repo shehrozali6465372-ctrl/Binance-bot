@@ -35,10 +35,10 @@ jobs:
             echo "::error::Only the repository owner may provision the B2 verifier key"
             exit 2
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
       - name: Install encryption dependency
@@ -57,7 +57,7 @@ jobs:
           sed 's/^B2_VERIFIER_KEY_CIPHERTEXT=//' "$RUNNER_TEMP/b2-key-result.txt" > "$RUNNER_TEMP/b2-verifier-key.enc"
           test -s "$RUNNER_TEMP/b2-verifier-key.enc"
           rm -f "$RUNNER_TEMP/b2-key-result.txt"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: b2-verifier-key-encrypted-once
           path: ${{ runner.temp }}/b2-verifier-key.enc
