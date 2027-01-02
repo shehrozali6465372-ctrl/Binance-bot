@@ -19,6 +19,7 @@ const env = {
         if (id === "github-api-rate-limit" && path === "/rate-limit" && request.method === "GET") return Response.json({ blocked_until: 0 });
         if (id === "active-backup-slot" && path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
         if (id === "active-backup-slot" && path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
+        if (path === "/status") return Response.json({ dispatch: null });
         return new Response(null, { status: 204 });
       },
     }),
@@ -214,6 +215,7 @@ test("does not dispatch the same slot twice while an accepted dispatch is not ye
         if (id === "github-api-rate-limit" && path === "/rate-limit") return Response.json({ blocked_until: 0 });
         if (path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
         if (path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
+        if (path === "/status") return Response.json({ dispatch: null });
         if (path === "/claim") {
           if (claimed) return new Response(null, { status: 409 });
           claimed = true;
