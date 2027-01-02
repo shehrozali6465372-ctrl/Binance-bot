@@ -2234,3 +2234,55 @@ test("production backup-slot status endpoint rejects missing authentication and 
   assert.equal(unauthenticated.status, 404);
   assert.equal(invalid.status, 400);
 });
+
+test("manual pending-claim reconciliation requires separate authentication and explicit confirmation", async () => {
+  const slot = "2026-12-08T03:30:00Z";
+  const slotId = "2026-12-08T03:30:00.000Z";
+  const key = "backup-reconciliation-test-key-0123456789";
+  const namespace = durableNamespace(
+    slotId,
+    "2026-12-07T03:30:00.000Z",
+    { [slotId]: { status: "pending", claimed_at: Date.parse("2026-12-08T21:00:00.000Z") } },
+  );
+  const reconciliationEnv = {
+    ...env,
+    GITHUB_DEFAULT_BRANCH: "main",
+    GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+    PRODUCTION_RECONCILIATION_KEY: key,
+    BACKUP_DISPATCH_LOCK: namespace,
+  };
+  const originalNow = Date.now;
+  Date.now = () => Date.parse("2026-12-09T22:00:00.000Z");
+  try {
+    const response = await worker.fetch(new Request("https://worker/__production/release-pending-backup-slot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-production-reconciliation-key": key },
+      body: JSON.stringify({
+        slot,
+        confirmation: "I_VERIFIED_NO_MATCHING_GITHUB_RUN_AND_NO_B2_MARKER",
+        operator_reason: "Verified GitHub history and B2 marker are both absent.",
+      }),
+    }), reconciliationEnv);
+    const payload = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.released, true);
+    assert.equal(payload.slot, slot);
+
+    const slotStatus = await namespace.get(namespace.idFromName(slotId)).fetch(
+      new Request("https://backup-dispatch-lock/status", { method: "GET" }),
+    );
+    const slotPayload = await slotStatus.json();
+    const activeResponse = await namespace.get(namespace.idFromName("active-backup-slot")).fetch(
+      new Request("https://backup-dispatch-lock/active", { method: "GET" }),
+    );
+    const activePayload = await activeResponse.json();
+    assert.equal(slotPayload.dispatch, null);
+    assert.equal(activePayload.active_slot, null);
+    assert.equal(activePayload.last_completed_slot, "2026-12-07T03:30:00.000Z");
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
