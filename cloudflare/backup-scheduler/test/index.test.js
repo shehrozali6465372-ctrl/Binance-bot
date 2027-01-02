@@ -2072,3 +2072,28 @@ test("multi-day catch-up processes the oldest uncompleted UTC slot first", async
   assert.equal(result.expected_backup_at, "2026-12-09T03:30:00.000Z");
   assert.equal(dispatches, 1);
 });
+
+test("an observed dispatch claim completes the active slot instead of remaining pending", async () => {
+  const slot = "2026-12-08T03:30:00.000Z";
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace(
+      slot,
+      null,
+      { [slot]: { status: "observed", observed_at: 1798900000000 } },
+    ),
+  };
+  const fetchImpl = async () => jsonResponse({ workflow_runs: [] });
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(result.coverage_source, "observed_lock");
+});
+
