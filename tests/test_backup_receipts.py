@@ -230,6 +230,14 @@ class BackupArchiveReceiptTests(unittest.TestCase):
         )
         self.assertIn(self.fields["archive_name"], report["retention_mismatches"])
 
+    def test_reconciliation_rejects_expected_retention_above_receipt_schema_limit(self):
+        with self.assertRaisesRegex(ValueError, "expected backup retention"):
+            reconcile_backup_receipts(
+                receipt_documents=(), archive_objects=(), keyring=self.keyring,
+                trusted_key_ids=self.trusted, expected_database=self.database,
+                expected_host=self.host, now=self.now, expected_retention_days=3651,
+            )
+
     def test_reconciliation_flags_objects_past_declared_retention(self):
         old_receipt = self.create(
             archive_name="binance_publisher_production-20261201T120000Z.dump.age",
@@ -265,6 +273,18 @@ if __name__ == "__main__":
     unittest.main()
 
 class BackupReceiptB2ReconciliationTests(unittest.TestCase):
+    def test_b2_reconciliation_rejects_retention_above_schema_limit_before_network_io(self):
+        from unittest.mock import patch
+        from scripts.reconcile_backup_receipts import reconcile_b2_prefix
+        with patch("scripts.reconcile_backup_receipts.subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "expected backup retention"):
+                reconcile_b2_prefix(
+                    remote="b2:bucket/prefix", rclone_env={}, keyring={"receipt-v1": "ab" * 32},
+                    trusted_key_ids=("receipt-v1",), expected_database="db",
+                    expected_host="db.example.neon.tech", expected_retention_days=3651,
+                )
+        run.assert_not_called()
+
     def test_version_aware_inventory_and_receipt_reads_are_read_only(self):
         from types import SimpleNamespace
         from unittest.mock import patch
