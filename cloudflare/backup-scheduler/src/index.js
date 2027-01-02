@@ -169,7 +169,7 @@ async function backupRunCoverage(run, branch, window, now, base, token, fetchImp
   if (["queued", "in_progress", "requested", "waiting", "pending"].includes(run.status)) {
     return "in_flight";
   }
-  if (run.status !== "completed" || run.conclusion !== "success") return "not_covered";
+  if (run.status !== "completed" || run.conclusion !== "success") return "observed";
   if (!Number.isSafeInteger(run.id) || run.id <= 0) {
     throw new Error("GitHub workflow run ID is invalid for backup job verification");
   }
@@ -184,7 +184,7 @@ async function backupRunCoverage(run, branch, window, now, base, token, fetchImp
   );
   return backupJobs.length === 1 && backupJobs[0].conclusion === "success"
     ? "covered"
-    : "not_covered";
+    : "observed";
 }
 
 function nextHistoryPage(response, expectedUrl, branch, createdRange) {
@@ -324,6 +324,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   let pageUrl = runsUrl;
   let observedRunCount = 0;
   let inFlightBackupObserved = false;
+  let completedBackupRunObserved = false;
   const observedRunIds = new Set();
   for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
     const historyResponse = await githubRequest(pageUrl, token, budgetedFetch);
@@ -372,6 +373,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
         return { action: "already_started", expected_backup_at: window.start.toISOString() };
       }
       if (coverage === "in_flight") inFlightBackupObserved = true;
+      if (coverage === "observed") completedBackupRunObserved = true;
     }
     const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
     if (!next) {
@@ -389,6 +391,9 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
 
   if (inFlightBackupObserved) {
     return { action: "run_pending", expected_backup_at: window.start.toISOString() };
+  }
+  if (completedBackupRunObserved) {
+    return { action: "run_observed", expected_backup_at: window.start.toISOString() };
   }
 
   const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
