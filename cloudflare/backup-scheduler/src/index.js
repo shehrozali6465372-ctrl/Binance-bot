@@ -445,6 +445,16 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
             break;
           }
         }
+      } else if (lastCompleted === today.start.toISOString()) {
+        for (let daysAgo = MAX_BACKUP_SLOT_CATCHUP_DAYS; daysAgo >= 1; daysAgo -= 1) {
+          const overdue = expectedBackupWindowForDate(today.start.getTime() - daysAgo * 24 * 60 * 60 * 1000);
+          if (overdue.graceDeadline.getTime() > currentTime) continue;
+          const dispatch = await readDispatchStatus(lockNamespace, overdue.start.toISOString());
+          if (dispatch?.status !== "observed") {
+            candidate = overdue;
+            break;
+          }
+        }
       } else if (lastCompleted !== previous.start.toISOString()) {
         const previousDispatch = await readDispatchStatus(lockNamespace, previous.start.toISOString());
         if (previousDispatch?.status !== "observed") candidate = previous;
