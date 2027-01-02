@@ -79,4 +79,5 @@ jobs:
           BACKUP_RECEIPT_ACTIVE_KEY_ID: ${{ vars.BACKUP_RECEIPT_ACTIVE_KEY_ID }}
           BACKUP_RECEIPT_TRUSTED_KEY_IDS: ${{ vars.BACKUP_RECEIPT_TRUSTED_KEY_IDS }}
           BACKUP_RECOVERY_DISPATCH: ${{ inputs.recovery_run }}
+          BACKUP_RECOVERY_SLOT_UTC: ${{ inputs.recovery_slot_utc }}
         run: python scripts/backup_postgres_to_b2.py
