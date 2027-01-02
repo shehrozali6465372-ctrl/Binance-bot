@@ -9,6 +9,7 @@ const env = {
   GITHUB_OWNER: "owner",
   GITHUB_REPO: "repo",
   GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+  GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
   GITHUB_DEFAULT_BRANCH: "main",
   BACKUP_DISPATCH_LOCK: {
     idFromName: (name) => name,
@@ -16,13 +17,40 @@ const env = {
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
         if (id === "github-api-rate-limit" && path === "/rate-limit" && request.method === "GET") return Response.json({ blocked_until: 0 });
-        if (id === "active-backup-slot" && path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
+        if (id === "active-backup-slot" && path === "/active") return Response.json({ active_slot: null, last_completed_slot: "2026-12-07T03:30:00.000Z" });
         if (id === "active-backup-slot" && path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
+        if (path === "/status") return Response.json({ dispatch: null });
         return new Response(null, { status: 204 });
       },
     }),
   },
 };
+
+function durableNamespace(initialActiveSlot = null, initialLastCompletedSlot = null, initialDispatchStates = {}) {
+  const objects = new Map();
+  return {
+    idFromName: (name) => name,
+    get: (id) => {
+      if (!objects.has(id)) {
+        const values = new Map();
+        if (id === "active-backup-slot" && initialActiveSlot) values.set("active_slot", initialActiveSlot);
+        if (id === "active-backup-slot" && initialLastCompletedSlot) values.set("last_completed_slot", initialLastCompletedSlot);
+        if (initialDispatchStates[id]) values.set("dispatch", initialDispatchStates[id]);
+        const state = { storage: {
+          get: async (key) => values.get(key),
+          put: async (key, value) => values.set(key, value),
+          transaction: async (callback) => callback({
+            get: async (key) => values.get(key),
+            put: async (key, value) => values.set(key, value),
+            delete: async (key) => values.delete(key),
+          }),
+        } };
+        objects.set(id, new BackupDispatchLock(state));
+      }
+      return objects.get(id);
+    },
+  };
+}
 
 let syntheticRunId = 10000;
 
@@ -40,11 +68,19 @@ function jsonResponse(payload, status = 200, headers = {}) {
   });
 }
 
+test("production Wrangler config monitors the daily and hourly backup workflows", () => {
+  const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  assert.match(config, /GITHUB_BACKUP_WORKFLOW_ID = "441503108"/);
+  assert.match(config, /GITHUB_HOURLY_BACKUP_WORKFLOW_ID = "457310778"/);
+  assert.match(config, /GITHUB_DEFAULT_BRANCH = "main"/);
+});
+
 test("staging Wrangler config is isolated and cannot schedule production dispatch", () => {
   const config = readFileSync(new URL("../wrangler.staging.toml", import.meta.url), "utf8");
   assert.match(config, /name = "binance-backup-fallback-scheduler-staging"/);
   assert.match(config, /account_id = "81d020cda41d9d2ac3b1af88fbe286f4"/);
   assert.match(config, /GITHUB_BACKUP_WORKFLOW_ID = "0"/);
+  assert.match(config, /GITHUB_HOURLY_BACKUP_WORKFLOW_ID = "0"/);
   assert.match(config, /GITHUB_DEFAULT_BRANCH = "staging"/);
   assert.match(config, /name = "BACKUP_DISPATCH_LOCK"/);
   assert.match(config, /new_sqlite_classes = \["BackupDispatchLock"\]/);
@@ -179,8 +215,9 @@ test("does not dispatch the same slot twice while an accepted dispatch is not ye
       fetch: async (request) => {
         const path = new URL(typeof request === "string" ? request : request.url).pathname;
         if (id === "github-api-rate-limit" && path === "/rate-limit") return Response.json({ blocked_until: 0 });
-        if (path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
+        if (path === "/active") return Response.json({ active_slot: null, last_completed_slot: "2026-12-07T03:30:00.000Z" });
         if (path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
+        if (path === "/status") return Response.json({ dispatch: { status: "pending", claimed_at: 1798900000000 } });
         if (path === "/claim") {
           if (claimed) return new Response(null, { status: 409 });
           claimed = true;
@@ -202,6 +239,7 @@ test("does not dispatch the same slot twice while an accepted dispatch is not ye
   const second = await runBackupFallback({ env: guardedEnv, scheduledTime, now: Date.parse("2026-12-08T22:15:00.000Z"), fetchImpl });
   assert.equal(first.action, "dispatched");
   assert.equal(second.action, "dispatch_pending");
+  assert.deepEqual(second.dispatch_status, { status: "pending", timestamp: 1798900000000 });
   assert.equal(dispatches, 1);
 });
 
@@ -225,7 +263,7 @@ test("keeps checking the previous UTC backup slot after midnight until it is obs
 });
 
 test("retains an overdue backup slot across midnight when GitHub history is temporarily unavailable", async () => {
-  const active = new Map();
+  const active = new Map([["last_completed_slot", "2026-12-07T03:30:00.000Z"]]);
   const dispatches = [];
   const activeState = {
     storage: {
@@ -247,6 +285,7 @@ test("retains an overdue backup slot across midnight when GitHub history is temp
     } : {
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
+        if (path === "/status") return Response.json({ dispatch: null });
         if (path === "/claim") {
           if (lockBySlot.has(id)) return new Response(null, { status: 409 });
           lockBySlot.set(id, "pending");
@@ -330,7 +369,7 @@ test("does not dispatch when the scheduled workflow already started", async () =
   assert.equal(dispatches, 0);
 });
 
-test("dispatches recovery when the scheduled workflow failed", async () => {
+test("does not dispatch a second export after the scheduled workflow failed", async () => {
   let dispatches = 0;
   const result = await runBackupFallback({
     env,
@@ -353,8 +392,32 @@ test("dispatches recovery when the scheduled workflow failed", async () => {
     },
   });
 
-  assert.equal(result.action, "dispatched");
-  assert.equal(dispatches, 1);
+  assert.equal(result.action, "run_observed");
+  assert.equal(dispatches, 0);
+});
+
+test("does not dispatch a second export after a scheduled workflow is cancelled", async () => {
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") dispatches += 1;
+      return jsonResponse({
+        workflow_runs: [{
+          event: "schedule",
+          head_branch: "main",
+          created_at: "2026-12-08T03:31:00Z",
+          status: "completed",
+          conclusion: "cancelled",
+        }],
+      });
+    },
+  });
+
+  assert.equal(result.action, "run_observed");
+  assert.equal(dispatches, 0);
 });
 
 test("counts a completed run only after its encrypted backup job is verified", async () => {
@@ -394,7 +457,7 @@ test("counts a completed run only after its encrypted backup job is verified", a
   assert.equal(dispatches, 0);
 });
 
-test("dispatches recovery when workflow succeeded but encrypted backup job was skipped", async () => {
+test("does not dispatch a second export when the completed workflow skipped its backup job", async () => {
   let dispatches = 0;
   const result = await runBackupFallback({
     env,
@@ -418,8 +481,8 @@ test("dispatches recovery when workflow succeeded but encrypted backup job was s
       }] });
     },
   });
-  assert.equal(result.action, "dispatched");
-  assert.equal(dispatches, 1);
+  assert.equal(result.action, "run_observed");
+  assert.equal(dispatches, 0);
 });
 
 test("ignores runs from another branch and older runs before dispatching", async () => {
@@ -1636,8 +1699,9 @@ test("scheduled handler logs the sanitized scheduler decision after the fallback
   let pending;
   Date.now = () => scheduledTime;
   console.log = (value) => records.push(value);
+  const scheduledEnv = { ...env, BACKUP_DISPATCH_LOCK: durableNamespace(null, "2026-12-26T03:30:00.000Z") };
   try {
-    await worker.scheduled({ scheduledTime }, env, { waitUntil(promise) { pending = promise; } });
+    await worker.scheduled({ scheduledTime }, scheduledEnv, { waitUntil(promise) { pending = promise; } });
     assert.ok(pending instanceof Promise);
     await pending;
     assert.equal(records.length, 1);
@@ -1677,8 +1741,9 @@ test("scheduled handler emits a sanitized failure event and preserves rejection 
   });
   console.log = (value) => records.push({ level: "log", value });
   console.error = (value) => records.push({ level: "error", value });
+  const scheduledEnv = { ...env, BACKUP_DISPATCH_LOCK: durableNamespace(null, "2026-12-26T03:30:00.000Z") };
   try {
-    await worker.scheduled({ scheduledTime, cron: "*/15 * * * *" }, env, {
+    await worker.scheduled({ scheduledTime, cron: "*/15 * * * *" }, scheduledEnv, {
       waitUntil(promise) { pending = promise; },
     });
     assert.ok(pending instanceof Promise);
@@ -1713,4 +1778,583 @@ test("scheduled handler emits a sanitized failure event and preserves rejection 
     console.log = originalLog;
     console.error = originalError;
   }
+});
+
+
+test("durable dispatch lock exposes read-only status without changing a pending claim", async () => {
+  const claimedAt = 1798900000000;
+  const values = new Map([["dispatch", { status: "pending", claimed_at: claimedAt }]]);
+  const state = {
+    storage: {
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      transaction: async (callback) => callback({
+        get: async (key) => values.get(key),
+        put: async (key, value) => values.set(key, value),
+        delete: async (key) => values.delete(key),
+      }),
+    },
+  };
+  const lock = new BackupDispatchLock(state);
+  const response = await lock.fetch(new Request("https://lock/status", { method: "GET" }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { dispatch: { status: "pending", claimed_at: claimedAt } });
+  assert.deepEqual(values.get("dispatch"), { status: "pending", claimed_at: claimedAt });
+});
+
+test("a verified hourly backup on the same UTC date satisfies daily fallback coverage", async () => {
+  const objects = new Map();
+  const namespace = {
+    idFromName: (name) => name,
+    get: (id) => {
+      if (!objects.has(id)) {
+        const values = new Map();
+        if (id === "active-backup-slot") values.set("active_slot", "2026-12-08T03:30:00.000Z");
+        objects.set(id, new BackupDispatchLock({ storage: {
+          get: async (key) => values.get(key),
+          put: async (key, value) => values.set(key, value),
+          transaction: async (callback) => callback({
+            get: async (key) => values.get(key),
+            put: async (key, value) => values.set(key, value),
+            delete: async (key) => values.delete(key),
+          }),
+        } }));
+      }
+      return objects.get(id);
+    },
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: namespace, GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "457310778" };
+  const calls = [];
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const requested = String(url);
+    calls.push(requested);
+    if (requested.includes("/actions/workflows/457310778/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "schedule",
+        created_at: "2026-12-08T03:07:00.000Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    }
+    if (requested.includes("/actions/runs/") && requested.includes("/jobs?")) {
+      return jsonResponse({ jobs: [{
+        name: "Read-only encrypted off-site backup",
+        conclusion: "success",
+      }] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(result.coverage_source, "hourly");
+  assert.equal(dispatches, 0);
+  assert.equal(calls.some((url) => url.includes("/actions/workflows/441503108/runs")), false);
+});
+
+test("an in-flight hourly backup suppresses a duplicate daily fallback dispatch", async () => {
+  const objects = new Map();
+  const namespace = {
+    idFromName: (name) => name,
+    get: (id) => {
+      if (!objects.has(id)) {
+        const values = new Map();
+        if (id === "active-backup-slot") values.set("active_slot", "2026-12-08T03:30:00.000Z");
+        objects.set(id, new BackupDispatchLock({ storage: {
+          get: async (key) => values.get(key),
+          put: async (key, value) => values.set(key, value),
+          transaction: async (callback) => callback({
+            get: async (key) => values.get(key),
+            put: async (key, value) => values.set(key, value),
+            delete: async (key) => values.delete(key),
+          }),
+        } }));
+      }
+      return objects.get(id);
+    },
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: namespace, GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "457310778" };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes("/actions/workflows/457310778/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "schedule",
+        created_at: "2026-12-08T21:37:00.000Z",
+        status: "in_progress",
+        conclusion: null,
+      }] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "run_pending");
+  assert.equal(dispatches, 0);
+});
+
+test("next-day hourly and primary runs cannot satisfy the previous UTC backup slot", async () => {
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "457310778",
+    BACKUP_DISPATCH_LOCK: durableNamespace("2026-12-08T03:30:00.000Z"),
+  };
+  let dispatches = 0;
+  let jobChecks = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const requested = String(url);
+    if (requested.includes("/actions/workflows/457310778/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "schedule",
+        created_at: "2026-12-09T03:07:00.000Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    }
+    if (requested.includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "schedule",
+        display_title: "Encrypted PostgreSQL backup recovery [scheduled-or-manual]",
+        created_at: "2026-12-09T03:30:00.000Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    }
+    if (requested.includes("/actions/runs/") && requested.includes("/jobs?")) {
+      jobChecks += 1;
+      return jsonResponse({ jobs: [{ name: "Read-only encrypted off-site backup", conclusion: "success" }] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T22:00:00.000Z"),
+    now: Date.parse("2026-12-09T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.equal(jobChecks, 0);
+  assert.equal(dispatches, 1);
+});
+
+test("an explicit recovery run created after midnight still covers its original UTC slot", async () => {
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace("2026-12-08T03:30:00.000Z"),
+  };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const requested = String(url);
+    if (requested.includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "workflow_dispatch",
+        display_title: "Encrypted PostgreSQL backup recovery [2026-12-08T03:30:00Z]",
+        created_at: "2026-12-09T00:15:00.000Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    }
+    if (requested.includes("/actions/runs/") && requested.includes("/jobs?")) {
+      return jsonResponse({ jobs: [{ name: "Read-only encrypted off-site backup", conclusion: "success" }] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T22:00:00.000Z"),
+    now: Date.parse("2026-12-09T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.equal(dispatches, 0);
+});
+
+test("first invocation after today's backup time still catches up yesterday's overdue slot", async () => {
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace(null, "2026-12-07T03:30:00.000Z"),
+  };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T04:00:00.000Z"),
+    now: Date.parse("2026-12-09T04:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.equal(dispatches, 1);
+});
+
+test("multi-day catch-up processes the oldest uncompleted UTC slot first", async () => {
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace(
+      null,
+      "2026-12-07T03:30:00.000Z",
+      { "2026-12-08T03:30:00.000Z": { status: "observed", observed_at: 1796740000000 } },
+    ),
+  };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-10T22:00:00.000Z"),
+    now: Date.parse("2026-12-10T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-09T03:30:00.000Z");
+  assert.equal(dispatches, 1);
+});
+
+test("an observed dispatch claim completes the active slot instead of remaining pending", async () => {
+  const slot = "2026-12-08T03:30:00.000Z";
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace(
+      slot,
+      null,
+      { [slot]: { status: "observed", observed_at: 1798900000000 } },
+    ),
+  };
+  const fetchImpl = async () => jsonResponse({ workflow_runs: [] });
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(result.coverage_source, "observed_lock");
+});
+
+test("an empty completion cursor scans the seven-day window oldest-first", async () => {
+  const priorStates = {};
+  for (let day = 2; day <= 7; day += 1) {
+    const slot = new Date(Date.UTC(2026, 11, day, 3, 30)).toISOString();
+    priorStates[slot] = { status: "observed", observed_at: 1798900000000 };
+  }
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace(null, null, priorStates),
+  };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T04:00:00.000Z"),
+    now: Date.parse("2026-12-09T04:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.equal(dispatches, 1);
+});
+
+test("a newer completed slot does not hide an older gap in the seven-day catch-up window", async () => {
+  const priorStates = {};
+  for (let day = 2; day <= 8; day += 1) {
+    if (day === 7) continue;
+    const slot = new Date(Date.UTC(2026, 11, day, 3, 30)).toISOString();
+    priorStates[slot] = { status: "observed", observed_at: 1798900000000 };
+  }
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace(
+      null,
+      "2026-12-09T03:30:00.000Z",
+      priorStates,
+    ),
+  };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T22:00:00.000Z"),
+    now: Date.parse("2026-12-09T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-07T03:30:00.000Z");
+  assert.equal(dispatches, 1);
+});
+
+test("authenticated production backup-slot status endpoint is read-only", async () => {
+  const slot = "2026-12-08T03:30:00Z";
+  const slotId = "2026-12-08T03:30:00.000Z";
+  const key = "production-status-test-key-012345678901";
+  const namespace = durableNamespace(
+    slotId,
+    null,
+    { [slotId]: { status: "pending", claimed_at: 1798900000000 } },
+  );
+  const statusEnv = {
+    ...env,
+    GITHUB_DEFAULT_BRANCH: "main",
+    GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+    PRODUCTION_PROBE_KEY: key,
+    BACKUP_DISPATCH_LOCK: namespace,
+  };
+
+  const response = await worker.fetch(new Request("https://worker/__production/backup-slot-status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-production-probe-key": key },
+    body: JSON.stringify({ slot }),
+  }), statusEnv);
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.slot, slot);
+  assert.equal(payload.dispatch.status, "pending");
+  assert.equal(payload.dispatch.claimed_at, 1798900000000);
+  assert.equal(payload.active_slot, slotId);
+  assert.equal(payload.last_completed_slot, null);
+  const unchanged = await namespace.get(namespace.idFromName(slotId)).fetch(
+    new Request("https://backup-dispatch-lock/status", { method: "GET" }),
+  );
+  const unchangedPayload = await unchanged.json();
+  assert.equal(unchangedPayload.dispatch.status, "pending");
+  assert.equal(unchangedPayload.dispatch.claimed_at, 1798900000000);
+});
+
+test("production backup-slot status endpoint rejects missing authentication and invalid slots", async () => {
+  const key = "production-status-test-key-012345678901";
+  const statusEnv = {
+    ...env,
+    GITHUB_DEFAULT_BRANCH: "main",
+    GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+    PRODUCTION_PROBE_KEY: key,
+    BACKUP_DISPATCH_LOCK: durableNamespace(),
+  };
+  const unauthenticated = await worker.fetch(new Request("https://worker/__production/backup-slot-status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slot: "2026-12-08T03:30:00Z" }),
+  }), statusEnv);
+  const invalid = await worker.fetch(new Request("https://worker/__production/backup-slot-status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-production-probe-key": key },
+    body: JSON.stringify({ slot: "2026-12-08T04:30:00Z" }),
+  }), statusEnv);
+
+  assert.equal(unauthenticated.status, 404);
+  assert.equal(invalid.status, 400);
+});
+
+test("manual pending-claim reconciliation requires separate authentication and explicit confirmation", async () => {
+  const slot = "2026-12-08T03:30:00Z";
+  const slotId = "2026-12-08T03:30:00.000Z";
+  const key = "backup-reconciliation-test-key-0123456789";
+  const namespace = durableNamespace(
+    slotId,
+    "2026-12-07T03:30:00.000Z",
+    { [slotId]: { status: "pending", claimed_at: Date.parse("2026-12-08T21:00:00.000Z") } },
+  );
+  const reconciliationEnv = {
+    ...env,
+    GITHUB_DEFAULT_BRANCH: "main",
+    GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+    PRODUCTION_RECONCILIATION_KEY: key,
+    BACKUP_DISPATCH_LOCK: namespace,
+  };
+  const originalNow = Date.now;
+  Date.now = () => Date.parse("2026-12-09T22:00:00.000Z");
+  try {
+    const response = await worker.fetch(new Request("https://worker/__production/release-pending-backup-slot", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-production-reconciliation-key": key },
+      body: JSON.stringify({
+        slot,
+        confirmation: "I_VERIFIED_NO_MATCHING_GITHUB_RUN_AND_NO_B2_MARKER",
+        operator_reason: "Verified GitHub history and B2 marker are both absent.",
+      }),
+    }), reconciliationEnv);
+    const payload = await response.json();
+
+    assert.equal(response.status, 200);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.released, true);
+    assert.equal(payload.slot, slot);
+
+    const slotStatus = await namespace.get(namespace.idFromName(slotId)).fetch(
+      new Request("https://backup-dispatch-lock/status", { method: "GET" }),
+    );
+    const slotPayload = await slotStatus.json();
+    const activeResponse = await namespace.get(namespace.idFromName("active-backup-slot")).fetch(
+      new Request("https://backup-dispatch-lock/active", { method: "GET" }),
+    );
+    const activePayload = await activeResponse.json();
+    assert.equal(slotPayload.dispatch, null);
+    assert.equal(activePayload.active_slot, null);
+    assert.equal(activePayload.last_completed_slot, "2026-12-07T03:30:00.000Z");
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("manual reconciliation refuses accepted and too-recent pending claims", async () => {
+  const slot = "2026-12-08T03:30:00Z";
+  const slotId = "2026-12-08T03:30:00.000Z";
+  const key = "backup-reconciliation-test-key-0123456789";
+  const originalNow = Date.now;
+  Date.now = () => Date.parse("2026-12-09T22:00:00.000Z");
+  try {
+    for (const dispatch of [
+      { status: "accepted", accepted_at: Date.parse("2026-12-08T21:00:00.000Z") },
+      { status: "pending", claimed_at: Date.parse("2026-12-09T21:50:00.000Z") },
+    ]) {
+      const namespace = durableNamespace(
+        slotId,
+        "2026-12-07T03:30:00.000Z",
+        { [slotId]: dispatch },
+      );
+      const reconciliationEnv = {
+        ...env,
+        GITHUB_DEFAULT_BRANCH: "main",
+        GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+        PRODUCTION_RECONCILIATION_KEY: key,
+        BACKUP_DISPATCH_LOCK: namespace,
+      };
+      const response = await worker.fetch(new Request("https://worker/__production/release-pending-backup-slot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-production-reconciliation-key": key },
+        body: JSON.stringify({
+          slot,
+          confirmation: "I_VERIFIED_NO_MATCHING_GITHUB_RUN_AND_NO_B2_MARKER",
+          operator_reason: "Verified GitHub history and B2 marker are both absent.",
+        }),
+      }), reconciliationEnv);
+      assert.equal(response.status, 409);
+      const unchanged = await namespace.get(namespace.idFromName(slotId)).fetch(
+        new Request("https://backup-dispatch-lock/status", { method: "GET" }),
+      );
+      const unchangedPayload = await unchanged.json();
+      assert.deepEqual(unchangedPayload.dispatch, dispatch);
+    }
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("manual reconciliation rejects missing secret and incorrect operator confirmation", async () => {
+  const slot = "2026-12-08T03:30:00Z";
+  const key = "backup-reconciliation-test-key-0123456789";
+  const baseEnv = {
+    ...env,
+    GITHUB_DEFAULT_BRANCH: "main",
+    GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+    BACKUP_DISPATCH_LOCK: durableNamespace(),
+  };
+  const request = (secret, confirmation) => worker.fetch(new Request("https://worker/__production/release-pending-backup-slot", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(secret ? { "x-production-reconciliation-key": secret } : {}),
+    },
+    body: JSON.stringify({
+      slot,
+      confirmation,
+      operator_reason: "Verified GitHub history and B2 marker are both absent.",
+    }),
+  }), { ...baseEnv, PRODUCTION_RECONCILIATION_KEY: key });
+
+  const missingSecret = await request(null, "I_VERIFIED_NO_MATCHING_GITHUB_RUN_AND_NO_B2_MARKER");
+  const wrongConfirmation = await request(key, "RELEASE_THE_LOCK");
+
+  assert.equal(missingSecret.status, 404);
+  assert.equal(wrongConfirmation.status, 400);
 });

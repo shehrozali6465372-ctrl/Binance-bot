@@ -131,6 +131,11 @@ class BackupWorkflowSafetyTests(unittest.TestCase):
         self.assertIn("type: boolean", workflow)
         self.assertIn("default: false", workflow)
         self.assertIn("BACKUP_RECOVERY_DISPATCH: ${{ inputs.recovery_run }}", workflow)
+        self.assertIn("BACKUP_RECOVERY_SLOT_UTC: ${{ inputs.recovery_slot_utc }}", workflow)
+        self.assertIn('BACKUP_RECOVERY_SLOT_REQUIRED: "true"', workflow)
+        hourly_workflow = Path(".github/workflows/hourly-database-backup.yml").read_text()
+        self.assertIn('BACKUP_RECOVERY_DISPATCH: "true"', hourly_workflow)
+        self.assertNotIn("BACKUP_RECOVERY_SLOT_REQUIRED", hourly_workflow)
 
     def test_backup_workflow_respects_explicit_enable_flag(self):
         workflow = Path(".github/workflows/daily-database-backup.yml").read_text()
@@ -341,7 +346,7 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "B2 hash metadata is invalid"):
                 run_backup(cfg, now=datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc))
 
-    def test_explicit_recovery_dispatch_bypasses_same_day_marker(self):
+    def test_explicit_recovery_dispatch_uses_original_slot_date_across_midnight(self):
         from types import SimpleNamespace
         from datetime import datetime, timezone
         from scripts.backup_postgres_to_b2 import run_backup
@@ -378,12 +383,26 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
                 }]))
             return SimpleNamespace(stdout='')
 
+        with patch.dict(os.environ, {
+            'BACKUP_RECOVERY_DISPATCH': 'true',
+            'BACKUP_RECOVERY_SLOT_REQUIRED': 'true',
+            'BACKUP_RECOVERY_SLOT_UTC': '',
+        }):
+            with self.assertRaisesRegex(ValueError, "requires the original UTC backup slot"):
+                run_backup(cfg, now=datetime(2026, 12, 9, 0, 15, tzinfo=timezone.utc))
+
         with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run), \
-             patch.dict(os.environ, {'BACKUP_RECOVERY_DISPATCH': 'true'}):
-            result = run_backup(cfg, now=datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc))
+             patch.dict(os.environ, {
+                 'BACKUP_RECOVERY_DISPATCH': 'true',
+                 'BACKUP_RECOVERY_SLOT_REQUIRED': 'true',
+                 'BACKUP_RECOVERY_SLOT_UTC': '2026-12-08T03:30:00Z',
+             }):
+            result = run_backup(cfg, now=datetime(2026, 12, 9, 0, 15, tzinfo=timezone.utc))
 
         self.assertTrue(result.uploaded)
-        self.assertEqual(result.filename, 'binance_publisher_production-20261208T220000Z.dump.age')
+        self.assertEqual(result.slot_date, '20261208')
+        self.assertTrue(any(command[0] == 'rclone' and command[1] == 'copyto' and command[-1].endswith('backup-complete-20261208.txt') for command in commands))
+        self.assertEqual(result.filename, 'binance_publisher_production-20261209T001500Z.dump.age')
         self.assertIn('pg_dump', [command[0] for command in commands])
         self.assertIn('age', [command[0] for command in commands])
         self.assertFalse(

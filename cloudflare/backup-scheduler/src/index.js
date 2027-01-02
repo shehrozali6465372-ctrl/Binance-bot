@@ -4,6 +4,9 @@ const EXPECTED_BACKUP_HOUR_UTC = 3;
 const EXPECTED_BACKUP_MINUTE_UTC = 30;
 const MAX_HISTORY_PAGES = 10;
 const MAX_GITHUB_REQUESTS_PER_INVOCATION = 20;
+const MAX_HOURLY_JOB_CHECKS = 8;
+const MAX_BACKUP_SLOT_CATCHUP_DAYS = 7;
+const MIN_PENDING_CLAIM_RECONCILIATION_AGE_MS = 30 * 60 * 1000;
 
 
 function githubFetchFailure(endpoint, error) {
@@ -166,10 +169,16 @@ async function backupRunCoverage(run, branch, window, now, base, token, fetchImp
   ) return "not_covered";
   const created = Date.parse(run.created_at);
   if (!Number.isFinite(created) || created < window.start.getTime() || created > now) return "not_covered";
+  const slotDayEnd = window.start.getTime() + 24 * 60 * 60 * 1000 - 1;
+  if (created > slotDayEnd) {
+    const recoverySlot = window.start.toISOString().replace(".000Z", "Z");
+    const expectedRecoveryTitle = "Encrypted PostgreSQL backup recovery [" + recoverySlot + "]";
+    if (run.event !== "workflow_dispatch" || run.display_title !== expectedRecoveryTitle) return "not_covered";
+  }
   if (["queued", "in_progress", "requested", "waiting", "pending"].includes(run.status)) {
     return "in_flight";
   }
-  if (run.status !== "completed" || run.conclusion !== "success") return "not_covered";
+  if (run.status !== "completed" || run.conclusion !== "success") return "observed";
   if (!Number.isSafeInteger(run.id) || run.id <= 0) {
     throw new Error("GitHub workflow run ID is invalid for backup job verification");
   }
@@ -184,7 +193,7 @@ async function backupRunCoverage(run, branch, window, now, base, token, fetchImp
   );
   return backupJobs.length === 1 && backupJobs[0].conclusion === "success"
     ? "covered"
-    : "not_covered";
+    : "observed";
 }
 
 function nextHistoryPage(response, expectedUrl, branch, createdRange) {
@@ -206,11 +215,134 @@ function nextHistoryPage(response, expectedUrl, branch, createdRange) {
   return next;
 }
 
+async function readDispatchStatus(lockNamespace, slot) {
+  const lock = lockNamespace.get(lockNamespace.idFromName(slot));
+  const response = await lock.fetch(new Request("https://backup-dispatch-lock/status", { method: "GET" }));
+  if (!response.ok) throw new Error("Could not inspect durable backup dispatch status");
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error("Durable backup dispatch status is malformed");
+  }
+  if (!payload || !Object.hasOwn(payload, "dispatch")) {
+    throw new Error("Durable backup dispatch status is invalid");
+  }
+  const dispatch = payload.dispatch;
+  if (dispatch !== null) {
+    const timestamp = dispatch?.status === "pending" ? dispatch.claimed_at
+      : dispatch?.status === "accepted" ? dispatch.accepted_at
+        : dispatch?.status === "observed" ? dispatch.observed_at : null;
+    if (!Number.isSafeInteger(timestamp)) {
+      throw new Error("Durable backup dispatch status is invalid");
+    }
+  }
+  return dispatch;
+}
+
+async function findHourlyBackupCoverage({ workflowId, base, branch, slotStart, now, token, fetchImpl }) {
+  if (workflowId === "0") return { covered: false, inFlight: false };
+  const dayStart = new Date(Date.UTC(
+    slotStart.getUTCFullYear(),
+    slotStart.getUTCMonth(),
+    slotStart.getUTCDate(),
+  ));
+  const dayEnd = dayStart.getTime() + 24 * 60 * 60 * 1000 - 1;
+  const historyEnd = Math.min(now, dayEnd);
+  const createdRange = dayStart.toISOString() + ".." + new Date(historyEnd).toISOString();
+  const runsUrl = new URL(base + "/actions/workflows/" + encodeURIComponent(workflowId) + "/runs");
+  runsUrl.searchParams.set("branch", branch);
+  runsUrl.searchParams.set("created", createdRange);
+  runsUrl.searchParams.set("per_page", "100");
+
+  let pageUrl = runsUrl;
+  let observedRunCount = 0;
+  let expectedTotalCount = null;
+  let inFlight = false;
+  let successfulJobChecks = 0;
+  const observedRunIds = new Set();
+  for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
+    const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
+    const history = await historyResponse.json();
+    if (
+      !Array.isArray(history?.workflow_runs) ||
+      !Number.isSafeInteger(history?.total_count) ||
+      history.total_count < 0
+    ) {
+      throw new Error("GitHub hourly workflow run history response is invalid");
+    }
+    if (expectedTotalCount === null) expectedTotalCount = history.total_count;
+    else if (history.total_count !== expectedTotalCount) {
+      throw new Error("GitHub hourly workflow run history changed during pagination");
+    }
+    if (history.workflow_runs.some((run) =>
+      !Number.isSafeInteger(run?.id) ||
+      run.id <= 0 ||
+      typeof run?.head_branch !== "string" ||
+      run.head_branch.trim() === "" ||
+      typeof run?.created_at !== "string" ||
+      !Number.isFinite(Date.parse(run.created_at))
+    )) {
+      throw new Error("GitHub hourly workflow run history contains an invalid run record");
+    }
+    for (const run of history.workflow_runs) {
+      if (observedRunIds.has(run.id)) {
+        throw new Error("GitHub hourly workflow run history contains duplicate run IDs");
+      }
+      observedRunIds.add(run.id);
+    }
+    if (history.total_count > MAX_HISTORY_PAGES * 100) {
+      throw new Error("GitHub hourly workflow run history exceeds the 1,000-result API limit");
+    }
+    observedRunCount += history.workflow_runs.length;
+    if (observedRunCount > history.total_count) {
+      throw new Error("GitHub hourly workflow run history response is inconsistent");
+    }
+    for (const run of history.workflow_runs) {
+      if (
+        run?.head_branch === branch &&
+        ["schedule", "workflow_dispatch"].includes(run?.event) &&
+        run.status === "completed" &&
+        run.conclusion === "success"
+      ) {
+        successfulJobChecks += 1;
+        if (successfulJobChecks > MAX_HOURLY_JOB_CHECKS) {
+          throw new Error("GitHub hourly backup verification exceeded the safe job-check budget");
+        }
+      }
+      const coverage = await backupRunCoverage(
+        run,
+        branch,
+        { start: dayStart },
+        historyEnd,
+        base,
+        token,
+        fetchImpl,
+      );
+      if (coverage === "covered") return { covered: true, inFlight };
+      if (coverage === "in_flight") inFlight = true;
+    }
+    const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
+    if (!next) {
+      if (observedRunCount !== expectedTotalCount) {
+        throw new Error("GitHub hourly workflow run history pagination is incomplete");
+      }
+      break;
+    }
+    if (page === MAX_HISTORY_PAGES) {
+      throw new Error("GitHub hourly workflow run history exceeded the safe pagination limit");
+    }
+    pageUrl = next;
+  }
+  return { covered: false, inFlight };
+}
+
 export async function runBackupFallback({ env, scheduledTime, now = Date.now(), fetchImpl = fetch }) {
   const token = requiredEnv(env, "GITHUB_TOKEN");
   const owner = requiredEnv(env, "GITHUB_OWNER");
   const repo = requiredEnv(env, "GITHUB_REPO");
   const workflowId = requiredEnv(env, "GITHUB_BACKUP_WORKFLOW_ID");
+  const hourlyWorkflowId = requiredEnv(env, "GITHUB_HOURLY_BACKUP_WORKFLOW_ID");
   const branch = requiredEnv(env, "GITHUB_DEFAULT_BRANCH");
   const currentTime = typeof now === "number" ? now : new Date(now).getTime();
   if (!Number.isFinite(currentTime)) throw new Error("now must be a valid timestamp");
@@ -281,9 +413,58 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   } else {
     const today = expectedBackupWindowForDate(currentTime);
     const previous = previousBackupWindow(today);
-    const candidate = currentTime >= today.graceDeadline.getTime()
-      ? today
-      : currentTime < today.start.getTime() && previous.graceDeadline.getTime() <= currentTime ? previous : null;
+    const lastCompleted = activeState.last_completed_slot;
+    if (lastCompleted !== null && (
+      typeof lastCompleted !== "string" || !Number.isFinite(Date.parse(lastCompleted))
+    )) {
+      throw new Error("Durable last-completed backup slot is invalid");
+    }
+    let candidate = null;
+    if (previous.graceDeadline.getTime() <= currentTime) {
+      if (typeof lastCompleted === "string" && lastCompleted < previous.start.toISOString()) {
+        const lastCompletedTime = Date.parse(lastCompleted);
+        const backlogDays = Math.floor((previous.start.getTime() - lastCompletedTime) / (24 * 60 * 60 * 1000));
+        if (backlogDays > MAX_BACKUP_SLOT_CATCHUP_DAYS) {
+          throw new Error("Durable backup slot backlog exceeds the safe catch-up window");
+        }
+        for (let offset = 1; offset <= backlogDays; offset += 1) {
+          const overdue = expectedBackupWindowForDate(lastCompletedTime + offset * 24 * 60 * 60 * 1000);
+          if (overdue.graceDeadline.getTime() > currentTime) break;
+          const dispatch = await readDispatchStatus(lockNamespace, overdue.start.toISOString());
+          if (dispatch?.status !== "observed") {
+            candidate = overdue;
+            break;
+          }
+        }
+      } else if (lastCompleted === null) {
+        for (let daysAgo = MAX_BACKUP_SLOT_CATCHUP_DAYS; daysAgo >= 1; daysAgo -= 1) {
+          const overdue = expectedBackupWindowForDate(today.start.getTime() - daysAgo * 24 * 60 * 60 * 1000);
+          if (overdue.graceDeadline.getTime() > currentTime) continue;
+          const dispatch = await readDispatchStatus(lockNamespace, overdue.start.toISOString());
+          if (dispatch?.status !== "observed") {
+            candidate = overdue;
+            break;
+          }
+        }
+      } else if (lastCompleted === today.start.toISOString()) {
+        for (let daysAgo = MAX_BACKUP_SLOT_CATCHUP_DAYS; daysAgo >= 1; daysAgo -= 1) {
+          const overdue = expectedBackupWindowForDate(today.start.getTime() - daysAgo * 24 * 60 * 60 * 1000);
+          if (overdue.graceDeadline.getTime() > currentTime) continue;
+          const dispatch = await readDispatchStatus(lockNamespace, overdue.start.toISOString());
+          if (dispatch?.status !== "observed") {
+            candidate = overdue;
+            break;
+          }
+        }
+      } else if (lastCompleted !== previous.start.toISOString()) {
+        const previousDispatch = await readDispatchStatus(lockNamespace, previous.start.toISOString());
+        if (previousDispatch?.status !== "observed") candidate = previous;
+      }
+    }
+    if (!candidate && currentTime >= today.graceDeadline.getTime() && lastCompleted !== today.start.toISOString()) {
+      const todayDispatch = await readDispatchStatus(lockNamespace, today.start.toISOString());
+      if (todayDispatch?.status !== "observed") candidate = today;
+    }
     if (!candidate) {
       return { action: "not_due", expected_backup_at: today.start.toISOString(), grace_deadline: today.graceDeadline.toISOString() };
     }
@@ -321,9 +502,37 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   runsUrl.searchParams.set("created", createdRange);
   runsUrl.searchParams.set("per_page", "100");
 
+  const hourlyCoverage = await findHourlyBackupCoverage({
+    workflowId: hourlyWorkflowId,
+    base,
+    branch,
+    slotStart: window.start,
+    now: currentTime,
+    token,
+    fetchImpl: budgetedFetch,
+  });
+  if (hourlyCoverage.covered) {
+    const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
+    const completedDispatch = await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
+    if (!completedDispatch.ok) throw new Error("Could not record verified hourly backup coverage");
+    const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slot: window.start.toISOString() }),
+    }));
+    if (!completed.ok) throw new Error("Could not complete active slot after verified hourly backup");
+    return {
+      action: "already_started",
+      expected_backup_at: window.start.toISOString(),
+      coverage_source: "hourly",
+    };
+  }
+
+
   let pageUrl = runsUrl;
   let observedRunCount = 0;
   let inFlightBackupObserved = false;
+  let completedBackupRunObserved = false;
   const observedRunIds = new Set();
   for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
     const historyResponse = await githubRequest(pageUrl, token, budgetedFetch);
@@ -372,6 +581,7 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
         return { action: "already_started", expected_backup_at: window.start.toISOString() };
       }
       if (coverage === "in_flight") inFlightBackupObserved = true;
+      if (coverage === "observed") completedBackupRunObserved = true;
     }
     const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
     if (!next) {
@@ -390,11 +600,41 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   if (inFlightBackupObserved) {
     return { action: "run_pending", expected_backup_at: window.start.toISOString() };
   }
+  if (hourlyCoverage.inFlight) {
+    return {
+      action: "run_pending",
+      expected_backup_at: window.start.toISOString(),
+      coverage_source: "hourly",
+    };
+  }
+  if (completedBackupRunObserved) {
+    return { action: "run_observed", expected_backup_at: window.start.toISOString() };
+  }
 
   const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
   const claim = await lock.fetch(new Request("https://backup-dispatch-lock/claim", { method: "POST" }));
   if (claim.status === 409) {
-    return { action: "dispatch_pending", expected_backup_at: window.start.toISOString() };
+    const dispatch = await readDispatchStatus(lockNamespace, window.start.toISOString());
+    if (!dispatch) throw new Error("Existing durable backup dispatch claim is missing");
+    if (dispatch.status === "observed") {
+      const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slot: window.start.toISOString() }),
+      }));
+      if (!completed.ok) throw new Error("Could not complete slot with an already observed dispatch claim");
+      return {
+        action: "already_started",
+        expected_backup_at: window.start.toISOString(),
+        coverage_source: "observed_lock",
+      };
+    }
+    const timestamp = dispatch.status === "pending" ? dispatch.claimed_at : dispatch.accepted_at;
+    return {
+      action: "dispatch_pending",
+      expected_backup_at: window.start.toISOString(),
+      dispatch_status: { status: dispatch.status, timestamp },
+    };
   }
   if (!claim.ok) throw new Error("Could not durably claim backup dispatch slot");
 
@@ -466,6 +706,9 @@ export class BackupDispatchLock {
         last_completed_slot: await this.state.storage.get("last_completed_slot") || null,
       });
     }
+    if (path === "/status" && request.method === "GET") {
+      return Response.json({ dispatch: await this.state.storage.get("dispatch") || null });
+    }
     if (path === "/activate" && request.method === "POST") {
       const payload = await request.json();
       if (typeof payload?.slot !== "string" || !Number.isFinite(Date.parse(payload.slot))) {
@@ -489,9 +732,25 @@ export class BackupDispatchLock {
       await this.state.storage.transaction(async (txn) => {
         const active = await txn.get("active_slot");
         if (active === payload.slot) await txn.delete("active_slot");
-        await txn.put("last_completed_slot", payload.slot);
+        const lastCompleted = await txn.get("last_completed_slot");
+        if (typeof lastCompleted !== "string" || payload.slot > lastCompleted) {
+          await txn.put("last_completed_slot", payload.slot);
+        }
       });
       return new Response(null, { status: 204 });
+    }
+    if (path === "/deactivate" && request.method === "POST") {
+      const payload = await request.json();
+      if (typeof payload?.slot !== "string" || !Number.isFinite(Date.parse(payload.slot))) {
+        return new Response("Invalid slot", { status: 400 });
+      }
+      const deactivated = await this.state.storage.transaction(async (txn) => {
+        const active = await txn.get("active_slot");
+        if (active !== payload.slot) return false;
+        await txn.delete("active_slot");
+        return true;
+      });
+      return new Response(null, { status: deactivated ? 204 : 409 });
     }
     if (path === "/complete" && request.method === "POST") {
       await this.state.storage.put("dispatch", { status: "observed", observed_at: Date.now() });
@@ -612,6 +871,8 @@ export default {
           action: result.action,
           expected_backup_at: result.expected_backup_at ?? null,
           grace_deadline: result.grace_deadline ?? null,
+          ...(result.dispatch_status ? { dispatch_status: result.dispatch_status } : {}),
+          ...(result.coverage_source ? { coverage_source: result.coverage_source } : {}),
         }));
       } catch (error) {
         console.error(JSON.stringify(safeSchedulerFailureRecord(event, error)));
@@ -623,7 +884,100 @@ export default {
     const expectedKey = env?.STAGING_PROBE_KEY;
     const suppliedKey = request.headers.get("x-staging-probe-key");
     const pathname = new URL(request.url).pathname;
-    const productionProbePaths = ["/__production/github-auth", "/__production/github-repo-access", "/__production/github-actions-write-probe"];
+    if (pathname === "/__production/release-pending-backup-slot") {
+      const expectedKey = env?.PRODUCTION_RECONCILIATION_KEY;
+      const suppliedKey = request.headers.get("x-production-reconciliation-key");
+      if (
+        request.method !== "POST" ||
+        env?.GITHUB_DEFAULT_BRANCH !== "main" ||
+        env?.GITHUB_BACKUP_WORKFLOW_ID === "0" ||
+        typeof expectedKey !== "string" ||
+        new TextEncoder().encode(expectedKey).length < 32 ||
+        !(await constantTimeSecretMatch(expectedKey, suppliedKey))
+      ) {
+        return new Response("Not found", { status: 404 });
+      }
+      let payload;
+      try {
+        payload = await request.json();
+      } catch {
+        return Response.json({ ok: false, reason: "invalid_reconciliation_request" }, { status: 400 });
+      }
+      if (
+        typeof payload?.slot !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T03:30:00Z$/.test(payload.slot) ||
+        payload.confirmation !== "I_VERIFIED_NO_MATCHING_GITHUB_RUN_AND_NO_B2_MARKER" ||
+        typeof payload.operator_reason !== "string" ||
+        payload.operator_reason.trim().length < 10 ||
+        payload.operator_reason.length > 500 ||
+        /[\u0000-\u001F\u007F]/.test(payload.operator_reason)
+      ) {
+        return Response.json({ ok: false, reason: "invalid_operator_confirmation" }, { status: 400 });
+      }
+      const now = Date.now();
+      const slotDate = new Date(payload.slot);
+      if (
+        !Number.isFinite(slotDate.getTime()) ||
+        slotDate.toISOString().replace(".000Z", "Z") !== payload.slot ||
+        slotDate.getTime() + FALLBACK_GRACE_MS > now ||
+        now - slotDate.getTime() > MAX_BACKUP_SLOT_CATCHUP_DAYS * 24 * 60 * 60 * 1000 + FALLBACK_GRACE_MS
+      ) {
+        return Response.json({ ok: false, reason: "slot_outside_manual_reconciliation_window" }, { status: 409 });
+      }
+      const namespace = env?.BACKUP_DISPATCH_LOCK;
+      if (!namespace || typeof namespace.idFromName !== "function" || typeof namespace.get !== "function") {
+        return Response.json({ ok: false, reason: "durable_binding_unavailable" }, { status: 503 });
+      }
+      const slotId = slotDate.toISOString();
+      let dispatch;
+      try {
+        dispatch = await readDispatchStatus(namespace, slotId);
+      } catch {
+        return Response.json({ ok: false, reason: "dispatch_status_unavailable" }, { status: 503 });
+      }
+      if (!dispatch || dispatch.status !== "pending") {
+        return Response.json({ ok: false, reason: "claim_is_not_pending" }, { status: 409 });
+      }
+      const claimAge = now - dispatch.claimed_at;
+      if (claimAge < MIN_PENDING_CLAIM_RECONCILIATION_AGE_MS) {
+        return Response.json({ ok: false, reason: "pending_claim_too_recent" }, { status: 409 });
+      }
+      const activeCoordinator = namespace.get(namespace.idFromName("active-backup-slot"));
+      const activeResponse = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/active", { method: "GET" }));
+      if (!activeResponse.ok) {
+        return Response.json({ ok: false, reason: "active_slot_status_unavailable" }, { status: 503 });
+      }
+      const activeState = await activeResponse.json();
+      if (activeState?.active_slot !== slotId || activeState?.last_completed_slot === slotId) {
+        return Response.json({ ok: false, reason: "slot_is_not_the_active_pending_slot" }, { status: 409 });
+      }
+      const lock = namespace.get(namespace.idFromName(slotId));
+      const released = await lock.fetch(new Request("https://backup-dispatch-lock/release", { method: "POST" }));
+      if (released.status !== 204) {
+        return Response.json({ ok: false, reason: "pending_claim_release_rejected" }, { status: 409 });
+      }
+      const deactivated = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/deactivate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slot: slotId }),
+      }));
+      if (deactivated.status !== 204) {
+        return Response.json({ ok: false, reason: "active_slot_deactivation_failed", claim_released: true }, { status: 503 });
+      }
+      console.warn(JSON.stringify({
+        event: "backup_dispatch_claim_manually_released",
+        slot: payload.slot,
+        claim_age_ms: claimAge,
+        operator_reason_length: payload.operator_reason.trim().length,
+      }));
+      return Response.json({ ok: true, released: true, slot: payload.slot, claim_age_ms: claimAge });
+    }
+    const productionProbePaths = [
+      "/__production/github-auth",
+      "/__production/github-repo-access",
+      "/__production/github-actions-write-probe",
+      "/__production/backup-slot-status",
+    ];
     if (productionProbePaths.includes(pathname)) {
       const expectedKey = env?.PRODUCTION_PROBE_KEY;
       const suppliedKey = request.headers.get("x-production-probe-key");
@@ -635,6 +989,54 @@ export default {
         !(await constantTimeSecretMatch(expectedKey, suppliedKey))
       ) {
         return new Response("Not found", { status: 404 });
+      }
+
+      if (pathname === "/__production/backup-slot-status") {
+        try {
+          const payload = await request.json();
+          if (
+            typeof payload?.slot !== "string" ||
+            !/^\d{4}-\d{2}-\d{2}T03:30:00Z$/.test(payload.slot)
+          ) {
+            return Response.json({ ok: false, reason: "invalid_backup_slot" }, { status: 400 });
+          }
+          const slotDate = new Date(payload.slot);
+          if (
+            !Number.isFinite(slotDate.getTime()) ||
+            slotDate.toISOString().replace(".000Z", "Z") !== payload.slot ||
+            slotDate.getTime() > Date.now()
+          ) {
+            return Response.json({ ok: false, reason: "invalid_backup_slot" }, { status: 400 });
+          }
+          const namespace = env?.BACKUP_DISPATCH_LOCK;
+          if (!namespace || typeof namespace.idFromName !== "function" || typeof namespace.get !== "function") {
+            return Response.json({ ok: false, reason: "durable_binding_unavailable" }, { status: 503 });
+          }
+          const slotId = slotDate.toISOString();
+          const dispatch = await readDispatchStatus(namespace, slotId);
+          const activeCoordinator = namespace.get(namespace.idFromName("active-backup-slot"));
+          const activeResponse = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/active", { method: "GET" }));
+          if (!activeResponse.ok) {
+            return Response.json({ ok: false, reason: "active_slot_status_unavailable" }, { status: 503 });
+          }
+          const activeState = await activeResponse.json();
+          if (
+            !activeState ||
+            !(activeState.active_slot === null || typeof activeState.active_slot === "string") ||
+            !(activeState.last_completed_slot === null || typeof activeState.last_completed_slot === "string")
+          ) {
+            return Response.json({ ok: false, reason: "active_slot_status_invalid" }, { status: 503 });
+          }
+          return Response.json({
+            ok: true,
+            slot: payload.slot,
+            dispatch,
+            active_slot: activeState.active_slot,
+            last_completed_slot: activeState.last_completed_slot,
+          });
+        } catch {
+          return Response.json({ ok: false, reason: "backup_slot_status_unavailable" }, { status: 503 });
+        }
       }
 
       const token = env?.GITHUB_TOKEN;
