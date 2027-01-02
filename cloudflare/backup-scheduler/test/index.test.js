@@ -2071,4 +2071,3 @@ test("multi-day catch-up processes the oldest uncompleted UTC slot first", async
   assert.equal(result.expected_backup_at, "2026-12-09T03:30:00.000Z");
   assert.equal(dispatches, 1);
 });
-
