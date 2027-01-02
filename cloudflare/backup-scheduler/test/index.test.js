@@ -2171,4 +2171,3 @@ test("a newer completed slot does not hide an older gap in the seven-day catch-u
   assert.equal(result.expected_backup_at, "2026-12-07T03:30:00.000Z");
   assert.equal(dispatches, 1);
 });
-
