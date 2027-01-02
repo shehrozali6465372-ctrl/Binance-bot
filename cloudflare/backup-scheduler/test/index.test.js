@@ -9,6 +9,7 @@ const env = {
   GITHUB_OWNER: "owner",
   GITHUB_REPO: "repo",
   GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+  GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
   GITHUB_DEFAULT_BRANCH: "main",
   BACKUP_DISPATCH_LOCK: {
     idFromName: (name) => name,
