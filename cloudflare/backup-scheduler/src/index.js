@@ -859,7 +859,6 @@ export default {
           grace_deadline: result.grace_deadline ?? null,
           ...(result.dispatch_status ? { dispatch_status: result.dispatch_status } : {}),
           ...(result.coverage_source ? { coverage_source: result.coverage_source } : {}),
-          ...(result.coverage_source ? { coverage_source: result.coverage_source } : {}),
         }));
       } catch (error) {
         console.error(JSON.stringify(safeSchedulerFailureRecord(event, error)));
@@ -871,7 +870,12 @@ export default {
     const expectedKey = env?.STAGING_PROBE_KEY;
     const suppliedKey = request.headers.get("x-staging-probe-key");
     const pathname = new URL(request.url).pathname;
-    const productionProbePaths = ["/__production/github-auth", "/__production/github-repo-access", "/__production/github-actions-write-probe"];
+    const productionProbePaths = [
+      "/__production/github-auth",
+      "/__production/github-repo-access",
+      "/__production/github-actions-write-probe",
+      "/__production/backup-slot-status",
+    ];
     if (productionProbePaths.includes(pathname)) {
       const expectedKey = env?.PRODUCTION_PROBE_KEY;
       const suppliedKey = request.headers.get("x-production-probe-key");
@@ -883,6 +887,54 @@ export default {
         !(await constantTimeSecretMatch(expectedKey, suppliedKey))
       ) {
         return new Response("Not found", { status: 404 });
+      }
+
+      if (pathname === "/__production/backup-slot-status") {
+        try {
+          const payload = await request.json();
+          if (
+            typeof payload?.slot !== "string" ||
+            !/^\\d{4}-\\d{2}-\\d{2}T03:30:00Z$/.test(payload.slot)
+          ) {
+            return Response.json({ ok: false, reason: "invalid_backup_slot" }, { status: 400 });
+          }
+          const slotDate = new Date(payload.slot);
+          if (
+            !Number.isFinite(slotDate.getTime()) ||
+            slotDate.toISOString().replace(".000Z", "Z") !== payload.slot ||
+            slotDate.getTime() > Date.now()
+          ) {
+            return Response.json({ ok: false, reason: "invalid_backup_slot" }, { status: 400 });
+          }
+          const namespace = env?.BACKUP_DISPATCH_LOCK;
+          if (!namespace || typeof namespace.idFromName !== "function" || typeof namespace.get !== "function") {
+            return Response.json({ ok: false, reason: "durable_binding_unavailable" }, { status: 503 });
+          }
+          const slotId = slotDate.toISOString();
+          const dispatch = await readDispatchStatus(namespace, slotId);
+          const activeCoordinator = namespace.get(namespace.idFromName("active-backup-slot"));
+          const activeResponse = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/active", { method: "GET" }));
+          if (!activeResponse.ok) {
+            return Response.json({ ok: false, reason: "active_slot_status_unavailable" }, { status: 503 });
+          }
+          const activeState = await activeResponse.json();
+          if (
+            !activeState ||
+            !(activeState.active_slot === null || typeof activeState.active_slot === "string") ||
+            !(activeState.last_completed_slot === null || typeof activeState.last_completed_slot === "string")
+          ) {
+            return Response.json({ ok: false, reason: "active_slot_status_invalid" }, { status: 503 });
+          }
+          return Response.json({
+            ok: true,
+            slot: payload.slot,
+            dispatch,
+            active_slot: activeState.active_slot,
+            last_completed_slot: activeState.last_completed_slot,
+          });
+        } catch {
+          return Response.json({ ok: false, reason: "backup_slot_status_unavailable" }, { status: 503 });
+        }
       }
 
       const token = env?.GITHUB_TOKEN;
