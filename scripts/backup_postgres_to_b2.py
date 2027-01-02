@@ -431,9 +431,21 @@ def build_backup_filename(now: datetime | None = None) -> str:
 def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunResult:
     validate_config(cfg)
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    slot_date = current.strftime("%Y%m%d")
-    marker_name = f"backup-complete-{slot_date}.txt"
     recovery_dispatch = os.environ.get("BACKUP_RECOVERY_DISPATCH", "false").strip().lower() == "true"
+    if recovery_dispatch:
+        recovery_slot_utc = os.environ.get("BACKUP_RECOVERY_SLOT_UTC", "").strip()
+        if not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}T03:30:00Z", recovery_slot_utc):
+            raise ValueError("recovery dispatch requires an exact UTC 03:30 backup slot")
+        try:
+            recovery_slot = datetime.strptime(recovery_slot_utc, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except ValueError as exc:
+            raise ValueError("recovery dispatch slot is not a valid UTC date") from exc
+        if recovery_slot.strftime("%Y-%m-%dT%H:%M:%SZ") != recovery_slot_utc or recovery_slot > current:
+            raise ValueError("recovery dispatch slot is invalid or in the future")
+        slot_date = recovery_slot.strftime("%Y%m%d")
+    else:
+        slot_date = current.strftime("%Y%m%d")
+    marker_name = f"backup-complete-{slot_date}.txt"
     rclone_env = _base_command_env()
     rclone_env.update({
         "RCLONE_CONFIG_B2_TYPE": "b2",
