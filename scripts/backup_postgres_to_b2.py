@@ -85,11 +85,11 @@ def validate_config(cfg: BackupConfig) -> None:
         raise ValueError("host does not match BACKUP_EXPECTED_HOST")
     if unquote(parsed.username or "") != cfg.expected_role or cfg.expected_role != "binance_backup_reader":
         raise ValueError("role must be the dedicated binance_backup_reader")
-    query = parse_qs(parsed.query)
-    if query.get("sslmode", [""])[0] != "verify-full":
-        raise ValueError("BACKUP_POSTGRES_DSN must enforce sslmode=verify-full")
-    if query.get("channel_binding", [""])[0] != "require":
-        raise ValueError("BACKUP_POSTGRES_DSN must enforce channel_binding=require")
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if query.get("sslmode", []) != ["verify-full"]:
+        raise ValueError("BACKUP_POSTGRES_DSN must specify sslmode=verify-full exactly once")
+    if query.get("channel_binding", []) != ["require"]:
+        raise ValueError("BACKUP_POSTGRES_DSN must specify channel_binding=require exactly once")
     if not cfg.bucket or not isinstance(cfg.prefix, str) or not re.fullmatch(
         r"[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*)*",
         cfg.prefix,

@@ -40,6 +40,15 @@ class DisposableTargetValidationTests(unittest.TestCase):
             with self.subTest(dsn=dsn), self.assertRaises(ValueError):
                 validate_target_config(self.config(dsn=dsn))
 
+    def test_rejects_duplicate_tls_security_parameters(self):
+        base = self.config()["dsn"].split("?")[0]
+        for query in (
+            "sslmode=verify-full&sslmode=disable&channel_binding=require",
+            "sslmode=verify-full&channel_binding=require&channel_binding=disable",
+        ):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                validate_target_config(self.config(dsn=base + "?" + query))
+
     def test_workflow_is_manual_read_only_and_does_not_restore_or_download(self):
         workflow = Path('.github/workflows/disposable-db-connection-acceptance.yml').read_text()
         self.assertIn('workflow_dispatch:', workflow)
