@@ -2171,3 +2171,60 @@ test("a newer completed slot does not hide an older gap in the seven-day catch-u
   assert.equal(result.expected_backup_at, "2026-12-07T03:30:00.000Z");
   assert.equal(dispatches, 1);
 });
+
+test("authenticated production backup-slot status endpoint is read-only", async () => {
+  const slot = "2026-12-08T03:30:00Z";
+  const slotId = "2026-12-08T03:30:00.000Z";
+  const key = "production-status-test-key-012345678901";
+  const statusEnv = {
+    ...env,
+    GITHUB_DEFAULT_BRANCH: "main",
+    GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+    PRODUCTION_PROBE_KEY: key,
+    BACKUP_DISPATCH_LOCK: durableNamespace(
+      slotId,
+      null,
+      { [slotId]: { status: "pending", claimed_at: 1798900000000 } },
+    ),
+  };
+
+  const response = await worker.fetch(new Request("https://worker/__production/backup-slot-status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-production-probe-key": key },
+    body: JSON.stringify({ slot }),
+  }), statusEnv);
+  const payload = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.slot, slot);
+  assert.equal(payload.dispatch.status, "pending");
+  assert.equal(payload.dispatch.claimed_at, 1798900000000);
+  assert.equal(payload.active_slot, slotId);
+  assert.equal(payload.last_completed_slot, null);
+});
+
+test("production backup-slot status endpoint rejects missing authentication and invalid slots", async () => {
+  const key = "production-status-test-key-012345678901";
+  const statusEnv = {
+    ...env,
+    GITHUB_DEFAULT_BRANCH: "main",
+    GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+    PRODUCTION_PROBE_KEY: key,
+    BACKUP_DISPATCH_LOCK: durableNamespace(),
+  };
+  const unauthenticated = await worker.fetch(new Request("https://worker/__production/backup-slot-status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slot: "2026-12-08T03:30:00Z" }),
+  }), statusEnv);
+  const invalid = await worker.fetch(new Request("https://worker/__production/backup-slot-status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-production-probe-key": key },
+    body: JSON.stringify({ slot: "2026-12-08T04:30:00Z" }),
+  }), statusEnv);
+
+  assert.equal(unauthenticated.status, 404);
+  assert.equal(invalid.status, 400);
+});
+
