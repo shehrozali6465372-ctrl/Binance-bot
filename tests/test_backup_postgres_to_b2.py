@@ -391,7 +391,7 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "requires the original UTC backup slot"):
                 run_backup(cfg, now=datetime(2026, 12, 9, 0, 15, tzinfo=timezone.utc))
 
-        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run), \\
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run), \
              patch.dict(os.environ, {
                  'BACKUP_RECOVERY_DISPATCH': 'true',
                  'BACKUP_RECOVERY_SLOT_REQUIRED': 'true',
