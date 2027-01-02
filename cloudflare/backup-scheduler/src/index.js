@@ -4,6 +4,7 @@ const EXPECTED_BACKUP_HOUR_UTC = 3;
 const EXPECTED_BACKUP_MINUTE_UTC = 30;
 const MAX_HISTORY_PAGES = 10;
 const MAX_GITHUB_REQUESTS_PER_INVOCATION = 20;
+const MAX_HOURLY_JOB_CHECKS = 8;
 
 
 function githubFetchFailure(endpoint, error) {
@@ -166,6 +167,12 @@ async function backupRunCoverage(run, branch, window, now, base, token, fetchImp
   ) return "not_covered";
   const created = Date.parse(run.created_at);
   if (!Number.isFinite(created) || created < window.start.getTime() || created > now) return "not_covered";
+  const slotDayEnd = window.start.getTime() + 24 * 60 * 60 * 1000 - 1;
+  if (created > slotDayEnd) {
+    const recoverySlot = window.start.toISOString().replace(".000Z", "Z");
+    const expectedRecoveryTitle = "Encrypted PostgreSQL backup recovery [" + recoverySlot + "]";
+    if (run.event !== "workflow_dispatch" || run.display_title !== expectedRecoveryTitle) return "not_covered";
+  }
   if (["queued", "in_progress", "requested", "waiting", "pending"].includes(run.status)) {
     return "in_flight";
   }
@@ -206,11 +213,135 @@ function nextHistoryPage(response, expectedUrl, branch, createdRange) {
   return next;
 }
 
+async function findHourlyBackupCoverage({ workflowId, base, branch, slotStart, now, token, fetchImpl }) {
+  if (workflowId === "0") return { covered: false, inFlight: false };
+  const dayStart = new Date(Date.UTC(
+    slotStart.getUTCFullYear(),
+    slotStart.getUTCMonth(),
+    slotStart.getUTCDate(),
+  ));
+  const dayEnd = dayStart.getTime() + 24 * 60 * 60 * 1000 - 1;
+  const historyEnd = Math.min(now, dayEnd);
+  const createdRange = dayStart.toISOString() + ".." + new Date(historyEnd).toISOString();
+  const runsUrl = new URL(base + "/actions/workflows/" + encodeURIComponent(workflowId) + "/runs");
+  runsUrl.searchParams.set("branch", branch);
+  runsUrl.searchParams.set("created", createdRange);
+  runsUrl.searchParams.set("per_page", "100");
+
+  const hourlyCoverage = await findHourlyBackupCoverage({
+    workflowId: hourlyWorkflowId,
+    base,
+    branch,
+    slotStart: window.start,
+    now: currentTime,
+    token,
+    fetchImpl: budgetedFetch,
+  });
+  if (hourlyCoverage.covered) {
+    const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
+    const completedDispatch = await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
+    if (!completedDispatch.ok) throw new Error("Could not record verified hourly backup coverage");
+    const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slot: window.start.toISOString() }),
+    }));
+    if (!completed.ok) throw new Error("Could not complete active slot after verified hourly backup");
+    return {
+      action: "already_started",
+      expected_backup_at: window.start.toISOString(),
+      coverage_source: "hourly",
+    };
+  }
+
+  let pageUrl = runsUrl;
+  let observedRunCount = 0;
+  let expectedTotalCount = null;
+  let inFlight = false;
+  let successfulJobChecks = 0;
+  const observedRunIds = new Set();
+  for (let page = 1; page <= MAX_HISTORY_PAGES; page += 1) {
+    const historyResponse = await githubRequest(pageUrl, token, fetchImpl);
+    const history = await historyResponse.json();
+    if (
+      !Array.isArray(history?.workflow_runs) ||
+      !Number.isSafeInteger(history?.total_count) ||
+      history.total_count < 0
+    ) {
+      throw new Error("GitHub hourly workflow run history response is invalid");
+    }
+    if (expectedTotalCount === null) expectedTotalCount = history.total_count;
+    else if (history.total_count !== expectedTotalCount) {
+      throw new Error("GitHub hourly workflow run history changed during pagination");
+    }
+    if (history.workflow_runs.some((run) =>
+      !Number.isSafeInteger(run?.id) ||
+      run.id <= 0 ||
+      typeof run?.head_branch !== "string" ||
+      run.head_branch.trim() === "" ||
+      typeof run?.created_at !== "string" ||
+      !Number.isFinite(Date.parse(run.created_at))
+    )) {
+      throw new Error("GitHub hourly workflow run history contains an invalid run record");
+    }
+    for (const run of history.workflow_runs) {
+      if (observedRunIds.has(run.id)) {
+        throw new Error("GitHub hourly workflow run history contains duplicate run IDs");
+      }
+      observedRunIds.add(run.id);
+    }
+    if (history.total_count > MAX_HISTORY_PAGES * 100) {
+      throw new Error("GitHub hourly workflow run history exceeds the 1,000-result API limit");
+    }
+    observedRunCount += history.workflow_runs.length;
+    if (observedRunCount > history.total_count) {
+      throw new Error("GitHub hourly workflow run history response is inconsistent");
+    }
+    for (const run of history.workflow_runs) {
+      if (
+        run?.head_branch === branch &&
+        ["schedule", "workflow_dispatch"].includes(run?.event) &&
+        run.status === "completed" &&
+        run.conclusion === "success"
+      ) {
+        successfulJobChecks += 1;
+        if (successfulJobChecks > MAX_HOURLY_JOB_CHECKS) {
+          throw new Error("GitHub hourly backup verification exceeded the safe job-check budget");
+        }
+      }
+      const coverage = await backupRunCoverage(
+        run,
+        branch,
+        { start: dayStart },
+        historyEnd,
+        base,
+        token,
+        fetchImpl,
+      );
+      if (coverage === "covered") return { covered: true, inFlight };
+      if (coverage === "in_flight") inFlight = true;
+    }
+    const next = nextHistoryPage(historyResponse, runsUrl, branch, createdRange);
+    if (!next) {
+      if (observedRunCount !== expectedTotalCount) {
+        throw new Error("GitHub hourly workflow run history pagination is incomplete");
+      }
+      break;
+    }
+    if (page === MAX_HISTORY_PAGES) {
+      throw new Error("GitHub hourly workflow run history exceeded the safe pagination limit");
+    }
+    pageUrl = next;
+  }
+  return { covered: false, inFlight };
+}
+
 export async function runBackupFallback({ env, scheduledTime, now = Date.now(), fetchImpl = fetch }) {
   const token = requiredEnv(env, "GITHUB_TOKEN");
   const owner = requiredEnv(env, "GITHUB_OWNER");
   const repo = requiredEnv(env, "GITHUB_REPO");
   const workflowId = requiredEnv(env, "GITHUB_BACKUP_WORKFLOW_ID");
+  const hourlyWorkflowId = requiredEnv(env, "GITHUB_HOURLY_BACKUP_WORKFLOW_ID");
   const branch = requiredEnv(env, "GITHUB_DEFAULT_BRANCH");
   const currentTime = typeof now === "number" ? now : new Date(now).getTime();
   if (!Number.isFinite(currentTime)) throw new Error("now must be a valid timestamp");
@@ -391,6 +522,13 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
 
   if (inFlightBackupObserved) {
     return { action: "run_pending", expected_backup_at: window.start.toISOString() };
+  }
+  if (hourlyCoverage.inFlight) {
+    return {
+      action: "run_pending",
+      expected_backup_at: window.start.toISOString(),
+      coverage_source: "hourly",
+    };
   }
   if (completedBackupRunObserved) {
     return { action: "run_observed", expected_backup_at: window.start.toISOString() };
@@ -640,6 +778,7 @@ export default {
           expected_backup_at: result.expected_backup_at ?? null,
           grace_deadline: result.grace_deadline ?? null,
           ...(result.dispatch_status ? { dispatch_status: result.dispatch_status } : {}),
+          ...(result.coverage_source ? { coverage_source: result.coverage_source } : {}),
         }));
       } catch (error) {
         console.error(JSON.stringify(safeSchedulerFailureRecord(event, error)));
