@@ -653,7 +653,7 @@ export default {
           return new Response("Invalid request body", { status: 400 });
         }
         const slot = payload?.slot;
-        if (typeof slot !== "string" || !/^\\d{4}-\\d{2}-\\d{2}T03:30:00Z$/.test(slot)) {
+        if (typeof slot !== "string" || !/^\d{4}-\d{2}-\d{2}T03:30:00Z$/.test(slot)) {
           return new Response("Invalid backup slot", { status: 400 });
         }
         const slotDate = new Date(slot);
@@ -673,15 +673,22 @@ export default {
         } catch {
           return new Response("Dispatch status unavailable", { status: 503 });
         }
-        const dispatch = statusPayload?.dispatch ?? null;
-        if (dispatch !== null && (
-          !dispatch || typeof dispatch !== "object" ||
-          !["pending", "accepted", "observed"].includes(dispatch.status) ||
-          !Number.isSafeInteger(dispatch.claimed_at ?? dispatch.accepted_at ?? dispatch.observed_at)
-        )) {
+        if (!statusPayload || !Object.hasOwn(statusPayload, "dispatch")) {
           return new Response("Dispatch status unavailable", { status: 503 });
         }
-        return Response.json({ ok: true, slot: slotDate.toISOString(), dispatch });
+        const dispatch = statusPayload.dispatch;
+        if (dispatch !== null) {
+          const timestamp = dispatch?.status === "pending" ? dispatch.claimed_at
+            : dispatch?.status === "accepted" ? dispatch.accepted_at
+              : dispatch?.status === "observed" ? dispatch.observed_at : null;
+          if (!Number.isSafeInteger(timestamp)) {
+            return new Response("Dispatch status unavailable", { status: 503 });
+          }
+        }
+        return Response.json(
+          { ok: true, slot: slotDate.toISOString(), dispatch },
+          { headers: { "Cache-Control": "no-store" } },
+        );
       }
 
       const token = env?.GITHUB_TOKEN;
