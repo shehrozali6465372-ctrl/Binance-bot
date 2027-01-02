@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -7,7 +9,6 @@ from scripts.backup_receipts import (
     parse_receipt_keyring,
     reconcile_backup_receipts,
     verify_backup_receipt,
-    _validate_payload,
 )
 
 
@@ -59,15 +60,20 @@ class BackupArchiveReceiptTests(unittest.TestCase):
         self.assertEqual(payload["schema_version"], 1)
 
     def test_schema_version_must_be_an_integer_not_boolean_or_float(self):
-        payload = {
-            "schema_version": 1,
-            **self.fields,
-        }
+        domain = b"binance-square-write-to-earn:backup-archive-receipt:v1\x00"
+        key = bytes.fromhex(self.keyring["receipt-v1"])
         for invalid_version in (True, 1.0, "1"):
             with self.subTest(schema_version=invalid_version):
-                invalid_payload = dict(payload, schema_version=invalid_version)
+                envelope = json.loads(self.create())
+                envelope["payload"]["schema_version"] = invalid_version
+                canonical = json.dumps(
+                    envelope["payload"], sort_keys=True, separators=(",", ":"), ensure_ascii=True
+                ).encode("utf-8")
+                envelope["signature"]["value"] = hmac.new(
+                    key, domain + canonical, hashlib.sha256
+                ).hexdigest()
                 with self.assertRaisesRegex(ValueError, "schema version"):
-                    _validate_payload(invalid_payload)
+                    self.verify(receipt=json.dumps(envelope))
 
     def test_receipt_signature_is_domain_separated_and_verifies(self):
         envelope = json.loads(self.create())
