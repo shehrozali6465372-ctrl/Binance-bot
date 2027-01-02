@@ -1,0 +1,84 @@
+name: Manual PG18 Application Login Acceptance (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: binance-pg18-application-login-acceptance
+  cancel-in-progress: false
+
+jobs:
+  verify-application-login:
+    name: Verify isolated PG18 application login without writes
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment:
+      name: backup-restore
+    steps:
+      - name: Restrict dispatch to the default branch
+        env:
+          ACTUAL_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$ACTUAL_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo "::error::PG18 application acceptance is restricted to the default branch"
+            exit 2
+          }
+
+      - name: Enforce owner-only dispatch and protected restore environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" || -z "${REPOSITORY_OWNER//[[:space:]]/}" || "${GITHUB_ACTOR,,}" != "${REPOSITORY_OWNER,,}" || "${TRIGGERING_ACTOR,,}" != "${REPOSITORY_OWNER,,}" ]]; then
+            echo "::error::Only the repository owner may dispatch PG18 application acceptance"
+            exit 2
+          fi
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/environments/backup-restore"
+          environment_json="$(curl --fail --silent --show-error --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" "$api")"
+          jq -e '
+            .can_admins_bypass == false and
+            (.protection_rules | type) == "array" and
+            ([.protection_rules[]? | select(.type == "required_reviewers")] | length == 0) and
+            .deployment_branch_policy.custom_branch_policies == true and
+            .deployment_branch_policy.protected_branches == false
+          ' <<< "$environment_json" >/dev/null
+          policies="$(curl --fail --silent --show-error --header "Authorization: Bearer $GH_TOKEN" --header "Accept: application/vnd.github+json" "$api/deployment-branch-policies")"
+          jq -e '.total_count == 1 and (.branch_policies | length) == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"' <<< "$policies" >/dev/null
+
+      - name: Checkout trusted default-branch source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install system CA bundle and pinned PostgreSQL driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ca-certificates
+          test -s /etc/ssl/certs/ca-certificates.crt
+          python -m pip install --disable-pip-version-check 'psycopg[binary]>=3.2,<4'
+
+      - name: Verify isolated PG18 application login and TLS (read only)
+        env:
+          PG18_APPLICATION_ACCEPTANCE_DSN: ${{ secrets.PG18_APPLICATION_ACCEPTANCE_DSN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          python scripts/pg18_application_login_acceptance.py

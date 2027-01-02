@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only external-runner acceptance for the three production Neon runtime DSNs."""
+"""Read-only external-runner acceptance for production Neon runtime and backup DSNs."""
 from __future__ import annotations
 
 import errno
@@ -20,6 +20,7 @@ EXPECTED_ROLE_BY_SECRET = {
     "POSTGRES_DSN": "binance_publisher_app",
     "ANNOUNCEMENT_DATABASE_URL": "binance_announcement_importer_prod",
     "BINANCE_ANNOUNCEMENT_DATABASE_URL": "binance_announcement_worker",
+    "BACKUP_POSTGRES_DSN": "binance_backup_reader",
 }
 # Explicit per-secret targets prevent an implicit assumption that all runtime
 # roles share one endpoint. The 2026-12-11 production bootstrap consolidated
@@ -28,6 +29,7 @@ EXPECTED_TARGET_BY_SECRET = {
     "POSTGRES_DSN": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
     "ANNOUNCEMENT_DATABASE_URL": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
     "BINANCE_ANNOUNCEMENT_DATABASE_URL": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
+    "BACKUP_POSTGRES_DSN": {"database": EXPECTED_DATABASE, "host": EXPECTED_HOST},
 }
 TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 SEQUENCE_PRIVILEGES = ("USAGE", "SELECT", "UPDATE")
@@ -407,6 +409,30 @@ def publisher_privilege_violations(snapshot: dict) -> list[str]:
     return violations
 
 
+def backup_reader_privilege_violations(snapshot: dict) -> list[str]:
+    """Require the backup reader to have SELECT only across every public relation."""
+    table_names = set(snapshot.get("table_names", set()))
+    sequence_names = set(snapshot.get("sequence_names", set()))
+    if not table_names:
+        return ["backup-reader public table inventory is empty"]
+
+    violations = []
+    actual_tables = snapshot.get("tables", {})
+    for name in sorted(table_names | set(actual_tables)):
+        actual = set(actual_tables.get(name, set()))
+        expected = {"SELECT"} if name in table_names else set()
+        if actual != expected:
+            violations.append(f"backup-reader table privilege mismatch: {name}")
+
+    actual_sequences = snapshot.get("sequences", {})
+    for name in sorted(sequence_names | set(actual_sequences)):
+        actual = set(actual_sequences.get(name, set()))
+        expected = {"SELECT"} if name in sequence_names else set()
+        if actual != expected:
+            violations.append(f"backup-reader sequence privilege mismatch: {name}")
+    return violations
+
+
 def column_privilege_violations(role: str, actual: dict[str, dict[str, set[str]]]) -> list[str]:
     """Require an exact column ACL allowlist across every public relation."""
     if role == "binance_announcement_worker":
@@ -419,7 +445,7 @@ def column_privilege_violations(role: str, actual: dict[str, dict[str, set[str]]
                 "content_hash": {"SELECT"}, "observation_id": {"SELECT"},
             },
         }
-    elif role in {"binance_publisher_app", "binance_announcement_importer_prod"}:
+    elif role in {"binance_publisher_app", "binance_announcement_importer_prod", "binance_backup_reader"}:
         expected = {}
     else:
         return ["column privilege policy does not recognize this runtime role"]
@@ -625,6 +651,20 @@ def _collect_relation_owners(connection) -> dict[str, str]:
     return {name: owner for name, owner in rows}
 
 
+def _collect_public_relation_kinds(connection) -> dict[str, set[str]]:
+    """Inventory every public table-like relation and sequence, including ungranted ones."""
+    rows = connection.execute(
+        """SELECT c.relname, c.relkind
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m','f','S')
+           ORDER BY c.relname"""
+    ).fetchall()
+    return {
+        "table_names": {name for name, kind in rows if kind != "S"},
+        "sequence_names": {name for name, kind in rows if kind == "S"},
+    }
+
+
 def _collect_column_privileges(connection, role: str) -> dict[str, dict[str, set[str]]]:
     """Collect explicit column ACLs, including PUBLIC and inherited role grants."""
     rows = connection.execute(
@@ -757,6 +797,7 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         violations.extend(migration_role_attribute_violations(migration_role_attribute_rows))
 
         relation_snapshot = _collect_relation_privileges(connection, role)
+        relation_snapshot.update(_collect_public_relation_kinds(connection))
         relation_snapshot["column_privileges"] = _collect_column_privileges(connection, role)
         violations.extend(column_privilege_violations(
             role, relation_snapshot["column_privileges"]
@@ -764,6 +805,8 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
         violations.extend(relation_ownership_violations({"owners": relation_owners}))
         if role == "binance_publisher_app":
             violations.extend(publisher_privilege_violations(relation_snapshot))
+        elif role == "binance_backup_reader":
+            violations.extend(backup_reader_privilege_violations(relation_snapshot))
         else:
             if role == "binance_announcement_worker":
                 relation_snapshot["columns"] = _collect_cms_column_privileges(connection, role)
@@ -787,6 +830,8 @@ def audit_connection(secret_name: str, dsn: str) -> dict:
             "table_count_with_grants": len(relation_snapshot.get("tables", {})),
             "sequence_count_with_grants": len(relation_snapshot.get("sequences", {})),
             "public_relation_count": len(relation_owners),
+            "public_table_count": len(relation_snapshot.get("table_names", set())),
+            "public_sequence_count": len(relation_snapshot.get("sequence_names", set())),
             "public_relation_owner": EXPECTED_RELATION_OWNER,
             "violations": violations,
         }

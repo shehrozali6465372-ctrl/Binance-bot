@@ -93,7 +93,7 @@ class OnChainIntelligenceTests(unittest.TestCase):
                 domain_control_evidence_sha256="b" * 64,
                 policy_owner_id="project-owner",
                 approved_at=NOW.isoformat(), policy_version="project-domain-v1",
-                expires_at="2027-01-01T00:00:00+00:00",
+                expires_at=(NOW + timedelta(days=1)).isoformat(),
             )
             self.assertEqual(store.save_project_domain_association(record), "PENDING")
             self.assertFalse(store.is_project_domain_association_active(record.association_id))
@@ -147,7 +147,7 @@ class OnChainIntelligenceTests(unittest.TestCase):
             domain_control_evidence_type="DNS_TXT_CHALLENGE",
             domain_control_evidence_ref="evidence://review/2", domain_control_evidence_sha256="b" * 64,
             policy_owner_id="project-owner", approved_at=NOW.isoformat(),
-            policy_version="project-domain-v1", expires_at="2027-01-01T00:00:00+00:00",
+            policy_version="project-domain-v1", expires_at=(NOW + timedelta(days=1)).isoformat(),
         )
         record = OnChainProjectDomainAssociation(**base)
         self.assertEqual(record.normalized_domain, "project.example.attacker.test")

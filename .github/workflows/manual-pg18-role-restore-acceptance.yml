@@ -66,7 +66,7 @@ jobs:
           jq -e '.total_count == 1 and (.branch_policies | length) == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"' <<< "$policies" >/dev/null
 
       - name: Checkout trusted default-branch source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -125,8 +125,8 @@ jobs:
         env:
           BACKUP_RESTORE_FILENAME: ${{ inputs.backup_filename }}
           BACKUP_RESTORE_POSTGRES_DSN: ${{ secrets.BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE }}
-          BACKUP_RESTORE_EXPECTED_HOST: ep-sweet-star-bi30p5vs.c-5.ap-southeast-1.aws.neon.tech
-          BACKUP_RESTORE_EXPECTED_DATABASE: binance_pg18_role_restore_acceptance_20261223
+          BACKUP_RESTORE_EXPECTED_HOST: ep-noisy-cake-bredjxqk.c-6.ap-southeast-1.aws.neon.tech
+          BACKUP_RESTORE_EXPECTED_DATABASE: binance_pg18_role_restore_acceptance_20261230
           BACKUP_RESTORE_EXPECTED_ROLE: binance_publisher_migration_login
           BACKUP_RESTORE_MIGRATION_ROLE: binance_publisher_migrator
           BACKUP_EXPECTED_HOST: ${{ vars.BACKUP_EXPECTED_HOST }}

@@ -11296,6 +11296,28 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - Temporary public workers.dev exposure: **CLEANED UP / PASS** (`enabled=false`, previews disabled).
 - Production readiness remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep CMS ingestion, publishing, and media recovery disabled. Do not dispatch the real backup workflow.
 
+
+---
+
+## 2026-12-28 — Isolated PG18 application-role login acceptance added (PR pending)
+
+### Scope and implementation
+- Added `scripts/pg18_application_login_acceptance.py` and a manual workflow `.github/workflows/manual-pg18-application-login-acceptance.yml` to verify actual password authentication as `binance_publisher_app` against the already-populated isolated PG18 acceptance database.
+- The check pins the exact Neon host, database `binance_pg18_role_restore_acceptance_20261223`, and role `binance_publisher_app`; rejects pooled endpoints; requires `sslmode=verify-full` and `channel_binding=require`; confirms server major version 18, LOGIN/NOINHERIT, no elevated role attributes, no membership in `binance_publisher_migrator`, schema USAGE and no schema CREATE; verifies client TLS; and executes `SET TRANSACTION READ ONLY` before its catalog query.
+- It does not require an empty database, run restore, access B2, mutate role grants, write data, start the CMS worker, ingest announcements, publish, or deploy. Workflow is manual, default-branch-only, repository-owner-only, protected by the existing `backup-restore` environment, and uses only the dedicated `PG18_APPLICATION_ACCEPTANCE_DSN` secret.
+- The dedicated secret has not been configured or inspected. The workflow has not been dispatched. Do not reuse the migration-login DSN or any production announcement/CMS DSN. The secret must authenticate as `binance_publisher_app` and point only to the pinned isolated PG18 target.
+
+### Verification evidence
+- TDD RED observed: new test module initially failed import because the implementation did not yet exist.
+- Focused tests after implementation: new application-login tests **6/6 PASS**; existing migration-login preflight tests **7/7 PASS**; combined **13/13 PASS**.
+- Python compileall: PASS. Workflow YAML parse: PASS. `git diff --check`: PASS.
+- Full repository `python -m unittest discover -s tests -v` completed with exit code 1. It exposed environment dependency gaps including missing `psycopg` and `PIL`, causing unrelated existing test import/runtime errors; several PostgreSQL integration tests were skipped because `TEST_POSTGRES_DSN` is not configured. Do not describe the full suite as passing. The new focused tests passed in this environment.
+- No real application-role login was tested because the dedicated secret is not yet available in the protected environment.
+
+### Current disposition
+- Application-role login acceptance is implemented locally and covered by focused tests; it remains **NOT LIVE-VERIFIED** pending configuration of `PG18_APPLICATION_ACCEPTANCE_DSN` and a manual workflow dispatch.
+- CMS importer/worker acceptance remains separate and open. The CMS worker performs INSERT/UPDATE persistence after its initial reads; do not use the live CMS smoke workflow as a read-only check against PG18.
+- No production or isolated DB mutation, restore, B2 access, secret read/change, deployment, CMS ingestion, or publishing occurred in this step. Overall project remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**.
 ---
 
 ## 2026-12-29 — Backup slot matcher and safe Render diagnostics merged; natural Cron recheck
@@ -11319,3 +11341,14 @@ Checkpoint: 2026-12-22 09:31 UTC. This entry supplements earlier evidence; it do
 - No Render deployment, service configuration change, Cron schedule change, manual Cron run, manual backup dispatch, B2 mutation, production DB write/migration, credential read/change, CMS ingestion, publishing, or media recovery activation occurred.
 - PR #304 is diagnostic-only and does not fix the underlying historical Render timeout; the exact endpoint of earlier timeouts remains unproven until the merged code is deployed and a new request failure occurs.
 - Production remains **PARTIAL / NOT PRODUCTION-READY / NO-GO**. Keep publishing and CMS ingestion disabled. Continue requiring independent RPO continuity, complete restore/application acceptance and measured RTO, B2 retention/Object Lock evidence, and native schedule reliability before production approval.
+
+## 30 December 2026 — PG18 role-aware restore target rollover
+
+- A new isolated Neon PostgreSQL 18 restore target was provisioned in Singapore: project `plain-forest-60456502`, branch `br-square-snow-br98i1gr`, database `binance_pg18_role_restore_acceptance_20261230`, direct endpoint `ep-noisy-cake-bredjxqk.c-6.ap-southeast-1.aws.neon.tech`.
+- The target is empty (zero user objects). It is separate from production and from the populated 23 December restore target.
+- Roles were provisioned with the expected boundaries: `binance_publisher_owner`, NOLOGIN `binance_publisher_migrator`, SET-only `binance_publisher_migration_login`, separate non-elevated `binance_publisher_app`, and `binance_backup_reader`.
+- The migration login has no elevated role attributes, no unexpected role memberships, and only a direct SET-only membership in the migrator. The owner retains the cloud_admin ADMIN-only bootstrap membership; the explicit owner-to-migrator SET membership was revoked. App role has schema USAGE only, no CREATE, and no migrator membership.
+- Live PostgreSQL 18 read-only checks passed for the restore-target preflight (24-field result), role connection acceptance, and application-role boundary acceptance. No production archive has been restored to this target yet.
+- The manual restore workflow and the role/application acceptance scripts are being retargeted to the new direct endpoint and database. The protected GitHub Environment secrets `BACKUP_RESTORE_POSTGRES_DSN_PG18_ACCEPTANCE` and `PG18_APPLICATION_ACCEPTANCE_DSN` must be updated manually to use the new endpoint, corresponding role, database, `sslmode=verify-full`, and `channel_binding=require`. Do not place DSNs or passwords in this file or chat.
+- An initial empty Neon project `cool-silence-02698468` was created with an unsuitable default role and is not the accepted restore target. It remains empty and unused; do not delete it without explicit owner authorization.
+- Production backup, publishing, CMS ingestion, media recovery, and recovery-owner flags were not changed.

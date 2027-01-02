@@ -212,16 +212,71 @@ def backup_role_check_sql() -> str:
     """
 
 
+def _safe_psql_error_detail(exc: BaseException) -> str:
+    detail = getattr(exc, "stderr", None) or getattr(exc, "output", None)
+    if isinstance(detail, bytes):
+        detail = detail.decode("utf-8", errors="replace")
+    if not detail:
+        return f"psql preflight exited without diagnostic output ({type(exc).__name__})"
+    detail = str(detail)
+    detail = re.sub(r"(?i)postgres(?:ql)?://[^\s\"'<>]+", "[REDACTED_DSN]", detail)
+    detail = re.sub(
+        r"(?i)(password|token|secret|credential|pgpassword|backup_postgres_dsn)\s*([:=]\s*)[^\s,;]+",
+        r"\1\2[REDACTED]",
+        detail,
+    )
+    return " ".join(detail.split())[:500]
+
+
+def _is_transient_psql_error(exc: BaseException) -> bool:
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return True
+    if isinstance(exc, OSError):
+        return getattr(exc, "errno", None) in {
+            errno.ETIMEDOUT, errno.ECONNRESET, errno.ECONNREFUSED,
+            errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EPIPE,
+        }
+    detail = _safe_psql_error_detail(exc).lower()
+    return any(marker in detail for marker in (
+        "could not translate host name",
+        "temporary failure in name resolution",
+        "connection timed out",
+        "timeout expired",
+        "connection refused",
+        "could not connect to server",
+        "server closed the connection unexpectedly",
+        "connection reset by peer",
+        "ssl syscall error",
+        "no route to host",
+        "could not receive data from server",
+        "connection to server was lost",
+    ))
+
+
 def _validate_live_backup_role(cfg: BackupConfig, pg_env: dict[str, str]) -> None:
     """Prove the connected PostgreSQL identity is the approved read-only role."""
     query = backup_role_check_sql()
-    result = subprocess.run(
-        ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query],
-        check=True,
-        env=pg_env,
-        capture_output=True,
-        text=True,
-    )
+    result = None
+    for attempt in range(1, 4):
+        try:
+            result = subprocess.run(
+                ["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", query],
+                check=True,
+                env=pg_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+            if attempt < 3 and _is_transient_psql_error(exc):
+                time.sleep(attempt)
+                continue
+            raise ValueError(
+                f"live database role preflight query failed: {_safe_psql_error_detail(exc)}"
+            ) from None
+    if result is None:
+        raise ValueError("live database role preflight query did not return a result")
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if len(lines) != 1:
         raise ValueError("live database role preflight returned an invalid identity record")
@@ -390,11 +445,13 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
     })
     remote_dir = f"b2:{cfg.bucket}/{cfg.prefix.strip('/')}"
     marker_remote = f"{remote_dir}/{marker_name}"
-    marker_listing = _run_rclone_read(
-        ["rclone", "lsf", remote_dir, "--files-only", "--include", marker_name],
-        rclone_env,
-    ).stdout.splitlines()
-    if marker_name in {line.strip() for line in marker_listing} and not recovery_dispatch:
+    marker_listing = []
+    if not recovery_dispatch:
+        marker_listing = _run_rclone_read(
+            ["rclone", "lsf", remote_dir, "--files-only", "--include", marker_name],
+            rclone_env,
+        ).stdout.splitlines()
+    if marker_name in {line.strip() for line in marker_listing}:
         existing_filename = _run_rclone_read(
             ["rclone", "cat", marker_remote], rclone_env,
         ).stdout.strip()
