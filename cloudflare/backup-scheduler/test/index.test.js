@@ -1738,3 +1738,25 @@ test("scheduled handler emits a sanitized failure event and preserves rejection 
     console.error = originalError;
   }
 });
+
+
+test("durable dispatch lock exposes read-only status without changing a pending claim", async () => {
+  const claimedAt = 1798900000000;
+  const values = new Map([["dispatch", { status: "pending", claimed_at: claimedAt }]]);
+  const state = {
+    storage: {
+      get: async (key) => values.get(key),
+      put: async (key, value) => values.set(key, value),
+      transaction: async (callback) => callback({
+        get: async (key) => values.get(key),
+        put: async (key, value) => values.set(key, value),
+        delete: async (key) => values.delete(key),
+      }),
+    },
+  };
+  const lock = new BackupDispatchLock(state);
+  const response = await lock.fetch(new Request("https://lock/status", { method: "GET" }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { dispatch: { status: "pending", claimed_at: claimedAt } });
+  assert.deepEqual(values.get("dispatch"), { status: "pending", claimed_at: claimedAt });
+});
