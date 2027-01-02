@@ -266,7 +266,7 @@ def reconcile_backup_receipts(
         raise ValueError("backup reconciliation clock must be timezone-aware")
     if not isinstance(expected_retention_days, int) or isinstance(expected_retention_days, bool) or not 2 <= expected_retention_days <= 3650:
         raise ValueError("expected backup retention is invalid")
-    if not isinstance(retention_grace_days, int) or isinstance(retention_grace_days, bool) or retention_grace_days < 0:
+    if not isinstance(retention_grace_days, int) or isinstance(retention_grace_days, bool) or not 0 <= retention_grace_days <= 3650:
         raise ValueError("backup retention grace is invalid")
     current = now.astimezone(timezone.utc)
     expiry_days = expected_retention_days + retention_grace_days

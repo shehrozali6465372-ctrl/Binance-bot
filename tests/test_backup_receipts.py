@@ -238,6 +238,15 @@ class BackupArchiveReceiptTests(unittest.TestCase):
                 expected_host=self.host, now=self.now, expected_retention_days=3651,
             )
 
+    def test_reconciliation_rejects_unbounded_retention_grace_before_date_arithmetic(self):
+        with self.assertRaisesRegex(ValueError, "backup retention grace"):
+            reconcile_backup_receipts(
+                receipt_documents=(), archive_objects=(), keyring=self.keyring,
+                trusted_key_ids=self.trusted, expected_database=self.database,
+                expected_host=self.host, now=self.now, expected_retention_days=14,
+                retention_grace_days=10**9,
+            )
+
     def test_reconciliation_flags_objects_past_declared_retention(self):
         old_receipt = self.create(
             archive_name="binance_publisher_production-20261201T120000Z.dump.age",
