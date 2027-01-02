@@ -116,7 +116,7 @@ class AnnouncementImporterDependencyTests(unittest.TestCase):
         self.assertNotIn("pip install Pillow", content)
         self.assertNotIn("pip install -r requirements-announcement-importer.txt", content)
         self.assertIn("-r requirements-announcement-importer.txt", runtime_manifest)
-        self.assertIn("Pillow>=10,<13", runtime_manifest)
+        self.assertIn("Pillow>=13.0.0,<14", runtime_manifest)
         self.assertIn('DRY_RUN: "1"', content)
         self.assertIn("ANNOUNCEMENT_DATABASE_URL: ${{ secrets.ANNOUNCEMENT_DATABASE_URL }}", content)
         self.assertIn("BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON: ${{ secrets.BINANCE_CMS_RECEIPT_HMAC_KEYRING_JSON }}", content)

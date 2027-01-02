@@ -3,4 +3,4 @@
 psycopg[binary]>=3.2,<4
 
 # AES-256-GCM for durable encrypted Binance media-ticket recovery.
-cryptography>=42,<47
+cryptography>=50.0.0,<52

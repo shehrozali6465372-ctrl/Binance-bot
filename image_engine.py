@@ -237,6 +237,9 @@ class CloudflareWorkersAIImageGenerator:
         dimensions_exceeded = False
         try:
             with Image.open(BytesIO(image_bytes)) as check:
+                check_format = str(check.format or "").upper()
+                if check_format not in {"PNG", "JPEG", "WEBP"}:
+                    raise ValueError("unsupported generated image format")
                 actual_width, actual_height = check.size
                 pixel_count_exceeded = actual_width * actual_height > MAX_DECODED_IMAGE_PIXELS
                 dimensions_exceeded = not (
@@ -246,8 +249,10 @@ class CloudflareWorkersAIImageGenerator:
                     check.verify()
             if not pixel_count_exceeded and not dimensions_exceeded:
                 with Image.open(BytesIO(image_bytes)) as image:
-                    image.load()
                     image_format = str(image.format or "").upper()
+                    if image_format not in {"PNG", "JPEG", "WEBP"}:
+                        raise ValueError("unsupported generated image format")
+                    image.load()
                     if image.size != (actual_width, actual_height):
                         raise ValueError("image dimensions changed while decoding")
                     if image_format not in {"PNG", "JPEG", "WEBP"}:
@@ -810,6 +815,8 @@ class ImageComposer:
             )
             artifact = generator.generate(prompt, raw_path, width=1024, height=1024)
             with Image.open(raw_path) as source:
+                if str(source.format or "").upper() != "PNG":
+                    raise ValueError("generated background must be PNG")
                 canvas = ImageOps.fit(
                     source.convert("RGB"), (1080, 1350),
                     method=Image.Resampling.LANCZOS,

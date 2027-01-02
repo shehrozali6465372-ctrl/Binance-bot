@@ -2,7 +2,7 @@
 -r requirements-announcement-importer.txt
 
 # image_engine.py is imported by the media-ticket status recovery worker.
-Pillow>=10,<13
+Pillow>=13.0.0,<14
 
 # AES-256-GCM encryption for persisted Binance media tickets.
-cryptography>=42,<47
+cryptography>=50.0.0,<52
