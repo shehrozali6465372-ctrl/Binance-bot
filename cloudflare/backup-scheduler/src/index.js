@@ -905,12 +905,12 @@ export default {
       }
       if (
         typeof payload?.slot !== "string" ||
-        !/^\\d{4}-\\d{2}-\\d{2}T03:30:00Z$/.test(payload.slot) ||
+        !/^\d{4}-\d{2}-\d{2}T03:30:00Z$/.test(payload.slot) ||
         payload.confirmation !== "I_VERIFIED_NO_MATCHING_GITHUB_RUN_AND_NO_B2_MARKER" ||
         typeof payload.operator_reason !== "string" ||
         payload.operator_reason.trim().length < 10 ||
         payload.operator_reason.length > 500 ||
-        /[\\u0000-\\u001F\\u007F]/.test(payload.operator_reason)
+        /[\u0000-\u001F\u007F]/.test(payload.operator_reason)
       ) {
         return Response.json({ ok: false, reason: "invalid_operator_confirmation" }, { status: 400 });
       }
