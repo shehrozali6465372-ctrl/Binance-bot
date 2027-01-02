@@ -32,6 +32,17 @@ class PG18ConnectionPreflightTests(unittest.TestCase):
             with self.subTest(suffix=suffix), self.assertRaises(ValueError):
                 validate_config(self.config(dsn=self.config()['dsn'].split('?')[0] + suffix))
 
+    def test_rejects_duplicate_tls_security_query_parameters(self):
+        base = self.config()["dsn"].split("?")[0]
+        cases = (
+            base + "?sslmode=verify-full&sslmode=disable&channel_binding=require",
+            base + "?sslmode=verify-full&channel_binding=require&channel_binding=disable",
+            base + "?sslmode=verify-full&sslmode=verify-full&channel_binding=require",
+        )
+        for dsn in cases:
+            with self.subTest(dsn=dsn), self.assertRaises(ValueError):
+                validate_config(self.config(dsn=dsn))
+
     def test_accepts_only_fully_verified_role_and_membership_snapshot(self):
         row = {
             'database_name': 'binance_pg18_role_restore_acceptance_20261230',
