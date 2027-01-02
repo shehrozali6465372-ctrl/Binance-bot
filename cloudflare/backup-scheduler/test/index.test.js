@@ -1782,6 +1782,7 @@ test("production dispatch-state probe is authenticated, read-only, and scoped to
   const productionEnv = {
     ...env,
     GITHUB_DEFAULT_BRANCH: "main",
+    GITHUB_TOKEN: undefined,
     PRODUCTION_PROBE_KEY: key,
     BACKUP_DISPATCH_LOCK: {
       idFromName: (name) => name,
@@ -1811,6 +1812,7 @@ test("production dispatch-state probe is authenticated, read-only, and scoped to
     body: JSON.stringify({ slot: "2026-12-08T03:30:00Z" }),
   }), productionEnv);
   assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
   assert.deepEqual(await response.json(), {
     ok: true,
     slot: "2026-12-08T03:30:00.000Z",
