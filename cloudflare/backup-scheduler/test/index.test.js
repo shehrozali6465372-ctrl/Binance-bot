@@ -2013,7 +2013,7 @@ test("first invocation after today's backup time still catches up yesterday's ov
   const guardedEnv = {
     ...env,
     GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
-    BACKUP_DISPATCH_LOCK: durableNamespace(),
+    BACKUP_DISPATCH_LOCK: durableNamespace(null, "2026-12-07T03:30:00.000Z"),
   };
   let dispatches = 0;
   const fetchImpl = async (url, init = {}) => {
@@ -2095,5 +2095,40 @@ test("an observed dispatch claim completes the active slot instead of remaining 
 
   assert.equal(result.action, "already_started");
   assert.equal(result.coverage_source, "observed_lock");
+});
+
+test("an empty completion cursor scans the seven-day window oldest-first", async () => {
+  const priorStates = {};
+  for (let day = 2; day <= 7; day += 1) {
+    const slot = new Date(Date.UTC(2026, 11, day, 3, 30)).toISOString();
+    priorStates[slot] = { status: "observed", observed_at: 1798900000000 };
+  }
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace(null, null, priorStates),
+  };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T04:00:00.000Z"),
+    now: Date.parse("2026-12-09T04:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.equal(dispatches, 1);
 });
 
