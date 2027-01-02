@@ -2131,3 +2131,44 @@ test("an empty completion cursor scans the seven-day window oldest-first", async
   assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
   assert.equal(dispatches, 1);
 });
+
+test("a newer completed slot does not hide an older gap in the seven-day catch-up window", async () => {
+  const priorStates = {};
+  for (let day = 2; day <= 8; day += 1) {
+    if (day === 7) continue;
+    const slot = new Date(Date.UTC(2026, 11, day, 3, 30)).toISOString();
+    priorStates[slot] = { status: "observed", observed_at: 1798900000000 };
+  }
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace(
+      null,
+      "2026-12-09T03:30:00.000Z",
+      priorStates,
+    ),
+  };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T22:00:00.000Z"),
+    now: Date.parse("2026-12-09T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-07T03:30:00.000Z");
+  assert.equal(dispatches, 1);
+});
+
