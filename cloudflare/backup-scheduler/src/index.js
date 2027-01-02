@@ -5,6 +5,7 @@ const EXPECTED_BACKUP_MINUTE_UTC = 30;
 const MAX_HISTORY_PAGES = 10;
 const MAX_GITHUB_REQUESTS_PER_INVOCATION = 20;
 const MAX_HOURLY_JOB_CHECKS = 8;
+const MAX_BACKUP_SLOT_CATCHUP_DAYS = 7;
 
 
 function githubFetchFailure(endpoint, error) {
@@ -213,6 +214,31 @@ function nextHistoryPage(response, expectedUrl, branch, createdRange) {
   return next;
 }
 
+async function readDispatchStatus(lockNamespace, slot) {
+  const lock = lockNamespace.get(lockNamespace.idFromName(slot));
+  const response = await lock.fetch(new Request("https://backup-dispatch-lock/status", { method: "GET" }));
+  if (!response.ok) throw new Error("Could not inspect durable backup dispatch status");
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error("Durable backup dispatch status is malformed");
+  }
+  if (!payload || !Object.hasOwn(payload, "dispatch")) {
+    throw new Error("Durable backup dispatch status is invalid");
+  }
+  const dispatch = payload.dispatch;
+  if (dispatch !== null) {
+    const timestamp = dispatch?.status === "pending" ? dispatch.claimed_at
+      : dispatch?.status === "accepted" ? dispatch.accepted_at
+        : dispatch?.status === "observed" ? dispatch.observed_at : null;
+    if (!Number.isSafeInteger(timestamp)) {
+      throw new Error("Durable backup dispatch status is invalid");
+    }
+  }
+  return dispatch;
+}
+
 async function findHourlyBackupCoverage({ workflowId, base, branch, slotStart, now, token, fetchImpl }) {
   if (workflowId === "0") return { covered: false, inFlight: false };
   const dayStart = new Date(Date.UTC(
@@ -386,9 +412,38 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   } else {
     const today = expectedBackupWindowForDate(currentTime);
     const previous = previousBackupWindow(today);
-    const candidate = currentTime >= today.graceDeadline.getTime()
-      ? today
-      : currentTime < today.start.getTime() && previous.graceDeadline.getTime() <= currentTime ? previous : null;
+    const lastCompleted = activeState.last_completed_slot;
+    if (lastCompleted !== null && (
+      typeof lastCompleted !== "string" || !Number.isFinite(Date.parse(lastCompleted))
+    )) {
+      throw new Error("Durable last-completed backup slot is invalid");
+    }
+    let candidate = null;
+    if (previous.graceDeadline.getTime() <= currentTime) {
+      if (typeof lastCompleted === "string" && lastCompleted < previous.start.toISOString()) {
+        const lastCompletedTime = Date.parse(lastCompleted);
+        const backlogDays = Math.floor((previous.start.getTime() - lastCompletedTime) / (24 * 60 * 60 * 1000));
+        if (backlogDays > MAX_BACKUP_SLOT_CATCHUP_DAYS) {
+          throw new Error("Durable backup slot backlog exceeds the safe catch-up window");
+        }
+        for (let offset = 1; offset <= backlogDays; offset += 1) {
+          const overdue = expectedBackupWindowForDate(lastCompletedTime + offset * 24 * 60 * 60 * 1000);
+          if (overdue.graceDeadline.getTime() > currentTime) break;
+          const dispatch = await readDispatchStatus(lockNamespace, overdue.start.toISOString());
+          if (dispatch?.status !== "observed") {
+            candidate = overdue;
+            break;
+          }
+        }
+      } else if (lastCompleted !== previous.start.toISOString()) {
+        const previousDispatch = await readDispatchStatus(lockNamespace, previous.start.toISOString());
+        if (previousDispatch?.status !== "observed") candidate = previous;
+      }
+    }
+    if (!candidate && currentTime >= today.graceDeadline.getTime() && lastCompleted !== today.start.toISOString()) {
+      const todayDispatch = await readDispatchStatus(lockNamespace, today.start.toISOString());
+      if (todayDispatch?.status !== "observed") candidate = today;
+    }
     if (!candidate) {
       return { action: "not_due", expected_backup_at: today.start.toISOString(), grace_deadline: today.graceDeadline.toISOString() };
     }
@@ -538,21 +593,10 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
   const claim = await lock.fetch(new Request("https://backup-dispatch-lock/claim", { method: "POST" }));
   if (claim.status === 409) {
-    const statusResponse = await lock.fetch(new Request("https://backup-dispatch-lock/status", { method: "GET" }));
-    if (!statusResponse.ok) throw new Error("Could not inspect existing durable backup dispatch claim");
-    let statusPayload;
-    try {
-      statusPayload = await statusResponse.json();
-    } catch {
-      throw new Error("Existing durable backup dispatch status is malformed");
-    }
-    const dispatch = statusPayload?.dispatch;
-    const timestamp = dispatch?.status === "pending" ? dispatch.claimed_at
-      : dispatch?.status === "accepted" ? dispatch.accepted_at
-        : dispatch?.status === "observed" ? dispatch.observed_at : null;
-    if (!Number.isSafeInteger(timestamp)) {
-      throw new Error("Existing durable backup dispatch status is invalid");
-    }
+    const dispatch = await readDispatchStatus(lockNamespace, window.start.toISOString());
+    if (!dispatch) throw new Error("Existing durable backup dispatch claim is missing");
+    const timestamp = dispatch.status === "pending" ? dispatch.claimed_at
+      : dispatch.status === "accepted" ? dispatch.accepted_at : dispatch.observed_at;
     return {
       action: "dispatch_pending",
       expected_backup_at: window.start.toISOString(),
@@ -655,7 +699,10 @@ export class BackupDispatchLock {
       await this.state.storage.transaction(async (txn) => {
         const active = await txn.get("active_slot");
         if (active === payload.slot) await txn.delete("active_slot");
-        await txn.put("last_completed_slot", payload.slot);
+        const lastCompleted = await txn.get("last_completed_slot");
+        if (typeof lastCompleted !== "string" || payload.slot > lastCompleted) {
+          await txn.put("last_completed_slot", payload.slot);
+        }
       });
       return new Response(null, { status: 204 });
     }
