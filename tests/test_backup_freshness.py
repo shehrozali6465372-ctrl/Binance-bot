@@ -304,7 +304,12 @@ class BackupFreshnessWorkflowTests(unittest.TestCase):
             self.assertNotIn("secrets.B2_APPLICATION_KEY_ID", job, job_name)
             self.assertNotIn("secrets.B2_APPLICATION_KEY", job, job_name)
             self.assertIn("environment:\n      name: backup-restore", job, job_name)
-            self.assertIn("Enforce owner-only manual dispatch", job, job_name)
+            expected_gate = (
+                "Enforce owner-only manual dispatch"
+                if job_name == "scheduled"
+                else "Enforce owner-or-watchdog manual dispatch"
+            )
+            self.assertIn(expected_gate, job, job_name)
 
     def test_manual_read_only_rpo_check_uses_job_scoped_read_permissions(self):
         workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
@@ -319,8 +324,50 @@ class BackupFreshnessWorkflowTests(unittest.TestCase):
         self.assertNotIn("recover_hourly_backup_if_stale.py", readonly_job)
         self.assertNotIn("GITHUB_TOKEN:", readonly_job)
         self.assertNotIn("GITHUB_API_URL:", readonly_job)
-        self.assertIn("Enforce owner-only manual dispatch", readonly_job)
+        self.assertIn("Enforce owner-or-watchdog manual dispatch", readonly_job)
         self.assertIn("TRIGGERING_ACTOR", readonly_job)
+        self.assertIn("EVENT_SENDER: ${{ github.event.sender.login }}", readonly_job)
+
+    def test_read_only_freshness_dispatch_allows_owner_or_trusted_actions_bot_only(self):
+        import os
+        import subprocess
+        import textwrap
+
+        workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
+        readonly_job = workflow.split("  verify-offsite-backup-readonly:", 1)[1]
+        gate = readonly_job.split("- name: Enforce owner-or-watchdog manual dispatch", 1)[1].split(
+            "- name: Checkout trusted default-branch source", 1
+        )[0]
+        self.assertIn("EVENT_SENDER: ${{ github.event.sender.login }}", gate)
+        script = textwrap.dedent(gate.split("run: |", 1)[1])
+
+        def invoke(actor, triggering_actor, sender):
+            env = dict(os.environ)
+            env.update({
+                "GITHUB_ACTOR": actor,
+                "REPOSITORY_OWNER": "shehrozali6465372-ctrl",
+                "TRIGGERING_ACTOR": triggering_actor,
+                "EVENT_SENDER": sender,
+            })
+            return subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True)
+
+        self.assertEqual(
+            invoke("shehrozali6465372-ctrl", "shehrozali6465372-ctrl", "shehrozali6465372-ctrl").returncode,
+            0,
+        )
+        self.assertEqual(
+            invoke("github-actions[bot]", "github-actions[bot]", "github-actions[bot]").returncode,
+            0,
+        )
+        self.assertNotEqual(invoke("another-user", "another-user", "another-user").returncode, 0)
+        self.assertNotEqual(
+            invoke("github-actions[bot]", "github-actions[bot]", "another-user").returncode,
+            0,
+        )
+        self.assertNotEqual(
+            invoke("github-actions[bot]", "another-user", "github-actions[bot]").returncode,
+            0,
+        )
 
     def test_monitor_is_read_only_by_default_and_owner_gated_for_dispatch(self):
         workflow = Path(".github/workflows/monitor-database-backup-freshness.yml").read_text()
