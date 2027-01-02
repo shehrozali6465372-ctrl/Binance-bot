@@ -26,7 +26,7 @@ const env = {
   },
 };
 
-function durableNamespace(initialActiveSlot = null) {
+function durableNamespace(initialActiveSlot = null, initialLastCompletedSlot = null, initialDispatchStates = {}) {
   const objects = new Map();
   return {
     idFromName: (name) => name,
@@ -34,6 +34,8 @@ function durableNamespace(initialActiveSlot = null) {
       if (!objects.has(id)) {
         const values = new Map();
         if (id === "active-backup-slot" && initialActiveSlot) values.set("active_slot", initialActiveSlot);
+        if (id === "active-backup-slot" && initialLastCompletedSlot) values.set("last_completed_slot", initialLastCompletedSlot);
+        if (initialDispatchStates[id]) values.set("dispatch", initialDispatchStates[id]);
         const state = { storage: {
           get: async (key) => values.get(key),
           put: async (key, value) => values.set(key, value),
@@ -2032,6 +2034,40 @@ test("first invocation after today's backup time still catches up yesterday's ov
 
   assert.equal(result.action, "dispatched");
   assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.equal(dispatches, 1);
+});
+
+test("multi-day catch-up processes the oldest uncompleted UTC slot first", async () => {
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace(
+      null,
+      "2026-12-07T03:30:00.000Z",
+      { "2026-12-08T03:30:00.000Z": { status: "observed", observed_at: 1796740000000 } },
+    ),
+  };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-10T22:00:00.000Z"),
+    now: Date.parse("2026-12-10T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-09T03:30:00.000Z");
   assert.equal(dispatches, 1);
 });
 
