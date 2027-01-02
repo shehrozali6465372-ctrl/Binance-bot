@@ -263,7 +263,7 @@ test("keeps checking the previous UTC backup slot after midnight until it is obs
 });
 
 test("retains an overdue backup slot across midnight when GitHub history is temporarily unavailable", async () => {
-  const active = new Map();
+  const active = new Map([["last_completed_slot", "2026-12-07T03:30:00.000Z"]]);
   const dispatches = [];
   const activeState = {
     storage: {
