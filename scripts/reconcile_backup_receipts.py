@@ -42,6 +42,12 @@ def reconcile_b2_prefix(
     expected_retention_days: int = 14,
 ) -> dict[str, Any]:
     """List all B2 versions and verify each in-retention receipt against its archive."""
+    if (
+        not isinstance(expected_retention_days, int)
+        or isinstance(expected_retention_days, bool)
+        or not 2 <= expected_retention_days <= 3650
+    ):
+        raise ValueError("expected backup retention is invalid")
     inventory_result = subprocess.run(
         ["rclone", "lsjson", remote, "--files-only", "--hash", "--hash-type", "SHA-1", "--no-modtime", "--no-mimetype", "--b2-versions"],
         check=True, env=rclone_env, capture_output=True, text=True,

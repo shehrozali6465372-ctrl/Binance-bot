@@ -130,7 +130,8 @@ def parse_receipt_keyring(
 def _validate_payload(payload: Mapping[str, Any]) -> tuple[datetime, datetime]:
     if not isinstance(payload, Mapping) or set(payload) != _RECEIPT_FIELDS:
         raise ValueError("backup receipt payload has an invalid shape")
-    if payload.get("schema_version") != 1:
+    schema_version = payload.get("schema_version")
+    if type(schema_version) is not int or schema_version != 1:
         raise ValueError("backup receipt schema version is unsupported")
     snapshot = _snapshot_from_name(payload.get("archive_name"))
     snapshot_at = _parse_utc(payload.get("snapshot_at"), "snapshot_at")
@@ -263,9 +264,9 @@ def reconcile_backup_receipts(
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("backup reconciliation clock must be timezone-aware")
-    if not isinstance(expected_retention_days, int) or isinstance(expected_retention_days, bool) or expected_retention_days < 2:
+    if not isinstance(expected_retention_days, int) or isinstance(expected_retention_days, bool) or not 2 <= expected_retention_days <= 3650:
         raise ValueError("expected backup retention is invalid")
-    if not isinstance(retention_grace_days, int) or isinstance(retention_grace_days, bool) or retention_grace_days < 0:
+    if not isinstance(retention_grace_days, int) or isinstance(retention_grace_days, bool) or not 0 <= retention_grace_days <= 3650:
         raise ValueError("backup retention grace is invalid")
     current = now.astimezone(timezone.utc)
     expiry_days = expected_retention_days + retention_grace_days

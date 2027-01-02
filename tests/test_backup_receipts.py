@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -56,6 +58,22 @@ class BackupArchiveReceiptTests(unittest.TestCase):
         for key, value in self.fields.items():
             self.assertEqual(payload[key], value)
         self.assertEqual(payload["schema_version"], 1)
+
+    def test_schema_version_must_be_an_integer_not_boolean_or_float(self):
+        domain = b"binance-square-write-to-earn:backup-archive-receipt:v1\x00"
+        key = bytes.fromhex(self.keyring["receipt-v1"])
+        for invalid_version in (True, 1.0, "1"):
+            with self.subTest(schema_version=invalid_version):
+                envelope = json.loads(self.create())
+                envelope["payload"]["schema_version"] = invalid_version
+                canonical = json.dumps(
+                    envelope["payload"], sort_keys=True, separators=(",", ":"), ensure_ascii=True
+                ).encode("utf-8")
+                envelope["signature"]["value"] = hmac.new(
+                    key, domain + canonical, hashlib.sha256
+                ).hexdigest()
+                with self.assertRaisesRegex(ValueError, "schema version"):
+                    self.verify(receipt=json.dumps(envelope))
 
     def test_receipt_signature_is_domain_separated_and_verifies(self):
         envelope = json.loads(self.create())
@@ -212,6 +230,23 @@ class BackupArchiveReceiptTests(unittest.TestCase):
         )
         self.assertIn(self.fields["archive_name"], report["retention_mismatches"])
 
+    def test_reconciliation_rejects_expected_retention_above_receipt_schema_limit(self):
+        with self.assertRaisesRegex(ValueError, "expected backup retention"):
+            reconcile_backup_receipts(
+                receipt_documents=(), archive_objects=(), keyring=self.keyring,
+                trusted_key_ids=self.trusted, expected_database=self.database,
+                expected_host=self.host, now=self.now, expected_retention_days=3651,
+            )
+
+    def test_reconciliation_rejects_unbounded_retention_grace_before_date_arithmetic(self):
+        with self.assertRaisesRegex(ValueError, "backup retention grace"):
+            reconcile_backup_receipts(
+                receipt_documents=(), archive_objects=(), keyring=self.keyring,
+                trusted_key_ids=self.trusted, expected_database=self.database,
+                expected_host=self.host, now=self.now, expected_retention_days=14,
+                retention_grace_days=10**9,
+            )
+
     def test_reconciliation_flags_objects_past_declared_retention(self):
         old_receipt = self.create(
             archive_name="binance_publisher_production-20261201T120000Z.dump.age",
@@ -247,6 +282,18 @@ if __name__ == "__main__":
     unittest.main()
 
 class BackupReceiptB2ReconciliationTests(unittest.TestCase):
+    def test_b2_reconciliation_rejects_retention_above_schema_limit_before_network_io(self):
+        from unittest.mock import patch
+        from scripts.reconcile_backup_receipts import reconcile_b2_prefix
+        with patch("scripts.reconcile_backup_receipts.subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "expected backup retention"):
+                reconcile_b2_prefix(
+                    remote="b2:bucket/prefix", rclone_env={}, keyring={"receipt-v1": "ab" * 32},
+                    trusted_key_ids=("receipt-v1",), expected_database="db",
+                    expected_host="db.example.neon.tech", expected_retention_days=3651,
+                )
+        run.assert_not_called()
+
     def test_version_aware_inventory_and_receipt_reads_are_read_only(self):
         from types import SimpleNamespace
         from unittest.mock import patch
