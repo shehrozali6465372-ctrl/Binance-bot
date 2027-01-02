@@ -131,6 +131,7 @@ class BackupWorkflowSafetyTests(unittest.TestCase):
         self.assertIn("type: boolean", workflow)
         self.assertIn("default: false", workflow)
         self.assertIn("BACKUP_RECOVERY_DISPATCH: ${{ inputs.recovery_run }}", workflow)
+        self.assertIn("BACKUP_RECOVERY_SLOT_UTC: ${{ inputs.recovery_slot_utc }}", workflow)
 
     def test_backup_workflow_respects_explicit_enable_flag(self):
         workflow = Path(".github/workflows/daily-database-backup.yml").read_text()
