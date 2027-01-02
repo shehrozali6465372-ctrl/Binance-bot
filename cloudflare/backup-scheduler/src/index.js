@@ -471,6 +471,9 @@ export class BackupDispatchLock {
         last_completed_slot: await this.state.storage.get("last_completed_slot") || null,
       });
     }
+    if (path === "/status" && request.method === "GET") {
+      return Response.json({ dispatch: await this.state.storage.get("dispatch") || null });
+    }
     if (path === "/activate" && request.method === "POST") {
       const payload = await request.json();
       if (typeof payload?.slot !== "string" || !Number.isFinite(Date.parse(payload.slot))) {
@@ -628,7 +631,7 @@ export default {
     const expectedKey = env?.STAGING_PROBE_KEY;
     const suppliedKey = request.headers.get("x-staging-probe-key");
     const pathname = new URL(request.url).pathname;
-    const productionProbePaths = ["/__production/github-auth", "/__production/github-repo-access", "/__production/github-actions-write-probe"];
+    const productionProbePaths = ["/__production/github-auth", "/__production/github-repo-access", "/__production/github-actions-write-probe", "/__production/backup-dispatch-state"];
     if (productionProbePaths.includes(pathname)) {
       const expectedKey = env?.PRODUCTION_PROBE_KEY;
       const suppliedKey = request.headers.get("x-production-probe-key");
@@ -640,6 +643,45 @@ export default {
         !(await constantTimeSecretMatch(expectedKey, suppliedKey))
       ) {
         return new Response("Not found", { status: 404 });
+      }
+
+      if (pathname === "/__production/backup-dispatch-state") {
+        let payload;
+        try {
+          payload = await request.json();
+        } catch {
+          return new Response("Invalid request body", { status: 400 });
+        }
+        const slot = payload?.slot;
+        if (typeof slot !== "string" || !/^\\d{4}-\\d{2}-\\d{2}T03:30:00Z$/.test(slot)) {
+          return new Response("Invalid backup slot", { status: 400 });
+        }
+        const slotDate = new Date(slot);
+        if (!Number.isFinite(slotDate.getTime()) || slotDate.toISOString() !== slot.replace("Z", ".000Z")) {
+          return new Response("Invalid backup slot", { status: 400 });
+        }
+        const namespace = env?.BACKUP_DISPATCH_LOCK;
+        if (!namespace || typeof namespace.idFromName !== "function" || typeof namespace.get !== "function") {
+          return new Response("Dispatch status unavailable", { status: 503 });
+        }
+        const lock = namespace.get(namespace.idFromName(slotDate.toISOString()));
+        const statusResponse = await lock.fetch(new Request("https://backup-dispatch-lock/status", { method: "GET" }));
+        if (!statusResponse.ok) return new Response("Dispatch status unavailable", { status: 503 });
+        let statusPayload;
+        try {
+          statusPayload = await statusResponse.json();
+        } catch {
+          return new Response("Dispatch status unavailable", { status: 503 });
+        }
+        const dispatch = statusPayload?.dispatch ?? null;
+        if (dispatch !== null && (
+          !dispatch || typeof dispatch !== "object" ||
+          !["pending", "accepted", "observed"].includes(dispatch.status) ||
+          !Number.isSafeInteger(dispatch.claimed_at ?? dispatch.accepted_at ?? dispatch.observed_at)
+        )) {
+          return new Response("Dispatch status unavailable", { status: 503 });
+        }
+        return Response.json({ ok: true, slot: slotDate.toISOString(), dispatch });
       }
 
       const token = env?.GITHUB_TOKEN;
