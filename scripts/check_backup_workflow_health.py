@@ -49,12 +49,16 @@ _SAFE_RENDER_VALUE_ERRORS = frozenset({
 class RenderRequestError(Exception):
     """Sanitized failure context for one known read-only Render API endpoint."""
 
-    def __init__(self, endpoint: str, error_type: str):
+    def __init__(self, endpoint: str, error_type: str, status_code: int | None = None):
         if endpoint not in {"events", "logs"} or not error_type.isidentifier():
             raise ValueError("invalid Render request diagnostic")
+        if status_code is not None and (not isinstance(status_code, int) or not 100 <= status_code <= 599):
+            raise ValueError("invalid Render HTTP status diagnostic")
         self.endpoint = endpoint
         self.error_type = error_type
-        super().__init__(f"Render {endpoint} request failed ({error_type})")
+        self.status_code = status_code
+        status_detail = f", status_code={status_code}" if status_code is not None else ""
+        super().__init__(f"Render {endpoint} request failed ({error_type}{status_detail})")
 
 
 def _safe_render_error_detail(exc: Exception) -> str | None:
@@ -1159,7 +1163,8 @@ def collect_render_media_health(
         try:
             event_payload = _render_get(event_page_url, token)
         except Exception as exc:
-            raise RenderRequestError("events", type(exc).__name__) from None
+            status_code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+            raise RenderRequestError("events", type(exc).__name__, status_code) from None
         page_items = event_payload.get("events", event_payload.get("items", []))
         if not isinstance(page_items, list):
             raise ValueError("Render API events response is invalid")
@@ -1200,7 +1205,8 @@ def collect_render_media_health(
         try:
             log_payload = _render_get(page_url, token)
         except Exception as exc:
-            raise RenderRequestError("logs", type(exc).__name__) from None
+            status_code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+            raise RenderRequestError("logs", type(exc).__name__, status_code) from None
         logs.extend(_unwrap_render_items(log_payload, "logs"))
         if not log_payload.get("hasMore", False):
             break
@@ -1371,7 +1377,12 @@ def main() -> int:
             suffix = f" detail={detail}" if detail else ""
             endpoint = f" endpoint={exc.endpoint}" if isinstance(exc, RenderRequestError) else ""
             error_type = exc.error_type if isinstance(exc, RenderRequestError) else type(exc).__name__
-            print(f"RENDER_MEDIA_MONITOR=ERROR{endpoint} error_type={error_type}{suffix}")
+            status_code = (
+                f" status_code={exc.status_code}"
+                if isinstance(exc, RenderRequestError) and exc.status_code is not None
+                else ""
+            )
+            print(f"RENDER_MEDIA_MONITOR=ERROR{endpoint} error_type={error_type}{status_code}{suffix}")
         else:
             event_metrics = render_health["event_summary"]
             log_metrics = render_health["log_summary"]

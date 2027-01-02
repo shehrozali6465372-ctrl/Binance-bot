@@ -130,6 +130,37 @@ class RenderRequestStageDiagnosticsTests(unittest.TestCase):
         self.assertNotIn("render-secret", str(caught.exception))
         self.assertNotIn("crn-secret", str(caught.exception))
 
+    def test_logs_http_error_reports_status_code_without_provider_body(self):
+        import io
+        import urllib.error
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import collect_render_media_health
+
+        provider_body = b"secret-bearing provider response"
+        error = urllib.error.HTTPError(
+            "https://api.render.com/v1/logs?token=must-not-leak", 403,
+            "Forbidden", hdrs=None, fp=io.BytesIO(provider_body),
+        )
+
+        def fake_get(url, token):
+            if "/events?" in url:
+                return {"events": [{"timestamp": "2026-12-09T15:45:00Z", "type": "cron_job_run_ended", "details": {"status": "successful"}}]}
+            raise error
+
+        with patch("scripts.check_backup_workflow_health._render_get", side_effect=fake_get):
+            with self.assertRaises(Exception) as caught:
+                collect_render_media_health(
+                    "crn-secret-id", "render-secret-token", "https://api.render.com/v1",
+                    owner_id="tea-secret-owner", now=self_now(), window_hours=24,
+                )
+        self.assertEqual(getattr(caught.exception, "endpoint", None), "logs")
+        self.assertEqual(getattr(caught.exception, "error_type", None), "HTTPError")
+        self.assertEqual(getattr(caught.exception, "status_code", None), 403)
+        self.assertIn("status_code=403", str(caught.exception))
+        self.assertNotIn("secret-bearing", str(caught.exception))
+        self.assertNotIn("render-secret", str(caught.exception))
+        self.assertNotIn("must-not-leak", str(caught.exception))
+
     def test_logs_request_timeout_identifies_logs_stage_without_url_or_token(self):
         from unittest.mock import patch
         from scripts.check_backup_workflow_health import collect_render_media_health
@@ -287,6 +318,31 @@ class RenderMediaRecoveryMonitoringWorkflowTests(unittest.TestCase):
         self.assertEqual(alert["workflow"], "Render backup and media monitor Cron")
         self.assertIn("RuntimeError", alert["reason"])
         self.assertNotIn("secret-bearing", alert["reason"])
+
+    def test_render_http_status_is_logged_without_provider_response_body(self):
+        import contextlib
+        import io
+        import os
+        from unittest.mock import patch
+        from scripts.check_backup_workflow_health import main, RenderRequestError
+
+        output = io.StringIO()
+        env = {
+            "GITHUB_REPOSITORY": "owner/repo",
+            "GITHUB_TOKEN": "github-token",
+            "RENDER_API_KEY": "render-token",
+            "RENDER_OWNER_ID": "tea-db8u854s728c73b3pr60",
+            "RENDER_MEDIA_RECOVERY_SERVICE_ID": "crn-example",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("scripts.check_backup_workflow_health.collect_health", return_value=[]), \
+             patch("scripts.check_backup_workflow_health.collect_render_media_health", side_effect=RenderRequestError("logs", "HTTPError", 403)), \
+             patch("scripts.check_backup_workflow_health.send_alert"), \
+             contextlib.redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertIn("endpoint=logs", output.getvalue())
+        self.assertIn("status_code=403", output.getvalue())
+        self.assertNotIn("render-token", output.getvalue())
 
     def test_render_value_error_detail_is_included_in_alert_without_credentials(self):
         import os
