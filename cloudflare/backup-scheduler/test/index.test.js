@@ -357,6 +357,30 @@ test("does not dispatch a second export after the scheduled workflow failed", as
   assert.equal(dispatches, 0);
 });
 
+test("does not dispatch a second export after a scheduled workflow is cancelled", async () => {
+  let dispatches = 0;
+  const result = await runBackupFallback({
+    env,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl: async (_url, init = {}) => {
+      if (init.method === "POST") dispatches += 1;
+      return jsonResponse({
+        workflow_runs: [{
+          event: "schedule",
+          head_branch: "main",
+          created_at: "2026-12-08T03:31:00Z",
+          status: "completed",
+          conclusion: "cancelled",
+        }],
+      });
+    },
+  });
+
+  assert.equal(result.action, "run_observed");
+  assert.equal(dispatches, 0);
+});
+
 test("counts a completed run only after its encrypted backup job is verified", async () => {
   let jobChecks = 0;
   let jobReadAuthorization;
