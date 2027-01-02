@@ -132,6 +132,10 @@ class BackupWorkflowSafetyTests(unittest.TestCase):
         self.assertIn("default: false", workflow)
         self.assertIn("BACKUP_RECOVERY_DISPATCH: ${{ inputs.recovery_run }}", workflow)
         self.assertIn("BACKUP_RECOVERY_SLOT_UTC: ${{ inputs.recovery_slot_utc }}", workflow)
+        self.assertIn('BACKUP_RECOVERY_SLOT_REQUIRED: "true"', workflow)
+        hourly_workflow = Path(".github/workflows/hourly-database-backup.yml").read_text()
+        self.assertIn('BACKUP_RECOVERY_DISPATCH: "true"', hourly_workflow)
+        self.assertNotIn("BACKUP_RECOVERY_SLOT_REQUIRED", hourly_workflow)
 
     def test_backup_workflow_respects_explicit_enable_flag(self):
         workflow = Path(".github/workflows/daily-database-backup.yml").read_text()
@@ -379,8 +383,20 @@ class BackupSlotIdempotencyTests(unittest.TestCase):
                 }]))
             return SimpleNamespace(stdout='')
 
-        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run), \
-             patch.dict(os.environ, {'BACKUP_RECOVERY_DISPATCH': 'true', 'BACKUP_RECOVERY_SLOT_UTC': '2026-12-08T03:30:00Z'}):
+        with patch.dict(os.environ, {
+            'BACKUP_RECOVERY_DISPATCH': 'true',
+            'BACKUP_RECOVERY_SLOT_REQUIRED': 'true',
+            'BACKUP_RECOVERY_SLOT_UTC': '',
+        }):
+            with self.assertRaisesRegex(ValueError, "requires the original UTC backup slot"):
+                run_backup(cfg, now=datetime(2026, 12, 9, 0, 15, tzinfo=timezone.utc))
+
+        with patch('scripts.backup_postgres_to_b2.subprocess.run', side_effect=fake_run), \\
+             patch.dict(os.environ, {
+                 'BACKUP_RECOVERY_DISPATCH': 'true',
+                 'BACKUP_RECOVERY_SLOT_REQUIRED': 'true',
+                 'BACKUP_RECOVERY_SLOT_UTC': '2026-12-08T03:30:00Z',
+             }):
             result = run_backup(cfg, now=datetime(2026, 12, 9, 0, 15, tzinfo=timezone.utc))
 
         self.assertTrue(result.uploaded)
