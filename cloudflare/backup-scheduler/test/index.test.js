@@ -288,6 +288,7 @@ test("retains an overdue backup slot across midnight when GitHub history is temp
     } : {
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
+        if (path === "/status") return Response.json({ dispatch: null });
         if (path === "/claim") {
           if (lockBySlot.has(id)) return new Response(null, { status: 409 });
           lockBySlot.set(id, "pending");
