@@ -2227,4 +2227,3 @@ test("production backup-slot status endpoint rejects missing authentication and 
   assert.equal(unauthenticated.status, 404);
   assert.equal(invalid.status, 400);
 });
-
