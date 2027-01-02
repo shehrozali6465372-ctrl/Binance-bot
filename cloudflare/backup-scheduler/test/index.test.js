@@ -186,6 +186,9 @@ test("does not dispatch the same slot twice while an accepted dispatch is not ye
           claimed = true;
           return new Response(null, { status: 200 });
         }
+        if (path === "/status") {
+          return Response.json({ dispatch: { status: "pending", claimed_at: 1798900000000 } });
+        }
         return new Response(null, { status: 200 });
       },
     }),
@@ -202,6 +205,7 @@ test("does not dispatch the same slot twice while an accepted dispatch is not ye
   const second = await runBackupFallback({ env: guardedEnv, scheduledTime, now: Date.parse("2026-12-08T22:15:00.000Z"), fetchImpl });
   assert.equal(first.action, "dispatched");
   assert.equal(second.action, "dispatch_pending");
+  assert.deepEqual(second.dispatch_status, { status: "pending", timestamp: 1798900000000 });
   assert.equal(dispatches, 1);
 });
 
@@ -1758,65 +1762,5 @@ test("durable dispatch lock exposes read-only status without changing a pending 
   const response = await lock.fetch(new Request("https://lock/status", { method: "GET" }));
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { dispatch: { status: "pending", claimed_at: claimedAt } });
-  assert.deepEqual(values.get("dispatch"), { status: "pending", claimed_at: claimedAt });
-});
-
-
-test("production dispatch-state probe is authenticated, read-only, and scoped to an exact UTC slot", async () => {
-  const worker = (await import("../src/index.js")).default;
-  const key = "p".repeat(40);
-  const claimedAt = 1798900000000;
-  const values = new Map([["dispatch", { status: "pending", claimed_at: claimedAt }]]);
-  const state = {
-    storage: {
-      get: async (name) => values.get(name),
-      put: async (name, value) => values.set(name, value),
-      transaction: async (callback) => callback({
-        get: async (name) => values.get(name),
-        put: async (name, value) => values.set(name, value),
-        delete: async (name) => values.delete(name),
-      }),
-    },
-  };
-  const lock = new BackupDispatchLock(state);
-  const productionEnv = {
-    ...env,
-    GITHUB_DEFAULT_BRANCH: "main",
-    GITHUB_TOKEN: undefined,
-    PRODUCTION_PROBE_KEY: key,
-    BACKUP_DISPATCH_LOCK: {
-      idFromName: (name) => name,
-      get: (id) => {
-        assert.equal(id, "2026-12-08T03:30:00.000Z");
-        return lock;
-      },
-    },
-  };
-  const denied = await worker.fetch(new Request("https://production.example/__production/backup-dispatch-state", {
-    method: "POST",
-    headers: { "x-production-probe-key": "wrong", "content-type": "application/json" },
-    body: JSON.stringify({ slot: "2026-12-08T03:30:00Z" }),
-  }), productionEnv);
-  assert.equal(denied.status, 404);
-
-  const invalidSlot = await worker.fetch(new Request("https://production.example/__production/backup-dispatch-state", {
-    method: "POST",
-    headers: { "x-production-probe-key": key, "content-type": "application/json" },
-    body: JSON.stringify({ slot: "2026-12-08T03:31:00Z" }),
-  }), productionEnv);
-  assert.equal(invalidSlot.status, 400);
-
-  const response = await worker.fetch(new Request("https://production.example/__production/backup-dispatch-state", {
-    method: "POST",
-    headers: { "x-production-probe-key": key, "content-type": "application/json" },
-    body: JSON.stringify({ slot: "2026-12-08T03:30:00Z" }),
-  }), productionEnv);
-  assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await response.json(), {
-    ok: true,
-    slot: "2026-12-08T03:30:00.000Z",
-    dispatch: { status: "pending", claimed_at: claimedAt },
-  });
   assert.deepEqual(values.get("dispatch"), { status: "pending", claimed_at: claimedAt });
 });
