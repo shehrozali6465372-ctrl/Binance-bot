@@ -595,8 +595,20 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   if (claim.status === 409) {
     const dispatch = await readDispatchStatus(lockNamespace, window.start.toISOString());
     if (!dispatch) throw new Error("Existing durable backup dispatch claim is missing");
-    const timestamp = dispatch.status === "pending" ? dispatch.claimed_at
-      : dispatch.status === "accepted" ? dispatch.accepted_at : dispatch.observed_at;
+    if (dispatch.status === "observed") {
+      const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slot: window.start.toISOString() }),
+      }));
+      if (!completed.ok) throw new Error("Could not complete slot with an already observed dispatch claim");
+      return {
+        action: "already_started",
+        expected_backup_at: window.start.toISOString(),
+        coverage_source: "observed_lock",
+      };
+    }
+    const timestamp = dispatch.status === "pending" ? dispatch.claimed_at : dispatch.accepted_at;
     return {
       action: "dispatch_pending",
       expected_backup_at: window.start.toISOString(),
