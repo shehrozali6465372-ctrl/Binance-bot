@@ -228,32 +228,6 @@ async function findHourlyBackupCoverage({ workflowId, base, branch, slotStart, n
   runsUrl.searchParams.set("created", createdRange);
   runsUrl.searchParams.set("per_page", "100");
 
-  const hourlyCoverage = await findHourlyBackupCoverage({
-    workflowId: hourlyWorkflowId,
-    base,
-    branch,
-    slotStart: window.start,
-    now: currentTime,
-    token,
-    fetchImpl: budgetedFetch,
-  });
-  if (hourlyCoverage.covered) {
-    const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
-    const completedDispatch = await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
-    if (!completedDispatch.ok) throw new Error("Could not record verified hourly backup coverage");
-    const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ slot: window.start.toISOString() }),
-    }));
-    if (!completed.ok) throw new Error("Could not complete active slot after verified hourly backup");
-    return {
-      action: "already_started",
-      expected_backup_at: window.start.toISOString(),
-      coverage_source: "hourly",
-    };
-  }
-
   let pageUrl = runsUrl;
   let observedRunCount = 0;
   let expectedTotalCount = null;
@@ -451,6 +425,33 @@ export async function runBackupFallback({ env, scheduledTime, now = Date.now(), 
   runsUrl.searchParams.set("branch", branch);
   runsUrl.searchParams.set("created", createdRange);
   runsUrl.searchParams.set("per_page", "100");
+
+  const hourlyCoverage = await findHourlyBackupCoverage({
+    workflowId: hourlyWorkflowId,
+    base,
+    branch,
+    slotStart: window.start,
+    now: currentTime,
+    token,
+    fetchImpl: budgetedFetch,
+  });
+  if (hourlyCoverage.covered) {
+    const lock = lockNamespace.get(lockNamespace.idFromName(window.start.toISOString()));
+    const completedDispatch = await lock.fetch(new Request("https://backup-dispatch-lock/complete", { method: "POST" }));
+    if (!completedDispatch.ok) throw new Error("Could not record verified hourly backup coverage");
+    const completed = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/complete-active", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slot: window.start.toISOString() }),
+    }));
+    if (!completed.ok) throw new Error("Could not complete active slot after verified hourly backup");
+    return {
+      action: "already_started",
+      expected_backup_at: window.start.toISOString(),
+      coverage_source: "hourly",
+    };
+  }
+
 
   let pageUrl = runsUrl;
   let observedRunCount = 0;
@@ -778,6 +779,7 @@ export default {
           expected_backup_at: result.expected_backup_at ?? null,
           grace_deadline: result.grace_deadline ?? null,
           ...(result.dispatch_status ? { dispatch_status: result.dispatch_status } : {}),
+          ...(result.coverage_source ? { coverage_source: result.coverage_source } : {}),
           ...(result.coverage_source ? { coverage_source: result.coverage_source } : {}),
         }));
       } catch (error) {
