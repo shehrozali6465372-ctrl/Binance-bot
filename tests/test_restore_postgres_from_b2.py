@@ -52,6 +52,15 @@ class RestoreConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'channel_binding'):
             validate_config(self.config(dsn='postgresql://binance_backup_restore:pw@restore-db.example.neon.tech/restore_lab?sslmode=verify-full'))
 
+    def test_rejects_duplicate_tls_security_parameters(self):
+        base = self.config().dsn.split("?")[0]
+        for query in (
+            "sslmode=verify-full&sslmode=disable&channel_binding=require",
+            "sslmode=verify-full&channel_binding=require&channel_binding=disable",
+        ):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                validate_config(self.config(dsn=base + "?" + query))
+
     def test_rejects_untrusted_object_filename_or_prefix(self):
         for filename in ('../backup.dump.age', 'other.dump.age', 'binance_publisher_production-20261212T172059Z.dump'):
             with self.subTest(filename=filename), self.assertRaisesRegex(ValueError, 'filename'):

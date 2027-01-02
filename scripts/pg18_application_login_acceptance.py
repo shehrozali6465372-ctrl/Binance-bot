@@ -21,11 +21,11 @@ def validate_config(config: dict[str, str]) -> None:
         raise ValueError("DSN database does not match the pinned isolated PG18 database")
     if unquote(parsed.username) != EXPECTED_ROLE:
         raise ValueError("DSN role does not match the dedicated application role")
-    query = parse_qs(parsed.query)
-    if query.get("sslmode", [""])[0] != "verify-full":
-        raise ValueError("DSN must require sslmode=verify-full")
-    if query.get("channel_binding", [""])[0] != "require":
-        raise ValueError("DSN must require channel_binding=require")
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if query.get("sslmode", []) != ["verify-full"]:
+        raise ValueError("DSN must specify sslmode=verify-full exactly once")
+    if query.get("channel_binding", []) != ["require"]:
+        raise ValueError("DSN must specify channel_binding=require exactly once")
     if "-pooler." in parsed.hostname.lower():
         raise ValueError("pooled Neon endpoints are not accepted for role-aware acceptance")
 

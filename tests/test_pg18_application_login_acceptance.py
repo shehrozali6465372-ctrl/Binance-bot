@@ -31,6 +31,14 @@ class PG18ApplicationLoginAcceptanceTests(unittest.TestCase):
             with self.subTest(dsn=dsn), self.assertRaises(ValueError):
                 validate_config({"dsn": dsn})
 
+    def test_rejects_duplicate_tls_security_parameters(self):
+        for query in (
+            "sslmode=verify-full&sslmode=disable&channel_binding=require",
+            "sslmode=verify-full&channel_binding=require&channel_binding=disable",
+        ):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                validate_config({"dsn": self.dsn(query=query)})
+
     def row(self, **changes):
         row = {
             "database_name": "binance_pg18_role_restore_acceptance_20261230",

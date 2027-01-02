@@ -87,6 +87,22 @@ class BackupConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'verify-full'):
             validate_config(cfg)
 
+    def test_rejects_duplicate_tls_security_parameters(self):
+        from dataclasses import replace
+        cfg = BackupConfig(
+            dsn="postgresql://binance_backup_reader:pw@db.example.neon.tech/binance_publisher_production?sslmode=verify-full&channel_binding=require",
+            expected_database="binance_publisher_production", expected_host="db.example.neon.tech",
+            expected_role="binance_backup_reader", bucket="binance-w2e-db-backups-2026",
+            prefix="postgres/daily", age_recipient="age1" + "a" * 58,
+            b2_account="account-id", b2_key="key", manifest_hmac_key="ab" * 32,
+        )
+        for query in (
+            "sslmode=verify-full&sslmode=disable&channel_binding=require",
+            "sslmode=verify-full&channel_binding=require&channel_binding=disable",
+        ):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                validate_config(replace(cfg, dsn=cfg.dsn.split("?")[0] + "?" + query))
+
     def test_requires_independent_256_bit_manifest_signing_key(self):
         from dataclasses import replace
         cfg = BackupConfig(

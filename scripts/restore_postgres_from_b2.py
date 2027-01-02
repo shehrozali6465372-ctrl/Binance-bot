@@ -71,11 +71,11 @@ def validate_config(cfg: RestoreConfig) -> None:
         raise ValueError("production host is forbidden as a restore target")
     if not cfg.production_database or database == cfg.production_database:
         raise ValueError("production database is forbidden as a restore target")
-    query = parse_qs(parsed.query)
-    if query.get("sslmode", [""])[0] != "verify-full":
-        raise ValueError("restore DSN must enforce sslmode=verify-full")
-    if query.get("channel_binding", [""])[0] != "require":
-        raise ValueError("restore DSN must enforce channel_binding=require")
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if query.get("sslmode", []) != ["verify-full"]:
+        raise ValueError("restore DSN must specify sslmode=verify-full exactly once")
+    if query.get("channel_binding", []) != ["require"]:
+        raise ValueError("restore DSN must specify channel_binding=require exactly once")
     if not re.fullmatch(r"[a-z0-9-]{6,50}", cfg.bucket):
         raise ValueError("a valid fixed B2 bucket name is required")
     if not cfg.b2_account or not cfg.b2_key:

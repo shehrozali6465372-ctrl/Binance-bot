@@ -19,11 +19,11 @@ def validate_target_config(config: dict[str, str]) -> None:
         raise ValueError('DSN database does not match the pinned disposable database')
     if unquote(parsed.username) != config.get('expected_role') or config.get('expected_role') != 'binance_backup_restore':
         raise ValueError('DSN role does not match the dedicated restore role')
-    query = parse_qs(parsed.query)
-    if query.get('sslmode', [''])[0] != 'verify-full':
-        raise ValueError('DSN must require sslmode=verify-full')
-    if query.get('channel_binding', [''])[0] != 'require':
-        raise ValueError('DSN must require channel_binding=require')
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    if query.get('sslmode', []) != ['verify-full']:
+        raise ValueError('DSN must specify sslmode=verify-full exactly once')
+    if query.get('channel_binding', []) != ['require']:
+        raise ValueError('DSN must specify channel_binding=require exactly once')
     if '-pooler.' in parsed.hostname.lower():
         raise ValueError('pooled Neon endpoints are not accepted for restore-target validation')
 
