@@ -6,6 +6,7 @@ const MAX_HISTORY_PAGES = 10;
 const MAX_GITHUB_REQUESTS_PER_INVOCATION = 20;
 const MAX_HOURLY_JOB_CHECKS = 8;
 const MAX_BACKUP_SLOT_CATCHUP_DAYS = 7;
+const MIN_PENDING_CLAIM_RECONCILIATION_AGE_MS = 30 * 60 * 1000;
 
 
 function githubFetchFailure(endpoint, error) {
@@ -738,6 +739,19 @@ export class BackupDispatchLock {
       });
       return new Response(null, { status: 204 });
     }
+    if (path === "/deactivate" && request.method === "POST") {
+      const payload = await request.json();
+      if (typeof payload?.slot !== "string" || !Number.isFinite(Date.parse(payload.slot))) {
+        return new Response("Invalid slot", { status: 400 });
+      }
+      const deactivated = await this.state.storage.transaction(async (txn) => {
+        const active = await txn.get("active_slot");
+        if (active !== payload.slot) return false;
+        await txn.delete("active_slot");
+        return true;
+      });
+      return new Response(null, { status: deactivated ? 204 : 409 });
+    }
     if (path === "/complete" && request.method === "POST") {
       await this.state.storage.put("dispatch", { status: "observed", observed_at: Date.now() });
       return new Response(null, { status: 204 });
@@ -870,6 +884,94 @@ export default {
     const expectedKey = env?.STAGING_PROBE_KEY;
     const suppliedKey = request.headers.get("x-staging-probe-key");
     const pathname = new URL(request.url).pathname;
+    if (pathname === "/__production/release-pending-backup-slot") {
+      const expectedKey = env?.PRODUCTION_RECONCILIATION_KEY;
+      const suppliedKey = request.headers.get("x-production-reconciliation-key");
+      if (
+        request.method !== "POST" ||
+        env?.GITHUB_DEFAULT_BRANCH !== "main" ||
+        env?.GITHUB_BACKUP_WORKFLOW_ID === "0" ||
+        typeof expectedKey !== "string" ||
+        new TextEncoder().encode(expectedKey).length < 32 ||
+        !(await constantTimeSecretMatch(expectedKey, suppliedKey))
+      ) {
+        return new Response("Not found", { status: 404 });
+      }
+      let payload;
+      try {
+        payload = await request.json();
+      } catch {
+        return Response.json({ ok: false, reason: "invalid_reconciliation_request" }, { status: 400 });
+      }
+      if (
+        typeof payload?.slot !== "string" ||
+        !/^\\d{4}-\\d{2}-\\d{2}T03:30:00Z$/.test(payload.slot) ||
+        payload.confirmation !== "I_VERIFIED_NO_MATCHING_GITHUB_RUN_AND_NO_B2_MARKER" ||
+        typeof payload.operator_reason !== "string" ||
+        payload.operator_reason.trim().length < 10 ||
+        payload.operator_reason.length > 500 ||
+        /[\\u0000-\\u001F\\u007F]/.test(payload.operator_reason)
+      ) {
+        return Response.json({ ok: false, reason: "invalid_operator_confirmation" }, { status: 400 });
+      }
+      const now = Date.now();
+      const slotDate = new Date(payload.slot);
+      if (
+        !Number.isFinite(slotDate.getTime()) ||
+        slotDate.toISOString().replace(".000Z", "Z") !== payload.slot ||
+        slotDate.getTime() + FALLBACK_GRACE_MS > now ||
+        now - slotDate.getTime() > MAX_BACKUP_SLOT_CATCHUP_DAYS * 24 * 60 * 60 * 1000 + FALLBACK_GRACE_MS
+      ) {
+        return Response.json({ ok: false, reason: "slot_outside_manual_reconciliation_window" }, { status: 409 });
+      }
+      const namespace = env?.BACKUP_DISPATCH_LOCK;
+      if (!namespace || typeof namespace.idFromName !== "function" || typeof namespace.get !== "function") {
+        return Response.json({ ok: false, reason: "durable_binding_unavailable" }, { status: 503 });
+      }
+      const slotId = slotDate.toISOString();
+      let dispatch;
+      try {
+        dispatch = await readDispatchStatus(namespace, slotId);
+      } catch {
+        return Response.json({ ok: false, reason: "dispatch_status_unavailable" }, { status: 503 });
+      }
+      if (!dispatch || dispatch.status !== "pending") {
+        return Response.json({ ok: false, reason: "claim_is_not_pending" }, { status: 409 });
+      }
+      const claimAge = now - dispatch.claimed_at;
+      if (claimAge < MIN_PENDING_CLAIM_RECONCILIATION_AGE_MS) {
+        return Response.json({ ok: false, reason: "pending_claim_too_recent" }, { status: 409 });
+      }
+      const activeCoordinator = namespace.get(namespace.idFromName("active-backup-slot"));
+      const activeResponse = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/active", { method: "GET" }));
+      if (!activeResponse.ok) {
+        return Response.json({ ok: false, reason: "active_slot_status_unavailable" }, { status: 503 });
+      }
+      const activeState = await activeResponse.json();
+      if (activeState?.active_slot !== slotId || activeState?.last_completed_slot === slotId) {
+        return Response.json({ ok: false, reason: "slot_is_not_the_active_pending_slot" }, { status: 409 });
+      }
+      const lock = namespace.get(namespace.idFromName(slotId));
+      const released = await lock.fetch(new Request("https://backup-dispatch-lock/release", { method: "POST" }));
+      if (released.status !== 204) {
+        return Response.json({ ok: false, reason: "pending_claim_release_rejected" }, { status: 409 });
+      }
+      const deactivated = await activeCoordinator.fetch(new Request("https://backup-dispatch-lock/deactivate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ slot: slotId }),
+      }));
+      if (deactivated.status !== 204) {
+        return Response.json({ ok: false, reason: "active_slot_deactivation_failed", claim_released: true }, { status: 503 });
+      }
+      console.warn(JSON.stringify({
+        event: "backup_dispatch_claim_manually_released",
+        slot: payload.slot,
+        claim_age_ms: claimAge,
+        operator_reason_length: payload.operator_reason.trim().length,
+      }));
+      return Response.json({ ok: true, released: true, slot: payload.slot, claim_age_ms: claimAge });
+    }
     const productionProbePaths = [
       "/__production/github-auth",
       "/__production/github-repo-access",
