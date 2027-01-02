@@ -25,6 +25,30 @@ const env = {
   },
 };
 
+function durableNamespace(initialActiveSlot = null) {
+  const objects = new Map();
+  return {
+    idFromName: (name) => name,
+    get: (id) => {
+      if (!objects.has(id)) {
+        const values = new Map();
+        if (id === "active-backup-slot" && initialActiveSlot) values.set("active_slot", initialActiveSlot);
+        const state = { storage: {
+          get: async (key) => values.get(key),
+          put: async (key, value) => values.set(key, value),
+          transaction: async (callback) => callback({
+            get: async (key) => values.get(key),
+            put: async (key, value) => values.set(key, value),
+            delete: async (key) => values.delete(key),
+          }),
+        } };
+        objects.set(id, new BackupDispatchLock(state));
+      }
+      return objects.get(id);
+    },
+  };
+}
+
 let syntheticRunId = 10000;
 
 function jsonResponse(payload, status = 200, headers = {}) {
@@ -1884,3 +1908,98 @@ test("an in-flight hourly backup suppresses a duplicate daily fallback dispatch"
   assert.equal(result.action, "run_pending");
   assert.equal(dispatches, 0);
 });
+
+test("next-day hourly and primary runs cannot satisfy the previous UTC backup slot", async () => {
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "457310778",
+    BACKUP_DISPATCH_LOCK: durableNamespace("2026-12-08T03:30:00.000Z"),
+  };
+  let dispatches = 0;
+  let jobChecks = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const requested = String(url);
+    if (requested.includes("/actions/workflows/457310778/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "schedule",
+        created_at: "2026-12-09T03:07:00.000Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    }
+    if (requested.includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "schedule",
+        display_title: "Encrypted PostgreSQL backup recovery [scheduled-or-manual]",
+        created_at: "2026-12-09T03:30:00.000Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    }
+    if (requested.includes("/actions/runs/") && requested.includes("/jobs?")) {
+      jobChecks += 1;
+      return jsonResponse({ jobs: [{ name: "Read-only encrypted off-site backup", conclusion: "success" }] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T22:00:00.000Z"),
+    now: Date.parse("2026-12-09T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "dispatched");
+  assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.equal(jobChecks, 0);
+  assert.equal(dispatches, 1);
+});
+
+test("an explicit recovery run created after midnight still covers its original UTC slot", async () => {
+  const guardedEnv = {
+    ...env,
+    GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "0",
+    BACKUP_DISPATCH_LOCK: durableNamespace("2026-12-08T03:30:00.000Z"),
+  };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const requested = String(url);
+    if (requested.includes("/actions/workflows/441503108/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "workflow_dispatch",
+        display_title: "Encrypted PostgreSQL backup recovery [2026-12-08T03:30:00Z]",
+        created_at: "2026-12-09T00:15:00.000Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    }
+    if (requested.includes("/actions/runs/") && requested.includes("/jobs?")) {
+      return jsonResponse({ jobs: [{ name: "Read-only encrypted off-site backup", conclusion: "success" }] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime: Date.parse("2026-12-09T22:00:00.000Z"),
+    now: Date.parse("2026-12-09T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
+  assert.equal(dispatches, 0);
+});
+
