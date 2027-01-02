@@ -130,7 +130,8 @@ def parse_receipt_keyring(
 def _validate_payload(payload: Mapping[str, Any]) -> tuple[datetime, datetime]:
     if not isinstance(payload, Mapping) or set(payload) != _RECEIPT_FIELDS:
         raise ValueError("backup receipt payload has an invalid shape")
-    if payload.get("schema_version") != 1:
+    schema_version = payload.get("schema_version")
+    if type(schema_version) is not int or schema_version != 1:
         raise ValueError("backup receipt schema version is unsupported")
     snapshot = _snapshot_from_name(payload.get("archive_name"))
     snapshot_at = _parse_utc(payload.get("snapshot_at"), "snapshot_at")

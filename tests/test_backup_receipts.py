@@ -7,6 +7,7 @@ from scripts.backup_receipts import (
     parse_receipt_keyring,
     reconcile_backup_receipts,
     verify_backup_receipt,
+    _validate_payload,
 )
 
 
@@ -56,6 +57,17 @@ class BackupArchiveReceiptTests(unittest.TestCase):
         for key, value in self.fields.items():
             self.assertEqual(payload[key], value)
         self.assertEqual(payload["schema_version"], 1)
+
+    def test_schema_version_must_be_an_integer_not_boolean_or_float(self):
+        payload = {
+            "schema_version": 1,
+            **self.fields,
+        }
+        for invalid_version in (True, 1.0, "1"):
+            with self.subTest(schema_version=invalid_version):
+                invalid_payload = dict(payload, schema_version=invalid_version)
+                with self.assertRaisesRegex(ValueError, "schema version"):
+                    _validate_payload(invalid_payload)
 
     def test_receipt_signature_is_domain_separated_and_verifies(self):
         envelope = json.loads(self.create())
