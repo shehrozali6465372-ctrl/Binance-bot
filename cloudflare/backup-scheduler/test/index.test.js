@@ -2176,16 +2176,17 @@ test("authenticated production backup-slot status endpoint is read-only", async 
   const slot = "2026-12-08T03:30:00Z";
   const slotId = "2026-12-08T03:30:00.000Z";
   const key = "production-status-test-key-012345678901";
+  const namespace = durableNamespace(
+    slotId,
+    null,
+    { [slotId]: { status: "pending", claimed_at: 1798900000000 } },
+  );
   const statusEnv = {
     ...env,
     GITHUB_DEFAULT_BRANCH: "main",
     GITHUB_BACKUP_WORKFLOW_ID: "441503108",
     PRODUCTION_PROBE_KEY: key,
-    BACKUP_DISPATCH_LOCK: durableNamespace(
-      slotId,
-      null,
-      { [slotId]: { status: "pending", claimed_at: 1798900000000 } },
-    ),
+    BACKUP_DISPATCH_LOCK: namespace,
   };
 
   const response = await worker.fetch(new Request("https://worker/__production/backup-slot-status", {
@@ -2202,6 +2203,12 @@ test("authenticated production backup-slot status endpoint is read-only", async 
   assert.equal(payload.dispatch.claimed_at, 1798900000000);
   assert.equal(payload.active_slot, slotId);
   assert.equal(payload.last_completed_slot, null);
+  const unchanged = await namespace.get(namespace.idFromName(slotId)).fetch(
+    new Request("https://backup-dispatch-lock/status", { method: "GET" }),
+  );
+  const unchangedPayload = await unchanged.json();
+  assert.equal(unchangedPayload.dispatch.status, "pending");
+  assert.equal(unchangedPayload.dispatch.claimed_at, 1798900000000);
 });
 
 test("production backup-slot status endpoint rejects missing authentication and invalid slots", async () => {
