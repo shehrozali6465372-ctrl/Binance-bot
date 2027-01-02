@@ -434,6 +434,8 @@ def run_backup(cfg: BackupConfig, *, now: datetime | None = None) -> BackupRunRe
     recovery_dispatch = os.environ.get("BACKUP_RECOVERY_DISPATCH", "false").strip().lower() == "true"
     recovery_slot_utc = os.environ.get("BACKUP_RECOVERY_SLOT_UTC", "").strip()
     recovery_slot_required = os.environ.get("BACKUP_RECOVERY_SLOT_REQUIRED", "false").strip().lower() == "true"
+    if recovery_slot_utc and not recovery_dispatch:
+        raise ValueError("recovery slot cannot be supplied without recovery dispatch")
     if recovery_slot_utc:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T03:30:00Z", recovery_slot_utc):
             raise ValueError("recovery dispatch requires an exact UTC 03:30 backup slot")
