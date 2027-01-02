@@ -17,7 +17,7 @@ const env = {
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
         if (id === "github-api-rate-limit" && path === "/rate-limit" && request.method === "GET") return Response.json({ blocked_until: 0 });
-        if (id === "active-backup-slot" && path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
+        if (id === "active-backup-slot" && path === "/active") return Response.json({ active_slot: null, last_completed_slot: "2026-12-07T03:30:00.000Z" });
         if (id === "active-backup-slot" && path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
         if (path === "/status") return Response.json({ dispatch: null });
         return new Response(null, { status: 204 });
