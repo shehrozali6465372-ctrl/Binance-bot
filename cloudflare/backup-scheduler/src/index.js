@@ -894,7 +894,7 @@ export default {
           const payload = await request.json();
           if (
             typeof payload?.slot !== "string" ||
-            !/^\\d{4}-\\d{2}-\\d{2}T03:30:00Z$/.test(payload.slot)
+            !/^\d{4}-\d{2}-\d{2}T03:30:00Z$/.test(payload.slot)
           ) {
             return Response.json({ ok: false, reason: "invalid_backup_slot" }, { status: 400 });
           }
