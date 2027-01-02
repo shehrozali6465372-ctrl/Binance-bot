@@ -215,16 +215,13 @@ test("does not dispatch the same slot twice while an accepted dispatch is not ye
       fetch: async (request) => {
         const path = new URL(typeof request === "string" ? request : request.url).pathname;
         if (id === "github-api-rate-limit" && path === "/rate-limit") return Response.json({ blocked_until: 0 });
-        if (path === "/active") return Response.json({ active_slot: null, last_completed_slot: null });
+        if (path === "/active") return Response.json({ active_slot: null, last_completed_slot: "2026-12-07T03:30:00.000Z" });
         if (path === "/activate") return Response.json({ active_slot: (await request.json()).slot, completed: false });
-        if (path === "/status") return Response.json({ dispatch: null });
+        if (path === "/status") return Response.json({ dispatch: { status: "pending", claimed_at: 1798900000000 } });
         if (path === "/claim") {
           if (claimed) return new Response(null, { status: 409 });
           claimed = true;
           return new Response(null, { status: 200 });
-        }
-        if (path === "/status") {
-          return Response.json({ dispatch: { status: "pending", claimed_at: 1798900000000 } });
         }
         return new Response(null, { status: 200 });
       },
@@ -1702,8 +1699,9 @@ test("scheduled handler logs the sanitized scheduler decision after the fallback
   let pending;
   Date.now = () => scheduledTime;
   console.log = (value) => records.push(value);
+  const scheduledEnv = { ...env, BACKUP_DISPATCH_LOCK: durableNamespace(null, "2026-12-26T03:30:00.000Z") };
   try {
-    await worker.scheduled({ scheduledTime }, env, { waitUntil(promise) { pending = promise; } });
+    await worker.scheduled({ scheduledTime }, scheduledEnv, { waitUntil(promise) { pending = promise; } });
     assert.ok(pending instanceof Promise);
     await pending;
     assert.equal(records.length, 1);
@@ -1743,8 +1741,9 @@ test("scheduled handler emits a sanitized failure event and preserves rejection 
   });
   console.log = (value) => records.push({ level: "log", value });
   console.error = (value) => records.push({ level: "error", value });
+  const scheduledEnv = { ...env, BACKUP_DISPATCH_LOCK: durableNamespace(null, "2026-12-26T03:30:00.000Z") };
   try {
-    await worker.scheduled({ scheduledTime, cron: "*/15 * * * *" }, env, {
+    await worker.scheduled({ scheduledTime, cron: "*/15 * * * *" }, scheduledEnv, {
       waitUntil(promise) { pending = promise; },
     });
     assert.ok(pending instanceof Promise);
@@ -1810,6 +1809,7 @@ test("a verified hourly backup on the same UTC date satisfies daily fallback cov
     get: (id) => {
       if (!objects.has(id)) {
         const values = new Map();
+        if (id === "active-backup-slot") values.set("active_slot", "2026-12-08T03:30:00.000Z");
         objects.set(id, new BackupDispatchLock({ storage: {
           get: async (key) => values.get(key),
           put: async (key, value) => values.set(key, value),
@@ -1871,6 +1871,7 @@ test("an in-flight hourly backup suppresses a duplicate daily fallback dispatch"
     get: (id) => {
       if (!objects.has(id)) {
         const values = new Map();
+        if (id === "active-backup-slot") values.set("active_slot", "2026-12-08T03:30:00.000Z");
         objects.set(id, new BackupDispatchLock({ storage: {
           get: async (key) => values.get(key),
           put: async (key, value) => values.set(key, value),
