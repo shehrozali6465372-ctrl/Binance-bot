@@ -38,15 +38,13 @@ The authenticated `POST /__staging/github-auth` probe uses the existing `STAGING
 
 ## Production dispatch-lock inspection
 
-The authenticated `POST /__production/backup-dispatch-state` probe is a **read-only operator inspection** for one exact daily slot. It requires the production `PRODUCTION_PROBE_KEY` header, the production `main` configuration, and a JSON body such as `{"slot":"2027-01-02T03:30:00Z"}`. The slot must be a valid UTC date at exactly 03:30:00Z. The response contains only the normalized slot and dispatch state (`pending`, `accepted`, `observed`, or `null)); it does not return secrets or modify Durable Object storage.
+The production Worker has no public HTTP hostname or custom-domain route in the inspected account configuration, so dispatch-lock inspection is surfaced through the existing scheduled Worker decision logs rather than a new HTTP endpoint. When a per-slot claim already exists, the Worker performs a read-only Durable Object status read and emits a `backup_fallback_scheduler_decision` record with `action: "dispatch_pending"`, the exact `expected_backup_at` slot, and a minimal `dispatch_status` containing the state (`pending`, `accepted`, or `observed`) and its timestamp. No secret or backup data is logged.
 
 Reconciliation procedure:
-1. Inspect the exact slot using the authenticated status probe.
-2. Independently inspect GitHub Actions history for workflow `441503108`, the exact slot, and the `Read-only encrypted off-site backup` job.
-3. If a matching run exists, allow the scheduler to observe it and mark the slot complete. Confirm the dispatch state becomes `observed`.
-4. If the state remains `pending` or `accepted` and GitHub history does not prove whether dispatch was accepted, **do not clear the claim or dispatch another backup**. Escalate for controlled operator review. This probe intentionally provides no release/reset operation and no automatic expiry.
-
-Validate and deploy staging only with the explicit config: `npm ci`, `npm test`, `npx wrangler deploy --dry-run --config wrangler.staging.toml`, then (for the staging proof) `npx wrangler deploy --config wrangler.staging.toml`. Never omit `--config wrangler.staging.toml` when targeting staging. The production `wrangler.toml` remains separate; deploying it would activate the production `*/15 * * * *` Cron and still requires separate owner approval.
+1. Find the `backup_fallback_scheduler_decision` record for the exact `expected_backup_at` slot and inspect `dispatch_status`.
+2. Independently inspect GitHub Actions history for workflow `441503108`, that exact slot, and the `Read-only encrypted off-site backup` job.
+3. If a matching run exists, allow the scheduler to observe it and mark the slot complete. Confirm subsequent decision logs stop reporting `dispatch_pending` for that slot.
+4. If the claim remains `pending` or `accepted` and GitHub history does not prove whether dispatch was accepted, **do not clear the claim or dispatch another backup**. Escalate for controlled operator review. There is deliberately no automatic expiry or release action.
 
 ## Verification before activation
 
