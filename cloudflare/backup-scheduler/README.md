@@ -36,6 +36,16 @@ The authenticated `POST /__staging/github-repo-access` probe uses the same stagi
 
 The authenticated `POST /__staging/github-auth` probe uses the existing `STAGING_PROBE_KEY` request header and makes one read-only `GET https://api.github.com/user` request with the staging Worker's `GITHUB_TOKEN`. A successful response returns only `{ ok: true, authenticated: true }`; it does not expose the GitHub account identity or token. Invalid probe credentials are hidden as 404, and upstream failures return sanitized status metadata. This endpoint is staging-only and does not dispatch workflows or access backup data.
 
+## Production dispatch-lock inspection
+
+The authenticated `POST /__production/backup-dispatch-state` probe is a **read-only operator inspection** for one exact daily slot. It requires the production `PRODUCTION_PROBE_KEY` header, the production `main` configuration, and a JSON body such as `{"slot":"2027-01-02T03:30:00Z"}`. The slot must be a valid UTC date at exactly 03:30:00Z. The response contains only the normalized slot and dispatch state (`pending`, `accepted`, `observed`, or `null)); it does not return secrets or modify Durable Object storage.
+
+Reconciliation procedure:
+1. Inspect the exact slot using the authenticated status probe.
+2. Independently inspect GitHub Actions history for workflow `441503108`, the exact slot, and the `Read-only encrypted off-site backup` job.
+3. If a matching run exists, allow the scheduler to observe it and mark the slot complete. Confirm the dispatch state becomes `observed`.
+4. If the state remains `pending` or `accepted` and GitHub history does not prove whether dispatch was accepted, **do not clear the claim or dispatch another backup**. Escalate for controlled operator review. This probe intentionally provides no release/reset operation and no automatic expiry.
+
 Validate and deploy staging only with the explicit config: `npm ci`, `npm test`, `npx wrangler deploy --dry-run --config wrangler.staging.toml`, then (for the staging proof) `npx wrangler deploy --config wrangler.staging.toml`. Never omit `--config wrangler.staging.toml` when targeting staging. The production `wrangler.toml` remains separate; deploying it would activate the production `*/15 * * * *` Cron and still requires separate owner approval.
 
 ## Verification before activation
