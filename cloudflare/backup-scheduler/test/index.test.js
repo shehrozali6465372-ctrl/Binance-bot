@@ -2002,4 +2002,3 @@ test("an explicit recovery run created after midnight still covers its original 
   assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
   assert.equal(dispatches, 0);
 });
-
