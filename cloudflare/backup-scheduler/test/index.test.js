@@ -2131,4 +2131,3 @@ test("an empty completion cursor scans the seven-day window oldest-first", async
   assert.equal(result.expected_backup_at, "2026-12-08T03:30:00.000Z");
   assert.equal(dispatches, 1);
 });
-
