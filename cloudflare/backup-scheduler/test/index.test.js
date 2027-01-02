@@ -41,11 +41,19 @@ function jsonResponse(payload, status = 200, headers = {}) {
   });
 }
 
+test("production Wrangler config monitors the daily and hourly backup workflows", () => {
+  const config = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  assert.match(config, /GITHUB_BACKUP_WORKFLOW_ID = "441503108"/);
+  assert.match(config, /GITHUB_HOURLY_BACKUP_WORKFLOW_ID = "457310778"/);
+  assert.match(config, /GITHUB_DEFAULT_BRANCH = "main"/);
+});
+
 test("staging Wrangler config is isolated and cannot schedule production dispatch", () => {
   const config = readFileSync(new URL("../wrangler.staging.toml", import.meta.url), "utf8");
   assert.match(config, /name = "binance-backup-fallback-scheduler-staging"/);
   assert.match(config, /account_id = "81d020cda41d9d2ac3b1af88fbe286f4"/);
   assert.match(config, /GITHUB_BACKUP_WORKFLOW_ID = "0"/);
+  assert.match(config, /GITHUB_HOURLY_BACKUP_WORKFLOW_ID = "0"/);
   assert.match(config, /GITHUB_DEFAULT_BRANCH = "staging"/);
   assert.match(config, /name = "BACKUP_DISPATCH_LOCK"/);
   assert.match(config, /new_sqlite_classes = \["BackupDispatchLock"\]/);
