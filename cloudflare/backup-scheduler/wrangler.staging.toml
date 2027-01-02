@@ -10,6 +10,7 @@ preview_urls = false
 GITHUB_OWNER = "shehrozali6465372-ctrl"
 GITHUB_REPO = "Binance-bot"
 GITHUB_BACKUP_WORKFLOW_ID = "0"
+GITHUB_HOURLY_BACKUP_WORKFLOW_ID = "0"
 GITHUB_DEFAULT_BRANCH = "staging"
 
 [[durable_objects.bindings]]
