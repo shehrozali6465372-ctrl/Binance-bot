@@ -2286,3 +2286,76 @@ test("manual pending-claim reconciliation requires separate authentication and e
   }
 });
 
+test("manual reconciliation refuses accepted and too-recent pending claims", async () => {
+  const slot = "2026-12-08T03:30:00Z";
+  const slotId = "2026-12-08T03:30:00.000Z";
+  const key = "backup-reconciliation-test-key-0123456789";
+  const originalNow = Date.now;
+  Date.now = () => Date.parse("2026-12-09T22:00:00.000Z");
+  try {
+    for (const dispatch of [
+      { status: "accepted", accepted_at: Date.parse("2026-12-08T21:00:00.000Z") },
+      { status: "pending", claimed_at: Date.parse("2026-12-09T21:50:00.000Z") },
+    ]) {
+      const namespace = durableNamespace(
+        slotId,
+        "2026-12-07T03:30:00.000Z",
+        { [slotId]: dispatch },
+      );
+      const reconciliationEnv = {
+        ...env,
+        GITHUB_DEFAULT_BRANCH: "main",
+        GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+        PRODUCTION_RECONCILIATION_KEY: key,
+        BACKUP_DISPATCH_LOCK: namespace,
+      };
+      const response = await worker.fetch(new Request("https://worker/__production/release-pending-backup-slot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-production-reconciliation-key": key },
+        body: JSON.stringify({
+          slot,
+          confirmation: "I_VERIFIED_NO_MATCHING_GITHUB_RUN_AND_NO_B2_MARKER",
+          operator_reason: "Verified GitHub history and B2 marker are both absent.",
+        }),
+      }), reconciliationEnv);
+      assert.equal(response.status, 409);
+      const unchanged = await namespace.get(namespace.idFromName(slotId)).fetch(
+        new Request("https://backup-dispatch-lock/status", { method: "GET" }),
+      );
+      const unchangedPayload = await unchanged.json();
+      assert.deepEqual(unchangedPayload.dispatch, dispatch);
+    }
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("manual reconciliation rejects missing secret and incorrect operator confirmation", async () => {
+  const slot = "2026-12-08T03:30:00Z";
+  const key = "backup-reconciliation-test-key-0123456789";
+  const baseEnv = {
+    ...env,
+    GITHUB_DEFAULT_BRANCH: "main",
+    GITHUB_BACKUP_WORKFLOW_ID: "441503108",
+    BACKUP_DISPATCH_LOCK: durableNamespace(),
+  };
+  const request = (secret, confirmation) => worker.fetch(new Request("https://worker/__production/release-pending-backup-slot", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(secret ? { "x-production-reconciliation-key": secret } : {}),
+    },
+    body: JSON.stringify({
+      slot,
+      confirmation,
+      operator_reason: "Verified GitHub history and B2 marker are both absent.",
+    }),
+  }), { ...baseEnv, PRODUCTION_RECONCILIATION_KEY: key });
+
+  const missingSecret = await request(null, "I_VERIFIED_NO_MATCHING_GITHUB_RUN_AND_NO_B2_MARKER");
+  const wrongConfirmation = await request(key, "RELEASE_THE_LOCK");
+
+  assert.equal(missingSecret.status, 404);
+  assert.equal(wrongConfirmation.status, 400);
+});
+
