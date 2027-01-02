@@ -103,6 +103,18 @@ class RestoreConfigTests(unittest.TestCase):
         for catalog in ("pg_proc", "pg_type", "pg_collation", "pg_operator", "pg_opclass", "pg_opfamily", "pg_conversion", "pg_extension", "pg_event_trigger", "pg_publication", "pg_subscription", "pg_foreign_server", "pg_largeobject_metadata", "pg_db_role_setting", "pg_default_acl"):
             self.assertIn(catalog, query)
 
+    def test_pg18_migration_login_preflight_matches_noinherit_role_definition(self):
+        import ast
+        import re
+
+        source = (Path(__file__).parents[1] / 'scripts/restore_postgres_from_b2.py').read_text()
+        template = (Path(__file__).parents[1] / 'scripts/provision_fresh_restore_acceptance_roles.sql.template').read_text()
+        self.assertRegex(template, r"CREATE ROLE binance_publisher_migration_login\s+LOGIN NOINHERIT")
+        match = re.search(r"expected_tail = (\[[^\]]+\])", source, re.DOTALL)
+        self.assertIsNotNone(match, "migration-login preflight expectations must remain explicit")
+        expected_tail = ast.literal_eval(match.group(1))
+        self.assertEqual(expected_tail[1:3], ["true", "false"])
+
     def test_migration_login_preflight_requires_exact_neon_memberships_and_separate_schema_owner(self):
         query = restore_target_check_sql('binance_publisher_migration_login')
         self.assertIn("r.rolname=current_user", query)
