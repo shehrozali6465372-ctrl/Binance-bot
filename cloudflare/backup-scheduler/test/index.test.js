@@ -1764,3 +1764,115 @@ test("durable dispatch lock exposes read-only status without changing a pending 
   assert.deepEqual(await response.json(), { dispatch: { status: "pending", claimed_at: claimedAt } });
   assert.deepEqual(values.get("dispatch"), { status: "pending", claimed_at: claimedAt });
 });
+
+test("a verified hourly backup on the same UTC date satisfies daily fallback coverage", async () => {
+  const objects = new Map();
+  const namespace = {
+    idFromName: (name) => name,
+    get: (id) => {
+      if (!objects.has(id)) {
+        const values = new Map();
+        objects.set(id, new BackupDispatchLock({ storage: {
+          get: async (key) => values.get(key),
+          put: async (key, value) => values.set(key, value),
+          transaction: async (callback) => callback({
+            get: async (key) => values.get(key),
+            put: async (key, value) => values.set(key, value),
+            delete: async (key) => values.delete(key),
+          }),
+        } }));
+      }
+      return objects.get(id);
+    },
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: namespace, GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "457310778" };
+  const calls = [];
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const requested = String(url);
+    calls.push(requested);
+    if (requested.includes("/actions/workflows/457310778/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "schedule",
+        created_at: "2026-12-08T03:07:00.000Z",
+        status: "completed",
+        conclusion: "success",
+      }] });
+    }
+    if (requested.includes("/actions/runs/") && requested.includes("/jobs?")) {
+      return jsonResponse({ jobs: [{
+        name: "Read-only encrypted off-site backup",
+        conclusion: "success",
+      }] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "already_started");
+  assert.equal(result.coverage_source, "hourly");
+  assert.equal(dispatches, 0);
+  assert.equal(calls.some((url) => url.includes("/actions/workflows/441503108/runs")), false);
+});
+
+test("an in-flight hourly backup suppresses a duplicate daily fallback dispatch", async () => {
+  const objects = new Map();
+  const namespace = {
+    idFromName: (name) => name,
+    get: (id) => {
+      if (!objects.has(id)) {
+        const values = new Map();
+        objects.set(id, new BackupDispatchLock({ storage: {
+          get: async (key) => values.get(key),
+          put: async (key, value) => values.set(key, value),
+          transaction: async (callback) => callback({
+            get: async (key) => values.get(key),
+            put: async (key, value) => values.set(key, value),
+            delete: async (key) => values.delete(key),
+          }),
+        } }));
+      }
+      return objects.get(id);
+    },
+  };
+  const guardedEnv = { ...env, BACKUP_DISPATCH_LOCK: namespace, GITHUB_HOURLY_BACKUP_WORKFLOW_ID: "457310778" };
+  let dispatches = 0;
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes("/actions/workflows/457310778/runs")) {
+      return jsonResponse({ workflow_runs: [{
+        head_branch: "main",
+        event: "schedule",
+        created_at: "2026-12-08T21:37:00.000Z",
+        status: "in_progress",
+        conclusion: null,
+      }] });
+    }
+    if (init.method === "POST") {
+      dispatches += 1;
+      return new Response(null, { status: 204 });
+    }
+    return jsonResponse({ workflow_runs: [] });
+  };
+
+  const result = await runBackupFallback({
+    env: guardedEnv,
+    scheduledTime,
+    now: Date.parse("2026-12-08T22:00:00.000Z"),
+    fetchImpl,
+  });
+
+  assert.equal(result.action, "run_pending");
+  assert.equal(dispatches, 0);
+});
+
