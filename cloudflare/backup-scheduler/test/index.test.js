@@ -330,7 +330,7 @@ test("does not dispatch when the scheduled workflow already started", async () =
   assert.equal(dispatches, 0);
 });
 
-test("dispatches recovery when the scheduled workflow failed", async () => {
+test("does not dispatch a second export after the scheduled workflow failed", async () => {
   let dispatches = 0;
   const result = await runBackupFallback({
     env,
@@ -353,8 +353,8 @@ test("dispatches recovery when the scheduled workflow failed", async () => {
     },
   });
 
-  assert.equal(result.action, "dispatched");
-  assert.equal(dispatches, 1);
+  assert.equal(result.action, "run_observed");
+  assert.equal(dispatches, 0);
 });
 
 test("counts a completed run only after its encrypted backup job is verified", async () => {
@@ -394,7 +394,7 @@ test("counts a completed run only after its encrypted backup job is verified", a
   assert.equal(dispatches, 0);
 });
 
-test("dispatches recovery when workflow succeeded but encrypted backup job was skipped", async () => {
+test("does not dispatch a second export when the completed workflow skipped its backup job", async () => {
   let dispatches = 0;
   const result = await runBackupFallback({
     env,
@@ -418,8 +418,8 @@ test("dispatches recovery when workflow succeeded but encrypted backup job was s
       }] });
     },
   });
-  assert.equal(result.action, "dispatched");
-  assert.equal(dispatches, 1);
+  assert.equal(result.action, "run_observed");
+  assert.equal(dispatches, 0);
 });
 
 test("ignores runs from another branch and older runs before dispatching", async () => {
