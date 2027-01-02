@@ -2358,4 +2358,3 @@ test("manual reconciliation rejects missing secret and incorrect operator confir
   assert.equal(missingSecret.status, 404);
   assert.equal(wrongConfirmation.status, 400);
 });
-
